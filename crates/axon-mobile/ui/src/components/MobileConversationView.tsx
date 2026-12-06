@@ -78,7 +78,6 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   onClearIncomingShareAttachment,
   voiceStartHook,
   voiceStopHook,
-  refreshTurnsHook,
   reloadSessionHook,
   onStartCall,
 }) => {
@@ -216,14 +215,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
 
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
-  /*
-   * 两条动作分别交给宿主，语义不能混：
-   * - 增量刷新给「回到前台」：只接索引里新增的轮次，不动正文与滚动位置；
-   * - 整页重开给顶栏刷新键：重置投影、重订阅并重取最近一页。
-   */
-  useEffect(() => {
-    refreshTurnsHook?.(() => conversationRef.current.refreshTurns());
-  }, [refreshTurnsHook]);
+  /* 整页重开交给宿主：顶栏刷新键与「回到前台」共用，回调始终读最新控制器。 */
   useEffect(() => {
     reloadSessionHook?.(() => conversationRef.current.reloadSession());
   }, [reloadSessionHook]);

@@ -72,9 +72,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
   const [selection, setSelection] = useState<SessionSelection | null>(null);
-  /** 会话详情的增量刷新动作：「回到前台」用它只接新轮次，不动正文与滚动。 */
-  const sessionRefreshRef = useRef<(() => void) | null>(null);
-  /** 会话详情的整页重开动作：顶栏刷新键用它重置投影并重订阅。 */
+  /** 会话详情的整页重开动作：顶栏刷新键与「回到前台」共用。 */
   const sessionReloadRef = useRef<(() => void) | null>(null);
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
@@ -110,11 +108,11 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     if (windowClass === 'expanded') setDrawerOpen(false);
   }, [windowClass]);
 
-  /** 回到前台且仍在会话详情时按轮次索引增量补一次：不动正文、滚动与输入草稿。 */
+  /** 回到前台且仍在会话详情时整页重开一次：重置投影、重订阅并重取最近一页。 */
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && chatMeta.inSessionDetail) {
-        sessionRefreshRef.current?.();
+        sessionReloadRef.current?.();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -587,9 +585,6 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 }}
                 voiceStopHook={(stop) => {
                   voiceStopRef.current = stop;
-                }}
-                refreshTurnsHook={(refresh) => {
-                  sessionRefreshRef.current = refresh;
                 }}
                 reloadSessionHook={(reload) => {
                   sessionReloadRef.current = reload;
