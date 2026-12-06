@@ -13,13 +13,21 @@ import { DisclosureBody, DisclosureRow } from './DisclosureRow';
  * 因此既不给每一条都铺一张完整卡片，也不随时间线滚走。
  */
 
-/** 取摘要的第一行非空文本；整段为空时退回标题。 */
+/**
+ * 取一行可读摘要。
+ *
+ * 标题才是「这条通知在说什么」（轮次开始 / 输出加快 / 长时间无输出 / 会话结束），
+ * 摘要里装的往往是读数（已产出多大、静默多少秒、用时多少）；把读数当摘要会和右侧的
+ * 状态、耗时重复一遍。因此标题优先，标题为空时才退回摘要首行。
+ */
 function notificationHeadline(cell: NotificationCell): string {
+  const title = cell.title.trim();
+  if (title.length > 0) return title;
   for (const line of cell.summary.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.length > 0) return trimmed;
   }
-  return cell.title;
+  return '';
 }
 
 /**
