@@ -536,7 +536,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
               </div>
             )}
             <PlanDock key={shown.key} plan={dockPlan} />
-            <NotificationDock notifications={conversation.state.notifications} />
+            <NotificationDock
+              notifications={conversation.state.notifications}
+              variant="mobile"
+            />
             <InputDock
               workspaceRoot={workspace?.path ?? null}
               workspaceId={selection?.workspaceId ?? workspace?.id ?? null}

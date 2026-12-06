@@ -13,21 +13,25 @@ import { DisclosureBody, DisclosureRow } from './DisclosureRow';
  * 因此既不给每一条都铺一张完整卡片，也不随时间线滚走。
  */
 
-/**
- * 取一行可读摘要。
- *
- * 标题才是「这条通知在说什么」（轮次开始 / 输出加快 / 长时间无输出 / 会话结束），
- * 摘要里装的往往是读数（已产出多大、静默多少秒、用时多少）；把读数当摘要会和右侧的
- * 状态、耗时重复一遍。因此标题优先，标题为空时才退回摘要首行。
- */
-function notificationHeadline(cell: NotificationCell): string {
-  const title = cell.title.trim();
-  if (title.length > 0) return title;
-  for (const line of cell.summary.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return '';
+/** 摘要单行最多显示的字数：超出截断补省略号，完整内容留在 title 属性里。 */
+const SUMMARY_MAX_CHARS = 48;
+
+/** 标题：这条通知在说什么（轮次开始 / 输出加快 / 长时间无输出 / 会话结束）。 */
+function notificationTitle(cell: NotificationCell): string {
+  return cell.title.trim();
+}
+
+/** 摘要首行：取第一行非空文本，超出上限按字符截断，避免长日志把行压扁。 */
+function notificationSummaryLine(cell: NotificationCell): string {
+  const line = cell.summary
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  if (line === undefined) return '';
+  const chars = Array.from(line);
+  return chars.length > SUMMARY_MAX_CHARS
+    ? `${chars.slice(0, SUMMARY_MAX_CHARS).join('')}…`
+    : line;
 }
 
 /**
@@ -63,7 +67,12 @@ export function notificationElapsedMs(
 
 export const NotificationDock: React.FC<{
   notifications: NotificationCell[];
-}> = ({ notifications }) => {
+  /**
+   * 呈现端。桌面一行放得下「标题 + 摘要」两段；移动端窄屏只留摘要 + 状态 + 耗时，
+   * 标题退到 title 属性（长按可见），避免同一行挤成断字。
+   */
+  variant?: 'desktop' | 'mobile';
+}> = ({ notifications, variant = 'desktop' }) => {
   const [open, setOpen] = React.useState(false);
   if (notifications.length === 0) return null;
   const latest = notifications[notifications.length - 1];
@@ -72,7 +81,12 @@ export const NotificationDock: React.FC<{
    * 摘要允许换行（构建日志、多行结果）；折叠行与展开行都是单行读数，
    * 只取第一行非空文本，完整内容留给 title 属性，避免把坞撑高。
    */
-  const headline = notificationHeadline(latest);
+  const latestTitle = notificationTitle(latest);
+  const latestSummary = notificationSummaryLine(latest);
+  const headline =
+    variant === 'mobile'
+      ? latestSummary || latestTitle
+      : [latestTitle, latestSummary].filter((part) => part.length > 0).join(' · ');
   const elapsed = notificationElapsedMs(notifications, latest);
   const metaText =
     elapsed === null ? meta.label : `${meta.label} · ${formatDurationPadded(elapsed)}`;
@@ -101,7 +115,10 @@ export const NotificationDock: React.FC<{
               {ordered.map((cell) => {
                 const rowMeta =
                   NOTIFICATION_STATUS_META[cell.status] ?? NOTIFICATION_STATUS_META.info;
-                const headline = notificationHeadline(cell);
+                const cellTitle = notificationTitle(cell);
+                const cellSummary = notificationSummaryLine(cell);
+                // 桌面两段并列；移动端只留摘要，摘要为空时退回标题。
+                const showTitle = variant === 'desktop' && cellTitle.length > 0;
                 const elapsed = notificationElapsedMs(notifications, cell);
                 return (
                   <li
@@ -114,8 +131,17 @@ export const NotificationDock: React.FC<{
                     <span className={`shrink-0 ${rowMeta.tone}`} aria-hidden="true">
                       {notificationIcon(cell.icon, rowMeta.icon)}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-row text-text-prose">
-                      {headline}
+                    {showTitle && (
+                      <span className="shrink-0 max-w-[38%] truncate text-row text-text-prose">
+                        {cellTitle}
+                      </span>
+                    )}
+                    <span
+                      className={`min-w-0 flex-1 truncate text-meta ${
+                        showTitle ? 'text-text-tertiary' : 'text-row text-text-prose'
+                      }`}
+                    >
+                      {cellSummary || cellTitle}
                     </span>
                     <span className={`shrink-0 tabular-nums text-meta ${rowMeta.tone}`}>
                       {rowMeta.label}
