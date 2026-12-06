@@ -456,8 +456,17 @@ jobs:
         run: |
           set -euo pipefail
           cd crates/axon-mobile
-          cargo tauri android build --apk --target aarch64 \
-            --config '{"build":{"beforeBuildCommand":""}}'
+          # Maven Central / plugins.gradle.org 偶发 429 限流：最多重试 3 次，退避后再构建。
+          for attempt in 1 2 3; do
+            if cargo tauri android build --apk --target aarch64 \
+              --config '{"build":{"beforeBuildCommand":""}}'; then
+              exit 0
+            fi
+            echo "APK 构建第 ${attempt} 次失败，退避 ${attempt}x20s 后重试" >&2
+            sleep $((attempt * 20))
+          done
+          echo "APK 构建连续 3 次失败" >&2
+          exit 1
 
       - name: 收集并校验 APK
         shell: bash
