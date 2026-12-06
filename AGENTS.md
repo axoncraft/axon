@@ -88,6 +88,7 @@ $HOME/.axon/bin/
 ```
 
 * **唯一安装入口**：源码安装走 `scripts/install-from-source.ps1`，发行包安装走 `scripts/install.ps1` / `scripts/install.sh`，两者都写入上述版本树。**严禁**另起覆盖安装机制或绕过 launcher 发布。
+* **安装脚本必须在独立进程树中执行 (CRITICAL)**：`install-from-source.ps1` 与 `install-from-source.sh` 会在动手前沿父进程链检查祖先，出现 `axon`、`axon-desktop` 或 `axon-launcher` 时直接报错退出。原因：安装会停止 Daemon 并替换二进制，跑在 Axon 自己的进程树里等于把发起安装的进程一起结束，结果是「旧二进制还在、Daemon 已停、新二进制留在 `.staging`」的半成品状态，必须再装一次才能恢复。从 Axon 会话的内置终端或 Agent 的 shell 工具发起安装属于被拦截的路径，改用独立终端或任务计划程序启动的新进程。
 * **严禁 `cargo install` (CRITICAL)**：`cargo install --path crates/axon-cli` 及任何 `cargo install` 都会把二进制落到 `$env:CARGO_HOME\bin`（默认 `$HOME/.cargo/bin`），造成版本树分裂与 PATH 遮蔽：`axon` 指向陈旧二进制，CLI 与 daemon 版本不一致。源码安装脚本已主动清理该目录下的 `axon.exe` 与 `axon-desktop.exe`，不得再把它们放回去。
 * **严禁手工投放**：不得把 `target/**` 产物复制到 cargo 的 bin 目录、安装根目录根部或任何自建目录；唯一例外是上一条「纯前端改动快速通道」允许覆盖版本目录内的 `axon-desktop.exe`。除此之外，版本目录只能由安装脚本原子替换。Windows 上编译产物无法覆盖正在运行的映像，覆盖前必须先停对应进程。
 * **前端先于后端**：整链顺序固定为 `npm ci` → `npm run build` → `cargo build --release --locked` → 覆盖安装。

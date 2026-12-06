@@ -1,6 +1,44 @@
 #!/usr/bin/env sh
 set -eu
 
+# 进程树守卫。
+#
+# 安装会停止 Daemon 并替换版本目录里的二进制。脚本若由 Axon 自己派生（例如经 Axon 会话
+# 的内置 shell 执行），停 Daemon 就会把本脚本连同发起安装的父进程一起结束，安装必然
+# 半途而废，机器停在「旧二进制 + Daemon 已停」的半成品状态。
+#
+# 这里沿父进程链向上找 axon / axon-desktop / axon-launcher 的映像名，命中即拒绝并要求在
+# 独立进程树中重跑。ps(1) 取不到父进程（受限容器、精简系统）时按「不在 Axon 树内」放行：
+# 守卫的价值是拦住已知的自伤路径，不能因此拦住正常安装。
+axon_install_guard() {
+    pid=$$
+    depth=0
+    while [ "${depth}" -lt 16 ]; do
+        ppid=$(ps -o ppid= -p "${pid}" 2>/dev/null | tr -d ' ' || true)
+        [ -n "${ppid}" ] || return 0
+        case "${ppid}" in
+            *[!0-9]*) return 0 ;;
+        esac
+        [ "${ppid}" -gt 0 ] || return 0
+        comm=$(ps -o comm= -p "${ppid}" 2>/dev/null | tr -d ' ' || true)
+        base=${comm##*/}
+        case "${base}" in
+            axon|axon-desktop|axon-launcher)
+                printf '%s\n' \
+                    "[axon] 检测到安装脚本运行在 Axon 自己的进程树内（祖先进程 ${base}，PID ${ppid}）。" \
+                    '安装会停止 Daemon 并替换二进制，等于把发起本次安装的进程一起结束，结果必然半途而废。' \
+                    '请在独立进程树中重新执行：另开一个终端窗口再运行本脚本，不要从 Axon 会话或内置终端里发起。' >&2
+                exit 1
+                ;;
+        esac
+        pid=${ppid}
+        depth=$((depth + 1))
+    done
+    return 0
+}
+
+axon_install_guard
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
 # 与发行版使用相同默认目录；构建和 JSON 读取都依赖 Node。

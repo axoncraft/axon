@@ -34,6 +34,22 @@ function Stop-Install([string]$reason) {
     exit 1
 }
 
+<#
+ * 进程树守卫：安装会停止 Daemon 并替换版本目录里的二进制。若脚本跑在 Axon 自己的
+ * 进程树里（例如由 Axon 会话的内置 shell 发起），停 Daemon 会连发起安装的进程一起
+ * 结束，安装必然半途而废，机器停在「旧二进制 + Daemon 已停」的半成品状态。
+ * 因此这里先判定、再动手，命中即拒绝并要求在独立进程树中重跑。
+#>
+try {
+    Import-Module (Join-Path $PSScriptRoot "install-guard.psm1") -Force -ErrorAction Stop
+} catch {
+    Stop-Install "进程树守卫模块导入失败：$($_.Exception.Message)"
+}
+$axonAncestor = Get-AxonAncestorProcess
+if ($null -ne $axonAncestor) {
+    Stop-Install (Format-AxonProcessTreeRefusal -Ancestor $axonAncestor)
+}
+
 # 组件解析只有一份实现：安装脚本与自检脚本共用 scripts/install-components.psm1。
 try {
     Import-Module (Join-Path $PSScriptRoot "install-components.psm1") -Force -ErrorAction Stop
