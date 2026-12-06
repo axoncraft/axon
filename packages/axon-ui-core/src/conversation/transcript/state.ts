@@ -152,6 +152,13 @@ export interface NotificationCell {
   icon: string;
   wake: boolean;
   atMs: number;
+  /**
+   * 同一 `correlationKey` 组内首条通知的到达时间；单条通知等于 `atMs`。
+   *
+   * 归约时同键折叠只留最新一条，组内首条时间必须随行带下来，否则「这一组干了多久」
+   * 在折叠之后再也算不出来。
+   */
+  startedAtMs?: number;
   correlationKey?: string;
   progress?: { current: number; total?: number; label?: string };
   links: { label: string; href: string }[];

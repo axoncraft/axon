@@ -95,7 +95,15 @@ export function applyNotification(
   if (existing >= 0) {
     // 倒序到达时同键可能先来新的、再来旧的：旧快照不允许把状态覆盖回去。
     if (cell.atMs < state.notifications[existing].atMs) return state;
-    notifications = state.notifications.map((item, index) => (index === existing ? cell : item));
+    /*
+     * 同键折叠只留最新一条，组内首条时间随行带下来：通知坞的耗时按「首末差」读，
+     * 折叠掉中间几条之后仍要算得出这一组从开始到现在花了多久。
+     */
+    const previous = state.notifications[existing];
+    const startedAtMs = previous.startedAtMs ?? previous.atMs;
+    notifications = state.notifications.map((item, index) =>
+      index === existing ? { ...cell, startedAtMs } : item,
+    );
   } else {
     notifications = insertByAtMs(state.notifications, cell);
   }
