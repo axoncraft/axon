@@ -64,6 +64,28 @@ test('filterSearchSessions 默认仅返回非归档会话并按置顶与时间�
   );
 });
 
+test('filterSearchSessions 排除草稿与尚未产生任何一轮的空会话', () => {
+  const workspaces = [
+    {
+      id: 'ws-1',
+      name: 'alpha-repo',
+      path: '/work/alpha',
+      active: true,
+      removable: true,
+      sessions: [
+        makeSession({ id: 's-draft', title: '新会话', interaction_count: 0, pending: true, draft: true }),
+        makeSession({ id: 's-empty', title: '空会话', interaction_count: 0, pending: true }),
+        makeSession({ id: 's-real', title: '真实对话' }),
+      ],
+    },
+  ];
+
+  assert.deepEqual(
+    filterSearchSessions(workspaces, '', 'hide').map((e) => e.session.id),
+    ['s-real'],
+  );
+});
+
 test('filterSearchSessions 支持同时匹配会话标题与工作区名称', () => {
   const workspaces = [
     {

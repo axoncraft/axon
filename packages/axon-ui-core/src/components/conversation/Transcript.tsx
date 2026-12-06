@@ -21,6 +21,7 @@ import {
   type AttachmentRef,
   type TranscriptCell,
 } from '../../conversation/transcript';
+import { stripSpeechTag } from '../../conversation/speechTag';
 import * as ipc from '../../ipc';
 import type { RetryPrompt } from '../../conversation/transcript/retryPrompt';
 import { Text } from '../ui/surfaces';
@@ -599,7 +600,7 @@ export const TranscriptCellView: React.FC<{
     case 'assistant':
       return (
         <AssistantBlock
-          text={cell.text}
+          text={stripSpeechTag(cell.text)}
           streaming={cell.streaming}
           atMs={cell.atMs}
           source={cell.id}
@@ -631,9 +632,11 @@ export const TranscriptCellView: React.FC<{
     case 'notice':
       return <NoticeBlock cell={cell} />;
     case 'failure':
-      return cell.report === null ? (
-        <NoticeBlock cell={{ id: cell.id, role: 'notice', title: '轮次失败', summary: cell.text, tone: 'danger' }} />
-      ) : (
+      /*
+       * 没有回执的失败单元直接不画：一句话说不出哪一步坏了，只会占住正文。
+       * 带回执的失败仍然走失败卡，结论、归因与原始回执都在。
+       */
+      return cell.report === null ? null : (
         <FailureCard report={cell.report} fallbackText={cell.text} retryPrompt={retryPrompt} />
       );
     case 'summary':

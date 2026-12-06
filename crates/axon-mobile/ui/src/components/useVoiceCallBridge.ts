@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { TurnState } from '@axon/ui-core/conversation/transcript';
+import { isSpeechText, stripSpeechTag } from '@axon/ui-core/conversation/speechTag';
 import { commitCallLine, setCallDraft } from './callStream';
 
 /*
@@ -9,6 +10,29 @@ import { commitCallLine, setCallDraft } from './callStream';
  * 这三段都只改通话页的轻量 store 或令牌，与对话正文的渲染无关；单独成篇让会话视图
  * 只保留布局与提交链路，也让「哪一句该进字幕」只有一份判据。
  */
+
+/**
+ * 当前会话里最后一条「播报」单元。
+ *
+ * 连续对话里一轮回复有两份正文：给眼睛看的完整答复，和给耳朵听的 `[text]` 行。
+ * 通话页只该念后者——把整段 Markdown 答复搬进字幕，既不是这页该干的事，也会把
+ * 布局撑爆。
+ */
+function latestSpeechCell(
+  turns: readonly TurnState[],
+): { id: string; text: string; streaming: boolean } | null {
+  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+    const cells = turns[turnIndex].cells;
+    for (let cellIndex = cells.length - 1; cellIndex >= 0; cellIndex -= 1) {
+      const cell = cells[cellIndex];
+      if (cell.role !== 'assistant') continue;
+      const raw = cell.text.trim();
+      if (!isSpeechText(raw)) continue;
+      return { id: cell.id, text: stripSpeechTag(raw).trim(), streaming: cell.streaming };
+    }
+  }
+  return null;
+}
 
 export interface VoiceCallBridgeOptions {
   /** 当前会话的轮次投影：字幕取最后一条 assistant 单元。 */
@@ -37,23 +61,35 @@ export function useVoiceCallBridge({
   const [voiceStopToken, setVoiceStopToken] = useState(0);
   /** 已经定稿进字幕的那条 assistant 单元：同一个单元只提交一次。 */
   const callAssistantRef = useRef<string | null>(null);
+  /** 这一通是否已经开播；没开播时，会话里的历史 assistant 一律不进字幕。 */
+  const callStartedRef = useRef(false);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+
+  /*
+   * 开播基线：把「开播前会话里已有的最后一条 assistant」记成历史。
+   *
+   * 从历史会话里重新拨号时，那条旧回复不能当成这一通的第一句字幕；
+   * 只有开播之后新到的 assistant 单元才会被提交。
+   */
+  useEffect(() => {
+    if (voiceStartToken === 0) return;
+    callStartedRef.current = true;
+    const latest = latestSpeechCell(turnsRef.current);
+    callAssistantRef.current = latest === null ? null : latest.id;
+  }, [voiceStartToken]);
 
   useEffect(() => {
-    for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
-      const cells = turns[turnIndex].cells;
-      for (let cellIndex = cells.length - 1; cellIndex >= 0; cellIndex -= 1) {
-        const cell = cells[cellIndex];
-        if (cell.role !== 'assistant') continue;
-        if (cell.streaming) {
-          setCallDraft('assistant', cell.text);
-          return;
-        }
-        if (cell.id !== callAssistantRef.current) {
-          callAssistantRef.current = cell.id;
-          commitCallLine('assistant', cell.text);
-        }
-        return;
-      }
+    if (!callStartedRef.current) return;
+    const latest = latestSpeechCell(turns);
+    if (latest === null) return;
+    if (latest.streaming) {
+      setCallDraft('assistant', latest.text);
+      return;
+    }
+    if (latest.id !== callAssistantRef.current) {
+      callAssistantRef.current = latest.id;
+      commitCallLine('assistant', latest.text);
     }
   }, [turns]);
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { triggerHaptic } from '../layout/nativeBridge';
-import { useCallStream } from './callStream';
+import { resetCallStream, useCallStream } from './callStream';
 
 /** 电话听筒：挂断靠 rotate-[135deg] 摆成真实系统里的挂断姿态。 */
 export const PhoneHandsetIcon: React.FC<{ size?: number }> = ({ size = 22 }) => (
@@ -30,6 +30,27 @@ function callClock(seconds: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
 }
 
+/** 28px 圆头像；没有图就用姓氏首字兜底，不留空洞。 */
+const CallAvatar: React.FC<{
+  role: 'user' | 'assistant';
+  portraitUrl: string | null;
+  userAvatarUrl: string | null;
+}> = ({ role, portraitUrl, userAvatarUrl }) => {
+  const source = role === 'user' ? userAvatarUrl : portraitUrl;
+  const label = role === 'user' ? '先' : '知';
+  return (
+    <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full ring-1 ring-border-hairline bg-surface-sunken">
+      {source !== null ? (
+        <img src={source} alt="" aria-hidden="true" className="h-full w-full object-cover" />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center text-[12px] leading-none text-text-secondary">
+          {label}
+        </div>
+      )}
+    </div>
+  );
+};
+
 /**
  * 通话字幕区。
  *
@@ -37,7 +58,10 @@ function callClock(seconds: number): string {
  * 通话页的计时、头像与背景都不跟着重建。可见行固定最多三条，超出的整行丢弃，
  * 顶部由遮罩做渐隐：历史条目是「向上淡出」，而不是无限堆 DOM。
  */
-const CallCaptions: React.FC = () => {
+const CallCaptions: React.FC<{
+  portraitUrl: string | null;
+  userAvatarUrl: string | null;
+}> = ({ portraitUrl, userAvatarUrl }) => {
   const stream = useCallStream();
   const rows: Array<{ key: string; role: 'user' | 'assistant'; text: string }> = [];
   for (const line of stream.lines) {
@@ -52,9 +76,10 @@ const CallCaptions: React.FC = () => {
   return (
     <div className="call-caption-mask flex w-full flex-col items-start gap-3 px-1">
       {visible.map((row) => (
-        <div key={row.key} className="call-caption-in flex w-full justify-start">
+        <div key={row.key} className="call-caption-in flex w-full items-start justify-start gap-2">
+          <CallAvatar role={row.role} portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
           <div
-            className={`max-w-[78%] rounded-[18px] px-4 py-2.5 text-[14px] leading-[21px] whitespace-pre-wrap break-words ${
+            className={`min-w-0 max-w-[70%] overflow-hidden rounded-[18px] px-4 py-2.5 text-[14px] leading-[21px] whitespace-pre-wrap break-words line-clamp-4 ${
               row.role === 'user'
                 ? 'bg-bubble text-text-primary'
                 : 'bg-surface text-text-primary ring-1 ring-border-hairline'
@@ -72,17 +97,24 @@ const CallCaptions: React.FC = () => {
  * 移动端模拟通话页：把正在进行的语音会话画成系统电话的观感。
  *
  * 背景跟随主题：画布色托底 + 两层缓慢漂移的主题色光晕，不放头像。
- * 字幕占中下部主视觉，全部靠左、自上而下排列；最早一条在顶部遮罩里淡出，
- * 新一条从下方顶上来。点首屏电话键就进这一页，挂断即退出。
+ * 顶部只留一行「正在与 知微 通话中」和计时；字幕全部靠左、自上而下排列，
+ * 最早一条在顶部遮罩里淡出，新一条从下方顶上来。点首屏电话键就进这一页，挂断即退出。
+ *
+ * 每次打开都先清空字幕仓库：从历史会话里重新拨号时，上一通（或历史回放）的
+ * 语音条目不能串进这一通。
  */
-export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({ open, onHangup }) => {
+export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
+  open,
+  portraitUrl,
+  userAvatarUrl,
+  onHangup,
+}) => {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
-    if (!open) {
-      setSeconds(0);
-      return undefined;
-    }
+    if (!open) return undefined;
+    resetCallStream();
+    setSeconds(0);
     const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
   }, [open]);
@@ -111,25 +143,18 @@ export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({ open, on
       <div aria-hidden="true" className="call-glow call-glow-b" />
       <div className="relative z-10 flex flex-1 flex-col px-5 pb-8 pt-6">
         <div className="flex flex-col items-center gap-1 text-text-secondary">
-          <Text size="micro" className="tracking-[0.18em]">
-            AXON 通话
+          <Text size="micro" className="text-text-secondary">
+            正在与 知微 通话中
           </Text>
           <Text size="micro" className="text-text-tertiary tabular-nums">
             {callClock(seconds)}
           </Text>
         </div>
 
-        <div className="flex flex-1 flex-col items-center justify-center gap-1">
-          <Text size="sm" strong className="text-text-primary">
-            知微
-          </Text>
-          <Text size="micro" className="text-text-tertiary">
-            正在通话
-          </Text>
-        </div>
-
-        <div className="flex min-h-[104px] w-full flex-col justify-end">
-          <CallCaptions />
+        {/* 字幕区吃掉顶部信息与挂断键之间的全部高度：内容再多也只在本区内滚动裁切，
+        挂断键永远留在屏内。 */}
+        <div className="flex min-h-0 w-full flex-1 flex-col justify-end overflow-hidden">
+          <CallCaptions portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
         </div>
 
         <div className="mt-6 flex w-full items-center justify-center">

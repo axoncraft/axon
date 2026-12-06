@@ -298,7 +298,8 @@ test('interrupted_turn_stays_expanded_with_marker：中断轮保持展开并带�
         cells: [...cells, { id: 'turn-failed:interaction-1', role: 'failure', report: null, text: '执行失败' }],
     };
     assert.equal(conclusionMarkerOf(carded), null);
-    assert.equal(conclusionMarkerOf(turnOf(cells, 'failed')).title, '轮次失败');
+    // 无回执的失败轮不再立结论标记：正文里已有失败卡，再补一行看不懂的红字就是噪音。
+    assert.equal(conclusionMarkerOf(turnOf(cells, 'failed')), null);
     assert.equal(conclusionMarkerOf(turnOf(cells, 'rejected')).tone, 'danger');
     assert.equal(conclusionMarkerOf(turnOf(cells, 'completed')), null, '正常收口不加标记');
 });

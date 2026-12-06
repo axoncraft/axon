@@ -341,12 +341,15 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
 
         {workspaces.map((ws) => {
           /*
-           * 草稿会话是本地占位：`session_draft` 只往本机待办列表里写一条，不碰服务端。
-           * 它还没有任何消息，不该在会话列表里占一位，也不该抬高工作区后面的会话计数；
-           * 用户发出首条消息后草稿被物化成真实会话，那时它才出现在这里。
+           * 列表只放「已经开始的会话」：
+           * 草稿是本地占位（`session_draft` 只写本机待办，不碰服务端），还没有任何消息，
+           * 不该占位，也不该抬高工作区后面的会话计数；发出首条消息后它被物化成真实会话才出现。
+           * 已物化的空会话（`pending`）只保留当前打开的那一条，与桌面端侧栏同一口径：
+           * 切走之后不再占位，不会留下一条点开也没内容的空会话。
            */
           const visibleSessions = ws.sessions.filter((item) => {
             if (item.draft === true) return false;
+            if (item.pending && item.id !== selectedSessionId) return false;
             if (archivedFilter === 'hide') return !item.archived;
             if (archivedFilter === 'only') return item.archived;
             return true;

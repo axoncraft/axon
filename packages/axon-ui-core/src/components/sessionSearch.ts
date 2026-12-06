@@ -22,6 +22,9 @@ export function filterSearchSessions(
 
   for (const workspace of workspaces) {
     for (const session of workspace.sessions) {
+      // 草稿与尚未产生任何一轮的空会话都不是「对话」：它们只在首屏与侧栏的当场入口出现，
+      // 不该进入最近对话或搜索结果，否则切走后会留下一条点开也没内容的条目。
+      if (session.draft || session.pending) continue;
       if (archivedFilter === 'hide' && session.archived) continue;
       if (archivedFilter === 'only' && !session.archived) continue;
       if (keyword.length > 0) {

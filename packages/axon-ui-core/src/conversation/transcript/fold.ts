@@ -415,7 +415,12 @@ export function conclusionMarkerOf(turn: TurnState): TurnConclusionMarker | null
   if (turn.status === 'rejected') {
     return { title: '已拒绝', summary: '服务端拒绝了这一轮，过程保持展开。', tone: 'danger' };
   }
-  return { title: '轮次失败', summary: '这一轮没有留下失败回执，过程保持展开。', tone: 'danger' };
+  /*
+   * 失败但没有任何回执的轮次不再立结论标记。
+   * 这一行没有可执行的归因，只会在正文里留一段看不懂的红字占位，
+   * 用户既不能据此重试，也不能据此判断哪一步坏了；真正的失败卡（带 report）仍然照常展示。
+   */
+  return null;
 }
 
 /**
