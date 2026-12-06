@@ -1,9 +1,9 @@
 //! Skill rendering helpers.
 
-use super::model::{Skill, SkillLoadOutcome};
+use super::model::{Skill, SkillLoadOutcome, SkillScope};
 use std::collections::BTreeSet;
 
-const DEFAULT_SKILL_METADATA_CHAR_BUDGET: usize = 8_000;
+const DEFAULT_SKILL_METADATA_CHAR_BUDGET: usize = 16_000;
 const SKILL_METADATA_CONTEXT_WINDOW_PERCENT: u64 = 2;
 const APPROX_CHARS_PER_TOKEN: u64 = 4;
 const SKILL_NAME_WEIGHT: usize = 8;
@@ -67,7 +67,15 @@ impl SkillsRenderer {
         outcome: &SkillLoadOutcome,
         budget: SkillRenderBudget,
     ) -> SkillRenderReport {
-        let visible = outcome.skills.iter().collect::<Vec<_>>();
+        // 预算耗尽时按字母序截断，技能名落在后半段的会被挤掉。
+        // 先生口径：系统技能最优先，其次用户技能，工作区技能排在最后；
+        // 默认预算同时提到 16K 字符，正常规模的技能集不会触发截断。
+        let mut visible = outcome.skills.iter().collect::<Vec<_>>();
+        visible.sort_by_key(|skill| match skill.metadata.scope {
+            SkillScope::System => 0u8,
+            SkillScope::User => 1u8,
+            SkillScope::Workspace => 2u8,
+        });
         let mut report = render_skill_listing(
             outcome,
             "[Available Skills]\nUse builtin.invoke_skill({\"skill_name\":\"<name>\"}) to load the best matching skill instructions for each distinct stage. invoke_skill accepts no task arguments and does not execute the task. After loading, follow the returned instructions with the actual tools. Do not compose skills that execute the same workflow.\n",

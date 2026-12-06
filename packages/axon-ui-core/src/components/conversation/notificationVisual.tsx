@@ -7,8 +7,6 @@
 
 import React from 'react';
 import { BellIcon, CheckIcon, ClockIcon, ToolIcon } from '../../icons';
-import { ClaudeIcon, CodexIcon, OpenCodeIcon } from '../../toolBrandIcons';
-import type { IconProps } from '../../icons';
 import type { NotificationCell } from '../../conversation/transcript';
 import { acquireImageUrl, type ImageHandle } from './imageSources';
 
@@ -37,19 +35,7 @@ export function isNotificationImageIcon(icon: string): boolean {
 }
 
 /** 通用工具图标位：`tool/<名字>`，名字形态与协议校验保持一致。 */
-const TOOL_ICON = /^tool\/([a-z0-9_-]{1,32})$/;
-
-/**
- * 工具名到品牌图标的注册表。
- *
- * 这里只登记「名字 → 图形」，新增工具加一行即可；未登记的工具一律回退通用工具图标，
- * 渲染逻辑与协议都不必改。
- */
-const TOOL_ICONS: Record<string, React.FC<IconProps>> = {
-  claude: ClaudeIcon,
-  codex: CodexIcon,
-  opencode: OpenCodeIcon,
-};
+const TOOL_ICON = /^tool\/[a-z0-9_-]{1,32}$/;
 
 /**
  * 图片来源的兜底渲染：远程地址直接交给 img；本地路径走附件字节通道
@@ -113,10 +99,12 @@ export function notificationIcon(
   if (isNotificationImageIcon(icon)) {
     return <NotificationIconImage icon={icon} fallback={fallback} size={size} />;
   }
-  const tool = TOOL_ICON.exec(icon)?.[1];
-  if (tool !== undefined) {
-    const Brand = TOOL_ICONS[tool];
-    return Brand === undefined ? <ToolIcon size={size} /> : <Brand size={size} />;
+  if (TOOL_ICON.test(icon)) {
+    /*
+     * 品牌图形不经代码内置：派发方把 logo 的本地路径或远程地址放进 icon，
+     * 端侧按图片来源渲染。只拿到名字时退回通用工具图标。
+     */
+    return <ToolIcon size={size} />;
   }
   switch (icon) {
     case 'check':

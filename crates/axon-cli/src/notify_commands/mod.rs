@@ -334,10 +334,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_icon() {
+    fn accepts_generic_tool_slot_and_rejects_illegal_icon_shape() {
         let mut command = send_command();
         command.icon = Some("tool/unknown".to_owned());
-        let error = build_submit_payload(&command).expect_err("未知图标应被拒绝");
-        assert!(error.contains("tool/unknown"));
+        let payload = build_submit_payload(&command).expect("通用工具位应被接受");
+        assert_eq!(payload["icon"], "tool/unknown");
+        assert_eq!(payload["source"]["tool"], "unknown");
+
+        command.icon = Some("tool/Bad Name".to_owned());
+        let error = build_submit_payload(&command).expect_err("非法工具名应被拒绝");
+        assert!(error.contains("tool/Bad Name"));
     }
 }
