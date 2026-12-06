@@ -96,6 +96,8 @@ export function useConversation(
   /** 已经进入过渡窗口的目标；与当前目标不一致的那一帧就是切换那一帧。 */
   const [openedTarget, setOpenedTarget] = useState<string | null>(targetKey);
   const [opening, setOpening] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const reloadSession = useCallback(() => setReloadNonce((n) => n + 1), []);
   if (targetKey !== openedTarget) {
     /*
      * 与目标切换同一次提交进入过渡窗口。
@@ -407,6 +409,7 @@ export function useConversation(
     replaySessionNotifications,
     workspaceId,
     targetKey,
+    reloadNonce,
   ]);
 
   /** 运行中按节拍刷新耗时：没有轮次在跑时不起表。 */
@@ -677,6 +680,7 @@ export function useConversation(
     interrupt,
     /** 增量刷新：只接索引里新增的轮次，不动已有正文、滚动位置与输入草稿。 */
     refreshTurns: appendExternalTurn,
+    reloadSession,
     loadOlder,
     hasOlder: paging.hasOlder,
     loadingOlder: paging.loadingOlder,

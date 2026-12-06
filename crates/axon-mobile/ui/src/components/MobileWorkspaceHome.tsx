@@ -72,8 +72,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
   const [selection, setSelection] = useState<SessionSelection | null>(null);
-  /** 会话详情的增量刷新动作：由会话视图注册，顶栏刷新键与「回到前台」共用。 */
+  /** 会话详情的增量刷新动作：「回到前台」用它只接新轮次，不动正文与滚动。 */
   const sessionRefreshRef = useRef<(() => void) | null>(null);
+  /** 会话详情的整页重开动作：顶栏刷新键用它重置投影并重订阅。 */
+  const sessionReloadRef = useRef<(() => void) | null>(null);
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
   const [incomingShareAttachment, setIncomingShareAttachment] = useState<AttachmentRef | null>(null);
@@ -526,7 +528,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
             void retryProbe();
             void retryWorkspaces();
           }}
-          onReloadSession={() => sessionRefreshRef.current?.()}
+          onReloadSession={() => sessionReloadRef.current?.()}
         />
 
         {isConnected && section === 'chat' && originBar !== null && (
@@ -588,6 +590,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 }}
                 refreshTurnsHook={(refresh) => {
                   sessionRefreshRef.current = refresh;
+                }}
+                reloadSessionHook={(reload) => {
+                  sessionReloadRef.current = reload;
                 }}
                 onStartCall={() => setIncomingCall(true)}
                 onClearIncomingShareText={() => setIncomingShareText(null)}

@@ -105,6 +105,10 @@ export interface ConversationController {
   reconcileQuestions: () => void;
   /** 增量刷新：把索引里新增的轮次接进投影，不重置已有正文与滚动位置。 */
   refreshTurns: () => void;
+  /**
+   * 整页重开：重置投影、重订阅并重取最近一页，与 refreshTurns 的增量刷新不同。
+   */
+  reloadSession: () => void;
   /** 当前订阅的 Interaction 标识；会话目标恒为 null。 */
   watchedInteractionId: string | null;
   /**

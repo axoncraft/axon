@@ -40,8 +40,10 @@ export interface MobileConversationViewProps {
   voiceStartHook?: (start: () => void) => void;
   /** 宿主请求收线（挂断电话）：令牌交给输入坞，与 Esc 走同一条 closeToIdle。 */
   voiceStopHook?: (stop: () => void) => void;
-  /** 把增量刷新动作交给宿主：宿主用它接顶栏刷新键与「回到前台」两条入口。 */
+  /** 把增量刷新动作交给宿主：「回到前台」用它只接新轮次，不动正文与滚动位置。 */
   refreshTurnsHook?: (refresh: () => void) => void;
+  /** 把整页重开动作交给宿主：顶栏刷新键用它重置投影、重订阅并重取最近一页。 */
+  reloadSessionHook?: (reload: () => void) => void;
   /** 输入坞里的「打电话」：宿主负责把界面切到通话页，语音链路仍由输入坞启动。 */
   onStartCall?: () => void;
   /** 顶部应用栏控制的目标表单开关。 */
