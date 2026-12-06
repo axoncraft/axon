@@ -64,9 +64,6 @@ pub(super) const ACTION_LEASE_DURATION_MS: u64 = 120_000;
 pub(super) const SCHEDULE_LEASE_DURATION_MS: u64 = 30_000;
 pub(super) const SUPERVISOR_BATCH_LIMIT: u32 = 32;
 pub(super) const MAINTENANCE_TIMER_INTERVAL_MS: u64 = 1_000;
-/// Cron tick 间隔：Cron 任务体时长不可控（用户脚本、清理、Agent turn），
-/// 必须运行在独立线程，避免拖住调度与监督 tick。
-pub(super) const CRON_TICK_INTERVAL_MS: u64 = 1_000;
 pub(super) const RELEASE_GC_INTERVAL_MS: u64 = 30_000;
 /// 服务停机唤醒线程的轮询间隔。
 pub(crate) const SERVICE_STOP_WAKEUP_POLL_MS: u64 = 50;

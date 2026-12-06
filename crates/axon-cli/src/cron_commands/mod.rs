@@ -3,7 +3,9 @@ mod application;
 pub(crate) use agent_config::cron_agent_config;
 mod args;
 mod daemon_adapter;
+mod daemon_worker;
 pub(crate) use daemon_adapter::{CronDaemonAdapter, load_cron_adapter};
+pub(crate) use daemon_worker::start_cron_worker;
 mod execution;
 mod holiday_calendar;
 mod holiday_commands;
@@ -34,7 +36,8 @@ pub(crate) use execution::{
     CRON_AGENT_CHANNEL, CRON_AGENT_CLIENT, CRON_AGENT_DESTINATION_PREFIX, CronAgentOutcome,
     CronExecutionAdapter, execute_local_cron_agent, local_cron_session_key,
 };
-pub(crate) use tick::{execute_and_persist, run_due_cron_jobs};
+pub(crate) use execution_pool::CronExecutionPool;
+pub(crate) use tick::{dispatch_due_jobs, execute_and_persist};
 pub(crate) use wake::{CRON_WAKE_SOURCE_PREFIX, parse_wake};
 
 pub(crate) const MEMORY_CONSOLIDATION_CRON_JOB_ID: &str = "axon.system.memory-consolidation";
@@ -64,3 +67,4 @@ pub(crate) fn is_system_job(job_id: &str) -> bool {
 pub(super) fn now_ms() -> u64 {
     axon_time::unix_now_ms()
 }
+mod execution_pool;

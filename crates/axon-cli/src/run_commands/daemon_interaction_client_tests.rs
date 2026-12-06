@@ -283,6 +283,34 @@ fn compaction_lifecycle_event(session_id: &str, kind: &str, summary: &str) -> Wi
     }
 }
 
+/// 整体等待上限必须是固定 10 分钟常量：不可配置，也不得复用 provider 空闲超时。
+#[test]
+fn daemon_turn_wait_limit_is_fixed_ten_minutes() {
+    assert_eq!(DAEMON_TURN_WAIT_LIMIT, Duration::from_secs(600));
+}
+
+/// 到点错误必须一眼能认出是「整体等待超时」，而不是 provider 流空闲超时。
+#[test]
+fn deadline_timeout_is_relabeled_as_whole_wait_timeout() {
+    let raw = "前台等待 Daemon Primary Turn 超时；该 Interaction 仍在 Daemon 中继续执行，\
+               可用 `axon debug session` 追读其结果"
+        .to_owned();
+
+    let error = daemon_turn_wait_timeout(raw);
+
+    assert!(error.starts_with("整体等待超时"), "{error}");
+    assert!(error.contains("10 分钟"), "{error}");
+    assert!(error.contains("区别于 provider 流空闲超时"), "{error}");
+}
+
+/// provider 侧的超时原样透传：归因不能把「流断了」改写成「整体等待挂死」。
+#[test]
+fn provider_timeout_is_not_relabeled() {
+    let raw = "provider 调用阶段超时：阶段=ttft；上限=15000ms".to_owned();
+
+    assert_eq!(daemon_turn_wait_timeout(raw.clone()), raw);
+}
+
 fn synthetic_wire_event(session_id: &str, content: &str) -> WireEventEnvelope {
     let mut events = Vec::new();
     ensure_assistant_event(session_id, content, &mut events);

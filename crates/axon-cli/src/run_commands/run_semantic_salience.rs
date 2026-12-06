@@ -18,7 +18,11 @@ use super::{
 /// 评估子任务的标签：会话投影与钩子匹配都靠它。
 pub(super) const SEMANTIC_SALIENCE_LABEL: &str = "semantic_salience";
 /// 轻量评估的单次预算。
-const SEMANTIC_SALIENCE_MAX_RUNTIME_MS: u64 = 15_000;
+///
+/// 这个值同时是子代理的 provider 流空闲上限（`run_subagent_executor` 把
+/// `max_runtime_ms` 映射成 `RunRequest::timeout`）。反思不是任务正确性的一部分：
+/// 首字节都拿不到时继续等只会把治理进程拖长，必须明显小于主回合预算，超预算直接跳过。
+const SEMANTIC_SALIENCE_MAX_RUNTIME_MS: u64 = 8_000;
 const SEMANTIC_SALIENCE_SYSTEM_PROMPT: &str = "你是 AXON 的轻量语义显著性评估器。只判断随附 turn outcome 是否包含值得跨会话复用的长期信息，不执行工具、不延续任务、不依据关键词或正则做判断。执行事实只能来自 runtimeVerified=true 的 evidence；assistantOutcomeSummary 不能单独证明执行。用户明确、稳定、可复用的画像或偏好可引用 userMessageRef；experience、knowledge、procedure 必须同时有运行时执行证据。普通任务、临时状态和一次性事实必须 shouldReflect=false，此时 candidateTypes 与 evidenceRefs 必须为空。specificity 判断本轮结论是否指向具体对象（文件、命令、符号、字段）：泛泛而谈写低分，能说出确切对象才写高分。userAffect 判断用户在本轮表达出的状态，证据不足写 unknown。personaDrift 判断助手回复偏离人格底色的程度（0 至 10000 基点），正常遵循基线时写 0。用户疲劳度写进 userFatigue（low / normal / high）：从措辞、时段与连轴转迹象判断，拿不准填 normal。用户明确表达对说话方式、措辞、语气或详略的偏好时，candidateTypes 使用 style，并把这条偏好本身写进 styleCandidate（不超过 120 字），不要把判断理由写进去。personaDrift 达到 7000 时必须同时给出 driftReason（不超过 80 字），说明偏在哪。只输出符合 schema 的 JSON。";
 
 /// 语义评估的最大尝试次数：格式类失败重试一次，仍不合法才整轮丢弃。
@@ -32,6 +36,8 @@ pub(super) struct SemanticAssessmentOutcome {
     pub(super) assessment: Option<SemanticSalienceAssessment>,
     pub(super) completed: bool,
     pub(super) rejected: bool,
+    /// 评估被跳过（provider 失败、预算耗尽或输出连续无效）；有值即表示需要留痕的降级原因。
+    pub(super) skipped_reason: Option<String>,
 }
 
 pub(super) fn assess_semantic_salience(
@@ -43,7 +49,7 @@ pub(super) fn assess_semantic_salience(
         return SemanticAssessmentOutcome::default();
     }
     let Ok(envelope_json) = serde_json::to_string(envelope) else {
-        return SemanticAssessmentOutcome::default();
+        return skip_semantic_assessment("事实包序列化失败");
     };
     let message = format!("评估以下有界事实包：\n{envelope_json}");
     let entry = SubagentDelegationEntry {
@@ -60,10 +66,12 @@ pub(super) fn assess_semantic_salience(
             &entry,
             SelfIterationExecutionOptions::semantic_salience(),
         ) else {
-            return SemanticAssessmentOutcome::default();
+            return skip_semantic_assessment(
+                "评估子代理未产出结果（执行器不可用或 provider 失败）",
+            );
         };
         if output.status != RunSubagentExecutionStatus::Completed {
-            return SemanticAssessmentOutcome::default();
+            return skip_semantic_assessment("评估子代理未正常完成（provider 失败或预算耗尽）");
         }
         outcome = completed_semantic_assessment(output.summary.trim(), envelope);
         // 只在输出被判无效时重试：模型偶发不守格式，重试比重写提示更便宜。
@@ -71,7 +79,25 @@ pub(super) fn assess_semantic_salience(
             break;
         }
     }
+    if outcome.rejected {
+        return skip_semantic_assessment(format!(
+            "评估输出连续 {SEMANTIC_SALIENCE_MAX_ATTEMPTS} 次不合法"
+        ));
+    }
     outcome
+}
+
+/// 记录一次「反思跳过」降级事件。
+///
+/// 反思不是任务正确性的一部分：跳过必须留痕，但不能向上传播成回合失败。
+/// provider 失败的各分支（ttft / 空闲 / 断流 / 解析）都收敛到这里，禁止静默丢错误。
+pub(super) fn skip_semantic_assessment(reason: impl Into<String>) -> SemanticAssessmentOutcome {
+    let reason = reason.into();
+    axon_logger::warning(&format!("语义显著性评估已跳过：{reason}"));
+    SemanticAssessmentOutcome {
+        skipped_reason: Some(reason),
+        ..SemanticAssessmentOutcome::default()
+    }
 }
 
 pub(super) fn completed_semantic_assessment(
@@ -83,6 +109,7 @@ pub(super) fn completed_semantic_assessment(
         rejected: assessment.is_none(),
         assessment,
         completed: true,
+        skipped_reason: None,
     }
 }
 

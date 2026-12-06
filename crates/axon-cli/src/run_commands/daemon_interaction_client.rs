@@ -1,9 +1,9 @@
 //! CLI/TUI 到 Daemon Primary Turn 的执行编排与输出渲染。
 
-use std::{collections::HashMap, io::Write, path::Path};
+use std::{collections::HashMap, io::Write, path::Path, time::Instant};
 
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axon_daemon::primary_session_id_for_interaction;
 use axon_domain::InteractionRecord;
@@ -35,7 +35,9 @@ pub(super) use super::daemon_interaction_submission::{daemon_request, response_b
 #[cfg(test)]
 use super::daemon_subscription_recovery::ensure_wait_can_continue;
 use super::{OutputFormat, submit_daemon_interaction};
-use crate::{CliRunResult, runtime_paths::resolve_daemon_endpoint};
+use crate::{
+    CliRunResult, constants::DAEMON_TURN_WAIT_LIMIT, runtime_paths::resolve_daemon_endpoint,
+};
 
 use super::run_compaction_projection::{
     COMPACTION_TEXT_PREFIX, is_compaction_kind, is_text_projectable_kind,
@@ -249,9 +251,11 @@ pub(crate) fn execute_daemon_interaction(
     // （见 `runtime::constants::provider_stream_idle_timeout`），把它同时当作整体等待上限
     // 会让「健康但耗时超过该值」的回合被误报为 `run_failed`（实测 61.5s 的回合在
     // `--timeout 60` 下被判定失败，而 Daemon 内该回合 `status=completed`）。
-    // 等待只由取消信号与 Daemon 自身的终态/不可达判定结束。
+    //
+    // 但等待也不能没有上限：任何一层失败只要没把回合推进到终态，这里就会永挂。
+    // 因此另设一条与 `--timeout` 正交的总闸，固定 10 分钟，到点按失败收口。
     let _ = timeout_seconds;
-    let deadline = None;
+    let deadline = Some(Instant::now() + DAEMON_TURN_WAIT_LIMIT);
     let observed_interaction = InteractionRecord {
         interaction_id: primary_interaction_id.clone(),
         ..interaction
@@ -264,13 +268,28 @@ pub(crate) fn execute_daemon_interaction(
         deadline,
         is_cancelled,
         &mut state,
-    )?;
+    )
+    .map_err(daemon_turn_wait_timeout)?;
     Ok(DaemonTurnProjection {
         session_id: session_id.to_string(),
         response,
         warnings: lifecycle_warnings(&state.wire_events),
         wire_events: state.wire_events,
     })
+}
+
+/// 把等待层的中性超时改写成可运维归因的「整体等待超时」。
+///
+/// 必须与 provider 流空闲超时（`provider 调用阶段超时：阶段=…`）区分：前者说明
+/// Daemon 根本没有落轮次终态，后者说明模型侧流断了但回合本身可能仍在推进。
+fn daemon_turn_wait_timeout(error: String) -> String {
+    if !error.contains("前台等待 Daemon Primary Turn 超时") {
+        return error;
+    }
+    format!(
+        "整体等待超时：Daemon Primary Turn 在 {} 分钟内未落终态（区别于 provider 流空闲超时）；{error}",
+        DAEMON_TURN_WAIT_LIMIT.as_secs() / 60
+    )
 }
 
 /// 这一轮是否以「中断」终态收口。

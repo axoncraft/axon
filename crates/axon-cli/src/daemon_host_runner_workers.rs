@@ -10,9 +10,8 @@ use std::{
 };
 
 use super::{
-    CRON_TICK_INTERVAL_MS, CliDaemonHost, DaemonMaintenanceSignal, HOST_RENEW_INTERVAL_MS,
-    MAINTENANCE_TIMER_INTERVAL_MS, RELEASE_GC_INTERVAL_MS, SCHEDULE_LEASE_DURATION_MS,
-    SUPERVISOR_BATCH_LIMIT,
+    CliDaemonHost, DaemonMaintenanceSignal, HOST_RENEW_INTERVAL_MS, MAINTENANCE_TIMER_INTERVAL_MS,
+    RELEASE_GC_INTERVAL_MS, SCHEDULE_LEASE_DURATION_MS, SUPERVISOR_BATCH_LIMIT,
 };
 
 pub(super) fn start_background_workers(
@@ -52,7 +51,11 @@ pub(super) fn start_background_workers(
      * 租约续期与维护 tick 一起排到回写后面。
      */
     start_checkpoint_worker(host.clone(), Arc::clone(&workers_running), write_batches);
-    start_cron_worker(cron_adapter, workers_running);
+    crate::cron_commands::start_cron_worker(
+        cron_adapter,
+        workers_running,
+        SUPERVISOR_BATCH_LIMIT as usize,
+    );
 }
 
 /// 两次续租重试之间的退避。
@@ -220,23 +223,6 @@ fn run_supervisor_loop(
             break;
         }
         signal.wait(Duration::from_millis(MAINTENANCE_TIMER_INTERVAL_MS));
-    }
-}
-
-/// Cron 任务独立推进：任务体时长不可控，与调度/监督 tick 共线程会让维护停顿。
-fn start_cron_worker(
-    cron_adapter: crate::cron_commands::CronDaemonAdapter,
-    running: Arc<AtomicBool>,
-) {
-    thread::spawn(move || run_cron_loop(cron_adapter, running));
-}
-
-fn run_cron_loop(cron_adapter: crate::cron_commands::CronDaemonAdapter, running: Arc<AtomicBool>) {
-    // 停机期间错过的触发点不补跑：只有本进程在线期间到期的任务才会执行。
-    let scheduler_alive_since_ms = axon_time::unix_now_ms();
-    while running.load(Ordering::Acquire) {
-        run_due_cron_jobs(&cron_adapter, scheduler_alive_since_ms);
-        thread::sleep(Duration::from_millis(CRON_TICK_INTERVAL_MS));
     }
 }
 
@@ -506,22 +492,6 @@ fn handle_primary_turn_failures(
             failure.interaction_id.as_str(),
             failure.layer,
             failure.message
-        ));
-    }
-}
-
-/// 持久 Cron tick：Claim 由 Cron 仓库保证幂等，失败只记录日志并等待下一轮。
-fn run_due_cron_jobs(
-    adapter: &crate::cron_commands::CronDaemonAdapter,
-    scheduler_alive_since_ms: u64,
-) {
-    if let Err(error) = crate::cron_commands::run_due_cron_jobs(
-        adapter,
-        SUPERVISOR_BATCH_LIMIT as usize,
-        scheduler_alive_since_ms,
-    ) {
-        axon_logger::warning(&format!(
-            "Daemon 持久 Cron tick 失败，将在下一轮重试: {error}"
         ));
     }
 }

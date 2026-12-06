@@ -123,6 +123,13 @@ fn run_reflection_phase(
 ) -> PostRunSelfIterationReport {
     let turn_outcome = build_turn_outcome(request, response);
     let semantic_outcome = assess_semantic_salience(request, &turn_outcome);
+    if let Some(reason) = semantic_outcome.skipped_reason.as_deref() {
+        // 评估跳过是可见的降级事件：主回合照常完成，只是本轮不做反思。
+        axon_logger::info(&format!(
+            "本轮反思已跳过：session={} reason={reason}",
+            request.session_id
+        ));
+    }
     let cards = reflection_cards(trace, semantic_outcome.assessment.as_ref(), &request.cwd);
     let mut report = PostRunSelfIterationReport {
         quality: PostRunSelfIterationQuality {
@@ -205,6 +212,11 @@ fn run_reflection_phase(
         let status = subagent_result_status(output.as_ref());
         if !subagent_completed(status) {
             failed_entry_count += 1;
+            // 反思失败的降级必须留痕：跳过与失败都不能静默，否则治理重试无从归因。
+            axon_logger::warning(&format!(
+                "反思子代理未完成，已计入失败并留给治理重试：session={} label={}",
+                request.session_id, entry.label
+            ));
         }
         let hook = match entry.label.as_str() {
             "memory_update" => SelfIterationHookKind::MemoryUpdate,

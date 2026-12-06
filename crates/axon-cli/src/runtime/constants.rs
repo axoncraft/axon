@@ -42,6 +42,16 @@ pub const DOCTOR_CHECK_INV7B: &str = "inv-7b";
 /// provider 连通性测试超时。
 pub const PROVIDER_TEST_TIMEOUT_MS: u64 = 5_000;
 
+/// Daemon Primary Turn 前台等待的整体上限。
+///
+/// 分层超时覆盖不了「回合没有任何终态」这一失败形态：provider 流空闲、工具预算与
+/// 重试预算都只约束各自那一层，只要 Daemon 不落 `turn_completed` / `run_failed`，
+/// 等待方就会永挂。必须有一条与内层预算正交的总闸，到点按失败收口。
+///
+/// 固定常量，不做可配：这是安全兜底而不是业务参数。`--timeout` 的语义是 provider
+/// 流空闲超时，绝不能复用为整体等待上限，否则「健康但耗时较长」的回合会被误判失败。
+pub(crate) const DAEMON_TURN_WAIT_LIMIT: Duration = Duration::from_secs(10 * 60);
+
 /// 解析 provider 流式响应空闲超时。
 #[must_use]
 pub(crate) fn provider_stream_idle_timeout(timeout_seconds: Option<u64>) -> Duration {

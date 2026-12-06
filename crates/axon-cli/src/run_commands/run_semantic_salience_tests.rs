@@ -5,6 +5,7 @@ use axon_agent_runtime::{
 
 use crate::run_commands::run_semantic_salience::{
     completed_semantic_assessment, parse_semantic_assessment, semantic_salience_output_schema,
+    skip_semantic_assessment,
 };
 
 /// Provider 兼容层不接受数组 schema 上的 `uniqueItems`，去重约束由运行时校验承担。
@@ -237,6 +238,24 @@ fn assessment() -> SemanticSalienceAssessment {
         style_candidate: None,
     }
 }
+/// provider 失败必须留痕降级，而不是静默丢成空结果：主回合不受影响。
+#[test]
+fn skipped_assessment_is_observable_and_non_fatal() {
+    let outcome = skip_semantic_assessment("provider 调用阶段超时：阶段=ttft；上限=8000ms");
+
+    assert!(!outcome.completed, "跳过的评估不得计入已完成");
+    assert!(!outcome.rejected, "跳过不是输出无效，两者要分开");
+    assert!(outcome.assessment.is_none());
+    assert!(
+        outcome
+            .skipped_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("阶段=ttft")),
+        "跳过原因必须保留 provider 失败证据：{:?}",
+        outcome.skipped_reason
+    );
+}
+
 /// 反思地点分桶夹具共用的空信封。
 fn envelope() -> TurnOutcomeEnvelope {
     TurnOutcomeEnvelope {

@@ -158,3 +158,5 @@ weekend:0 9 * * *          周末 9 点
 - 改或清空已有目标用 `axon cron update <JOB_ID> --wake <目标>` 或 `--clear-wake`；`axon cron list` 的 `wake` 列可核对当前值。
 - `session_channel` 只接受 `desktop`：这是当前唯一可唤醒的持久渠道，`session:tui:...` 等其它渠道会被拒绝。
 - 后端没有消息直投通道：需要把结果另行发到 IM 时，在任务 prompt 里直接要求执行者自己调用 `lark-cli im +messages-send --as bot --chat-id <chat_id> --text "<摘要>"` 发送，`chat_id` 由用户在创建任务时给出。
+- `axon cron tick` 与 Daemon 走同一套触发点判定：手工 tick 同步执行并回 `claimed`、`completed`、`failed`、`skipped`；Daemon 只领取与派发，回 `claimed`、`dispatched`、`skipped`、`running`，任务体在执行侧线程池推进，一个长任务不会拖住后续调度。`skipped` 就是本轮错过并顺延的任务数。
+- 前台等待 Daemon Primary Turn 有固定 10 分钟整体上限：到点按失败收口，错误文案会写明「整体等待超时」，与 provider 流空闲超时区分。任务体在执行侧继续推进，不因等待方超时而重复执行同一触发点。
