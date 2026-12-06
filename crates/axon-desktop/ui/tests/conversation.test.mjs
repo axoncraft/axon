@@ -992,10 +992,13 @@ test('中断结论已经在正文里时不再补同义的收尾提示', () => {
         1,
     );
 
-    // 没有那条正文时（中断由状态帧给出）仍然要补结论。
+    // 没有那条正文时（中断由状态帧给出）仍然要补结论，但界面无从得知原因，不能写成用户中断。
     const bare = conversationReducer(openTurnState(), interruptedFrame({ status: 'interrupted' }));
     assert.equal(bare.turns[0].cells.filter(({ role }) => role === 'notice').length, 1);
     assert.equal(bare.turns[0].status, 'interrupted');
+    const bareNotice = bare.turns[0].cells.find(({ role }) => role === 'notice');
+    assert.equal(bareNotice.summary, '本轮已中断。');
+    assert.ok(!bareNotice.summary.includes('用户'), '界面无从得知原因时不得断言是用户中断');
 });
 
 test('只有传输层断连才判定为后端服务未启用', () => {

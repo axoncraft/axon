@@ -369,8 +369,15 @@ export interface TurnConclusionMarker {
   tone: 'info' | 'danger';
 }
 
-/** 服务端对中断给出的结论正文；它已经在气泡里时不再补标记。 */
-const INTERRUPT_STATED = '本轮已由用户中断。';
+/** 服务端可能写下的中断结论正文；任一条已在气泡里就不再补标记。 */
+const SERVER_INTERRUPT_STATEMENTS = [
+  '本轮已由用户中断。',
+  '首次响应超时，系统已中断本轮。',
+  '执行租约失效，系统已中断本轮。',
+  '执行进程中断，系统已中断本轮。',
+  '排队超时，系统已中断本轮。',
+  '本轮已中断。',
+];
 
 /**
  * 这一轮是否已经在正文里给出过结论。
@@ -403,14 +410,17 @@ export function conclusionMarkerOf(turn: TurnState): TurnConclusionMarker | null
   if (conclusionStated(turn)) return null;
   if (turn.status === 'interrupted') {
     /*
-     * 服务端有时把中断结论直接写成一条助手正文（现场就是「本轮已由用户中断。」）。
-     * 那句话已经在正文里，再补一行同义提示就是第二次宣布同一件事。
+     * 服务端有时把中断结论直接写成一条助手正文；原因不同文案不同（用户中断、系统超时、
+     * 租约失效等）。那句话已经在正文里，再补一行同义提示就是第二次宣布同一件事。
      */
     const stated = turn.cells.some(
-      (cell) => cell.role === 'assistant' && cell.text.includes(INTERRUPT_STATED),
+      (cell) =>
+        cell.role === 'assistant' &&
+        SERVER_INTERRUPT_STATEMENTS.some((statement) => cell.text.includes(statement)),
     );
     if (stated) return null;
-    return { title: '已中断', summary: INTERRUPT_STATED, tone: 'info' };
+    // 界面不知道真实原因：只标「已中断」，不替服务端断定是用户操作。
+    return { title: '已中断', summary: '本轮已中断。', tone: 'info' };
   }
   if (turn.status === 'rejected') {
     return { title: '已拒绝', summary: '服务端拒绝了这一轮，过程保持展开。', tone: 'danger' };

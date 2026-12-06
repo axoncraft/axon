@@ -210,9 +210,10 @@ export function applyTurnCompleted(
       const elapsed = durationFromEvents(turn, nowMs);
       const settled = settleTurn(turn, 'interrupted', elapsed);
       /*
-       * 服务端在中断时已经把结论写成一条助手正文（「本轮已由用户中断。」），
-       * 再补一条同义的收尾提示就是重复；只有当正文里没有这句话时（例如中断是
-       * 由交互状态帧给出的）才补提示。
+       * 服务端在中断时通常已把结论写成一条助手正文，文案随原因而变：用户操作是
+       * 「本轮已由用户中断。」，超时、租约失效、进程隔离则是「系统已中断本轮。」这类。
+       * 正文已经在气泡里就不再补同义提示；只有正文缺失时（例如中断由交互状态帧给出）
+       * 才补一条中性提示——界面不知道原因，不能替服务端断定是用户操作。
        */
       const stated =
         response !== null &&
@@ -226,7 +227,7 @@ export function applyTurnCompleted(
               id: `turn-interrupted:${turn.id}`,
               role: 'notice',
               title: '已中断',
-              summary: response ?? '本轮已由用户中断。',
+              summary: response ?? '本轮已中断。',
               tone: 'info',
             }),
             elapsed,
