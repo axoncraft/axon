@@ -1,9 +1,11 @@
 //! 桌面端语音会话帧构造与编码单测（从 `voice.rs` 拆出）。
 
 use super::{
-    StartFrameParams, audio_frame, build_request_with_token, cancel_frame, decode_downlink_audio,
-    is_listening_state_frame, playback_drained_frame, start_frame, stop_frame, tls_connector,
-    update_utterance,
+    StartFrameParams, audio_frame, cancel_frame, decode_downlink_audio, is_listening_state_frame,
+    playback_drained_frame, start_frame, stop_frame, update_utterance,
+};
+use crate::voice_transport::{
+    VoiceRoute, build_request_with_token, route_for_ws_base, tls_connector,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -121,6 +123,16 @@ fn websocket_request_sends_token_in_header_not_url_and_builds_tls_connector() {
         Some("Bearer secret-token-123")
     );
     assert!(tls_connector().is_ok(), "平台 TLS 连接器应可构造");
+}
+
+#[test]
+fn tunnel_websocket_root_selects_the_tunnel_voice_transport() {
+    assert_eq!(route_for_ws_base("axon-tunnel://node"), VoiceRoute::Tunnel);
+    assert_eq!(
+        route_for_ws_base("wss://axon.example.com"),
+        VoiceRoute::Direct
+    );
+    assert_eq!(route_for_ws_base("ws://127.0.0.1:3143"), VoiceRoute::Direct);
 }
 
 #[test]

@@ -63,6 +63,7 @@ pub mod usage;
 pub mod voice;
 /// 独立 `[voice]` 段的脱敏整段读写。
 pub mod voice_config;
+mod voice_transport;
 /// 语音 WebSocket 帧编解码。
 pub mod voice_wire;
 /// 工作区与车道的投影与维护。

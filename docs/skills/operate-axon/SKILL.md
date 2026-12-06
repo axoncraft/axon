@@ -70,7 +70,7 @@ description: 已安装 Axon 的运行时操作手册。用于配置和模型、A
 - WebSocket 接口：HTTP 入口 `remote.gateway.http_bind` 同口挂载 `ws://<remote.gateway.http_bind>/gateway/v1/ws`，一条连接可并存多路订阅。帧协议与排障口径见 [references/gateway-websocket.md](references/gateway-websocket.md)。
 - 单个接口排障：两个面各有一个调用脚本（`scripts/gateway-http.ps1`、`scripts/gateway-ws.ps1`），可只调一个接口并打印原始回执。
 - 桌面工作台：`axon desktop` 经稳定 launcher 启动窗口；`axon-desktop.exe --self-check` 输出单行 JSON 自检，`--serve <端口>` 起本地调试桥。入口、消费的网关面、状态文件与可调用命令族见 [references/desktop-app.md](references/desktop-app.md)。
-- 移动端（Axon Mobile）：经由网关接入并与 `axon-desktop` 消费同一套 HTTP/WS 路由、配对兑换（`axon gateway pair`）与实时语音协议；会话提交携带渠道标识 `app`。
+- 移动端（Axon Mobile）：经由网关接入并与 `axon-desktop` 消费同一套 HTTP/WS 路由、配对兑换（`axon gateway pair`）与实时语音协议；加密穿透连接同样承载语音与通话，会话提交携带渠道标识 `app`。
 
 ## 升级与运行连续性
 

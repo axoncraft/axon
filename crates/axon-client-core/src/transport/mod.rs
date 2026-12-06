@@ -9,6 +9,7 @@ pub mod tunnel_client;
 mod tunnel_handshake;
 mod tunnel_mux;
 mod tunnel_p2p;
+mod tunnel_websocket;
 
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -16,9 +17,9 @@ use std::time::Duration;
 use crate::connection::endpoint;
 use crate::connection::profile::EndpointSpec;
 
-pub use tunnel_client::{
-    TunnelClientConfig, TunnelLinkMode, TunnelLinkStatus, TunnelTransport, TunnelWebSocketStream,
-    TunnelWsFrame,
+pub use tunnel_client::{TunnelClientConfig, TunnelLinkMode, TunnelLinkStatus, TunnelTransport};
+pub use tunnel_websocket::{
+    TunnelWebSocketReceiver, TunnelWebSocketSender, TunnelWebSocketStream, TunnelWsFrame,
 };
 
 /// 传输层错误分类，供探活与网关动词层按不同修复动作翻译文案。
@@ -492,6 +493,20 @@ pub async fn open_active_tunnel_websocket(
 ) -> Result<TunnelWebSocketStream, TransportError> {
     let client = active_or_create_tunnel_client()?;
     client.open_websocket(path, token, timeout).await
+}
+
+/// 经当前激活的穿透档案建立实时语音 WebSocket 逻辑流。
+///
+/// # Errors
+///
+/// 当前档案非穿透模式、隧道不可达或网关握手拒绝时返回 [`TransportError`]。
+pub async fn open_active_tunnel_voice(
+    path: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<TunnelWebSocketStream, TransportError> {
+    let client = active_or_create_tunnel_client()?;
+    client.open_voice_websocket(path, token, timeout).await
 }
 
 /// 在同步上下文中经当前激活的穿透档案探测一次 WebSocket 逻辑流连通性。

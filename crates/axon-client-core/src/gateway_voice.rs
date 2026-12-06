@@ -14,6 +14,8 @@ use crate::gateway::{
 
 /// 朗读合成的总超时。
 const VOICE_TTS_TIMEOUT: Duration = Duration::from_secs(60);
+/// 实时语音 WebSocket 路径；直连与穿透两条链路共用同一事实。
+pub(crate) const VOICE_WS_PATH: &str = "/api/v1/voice";
 
 /// 语音合成失败分类：409 / 503 归为运行时不可用，其余归为请求失败。
 #[derive(Debug)]
@@ -103,7 +105,7 @@ pub fn voice_websocket_url() -> Result<String, String> {
     } else {
         endpoint::websocket_base()
     };
-    let url = url::Url::parse(&format!("{ws_base}/api/v1/voice"))
+    let url = url::Url::parse(&format!("{ws_base}{VOICE_WS_PATH}"))
         .map_err(|error| format!("构造语音连接地址失败：{error}"))?;
     Ok(url.to_string())
 }

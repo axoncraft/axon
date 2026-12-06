@@ -18,11 +18,13 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::TransportError;
 use super::tunnel_client::{
-    ClientCommand, TunnelLinkMode, TunnelLinkStatus, TunnelWebSocketStream, TunnelWsFrame,
-    closed_transport_err, update_status_mode,
+    ClientCommand, TunnelLinkMode, TunnelLinkStatus, closed_transport_err, update_status_mode,
 };
 use super::tunnel_handshake::RelayWs;
 use super::tunnel_p2p::{reply_path_ack, send_path_probes};
+use super::tunnel_websocket::{
+    TunnelWebSocketReceiver, TunnelWebSocketSender, TunnelWebSocketStream, TunnelWsFrame,
+};
 
 const MAX_WS_REASSEMBLY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PENDING_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -36,14 +38,25 @@ pub(super) struct PendingHttpStream {
 pub(super) enum OpenWsState {
     AwaitingHead {
         path: String,
+        kind: StreamKind,
+        priority: StreamPriority,
         reply: oneshot::Sender<Result<TunnelWebSocketStream, TransportError>>,
         cmd_tx: mpsc::UnboundedSender<ClientCommand>,
     },
     Established {
         tx: mpsc::Sender<TunnelWsFrame>,
+        priority: StreamPriority,
         reassembly: Vec<u8>,
         reassembly_binary: Option<bool>,
     },
+}
+
+impl OpenWsState {
+    fn priority(&self) -> StreamPriority {
+        match self {
+            Self::AwaitingHead { priority, .. } | Self::Established { priority, .. } => *priority,
+        }
+    }
 }
 
 pub(super) struct ActiveTunnelSession {
@@ -128,19 +141,25 @@ pub(super) fn enqueue_command(
                 },
             );
         }
-        ClientCommand::OpenWs { path, token, reply } => {
+        ClientCommand::OpenWs {
+            kind,
+            path,
+            token,
+            reply,
+        } => {
             let stream_id = alloc_stream_id(session);
             let headers = build_request_headers(token.as_deref(), None, false);
             let open = MuxFrame::open_stream(
                 stream_id,
                 &StreamOpenRequest {
-                    kind: StreamKind::WebSocket,
+                    kind,
                     method: "GET".to_owned(),
                     path: path.clone(),
                     headers,
                 },
             )
             .map_err(|e| e.to_string())?;
+            let priority = open.priority;
             session.scheduler.register_stream(stream_id);
             session
                 .recv_windows
@@ -150,6 +169,8 @@ pub(super) fn enqueue_command(
                 stream_id,
                 OpenWsState::AwaitingHead {
                     path,
+                    kind,
+                    priority,
                     reply,
                     cmd_tx: cmd_tx.clone(),
                 },
@@ -160,26 +181,24 @@ pub(super) fn enqueue_command(
             flags,
             data,
         } => {
-            if session.open_ws.contains_key(&stream_id) {
+            if let Some(priority) = session.open_ws.get(&stream_id).map(OpenWsState::priority) {
                 let is_binary = (flags & WS_FLAG_BINARY) != 0;
-                for frame in MuxFrame::chunk_ws_message(
-                    stream_id,
-                    StreamPriority::Interactive,
-                    is_binary,
-                    &data,
-                ) {
+                for frame in MuxFrame::chunk_ws_message(stream_id, priority, is_binary, &data) {
                     enqueue_or_buffer(session, frame);
                 }
             }
         }
         ClientCommand::CloseStream { stream_id } => {
-            session.open_ws.remove(&stream_id);
+            let priority = session
+                .open_ws
+                .remove(&stream_id)
+                .map_or(StreamPriority::Interactive, |state| state.priority());
             session.recv_windows.remove(&stream_id);
             enqueue_or_buffer(
                 session,
                 MuxFrame {
                     kind: FrameKind::StreamClose,
-                    priority: StreamPriority::Interactive,
+                    priority,
                     flags: 0,
                     stream_id,
                     payload: Vec::new(),
@@ -471,6 +490,7 @@ fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
                 tx,
                 reassembly,
                 reassembly_binary,
+                ..
             }) = session.open_ws.get_mut(&stream_id)
             {
                 let is_binary = (frame.flags & WS_FLAG_BINARY) != 0;
@@ -552,6 +572,8 @@ fn dispatch_open_stream(session: &mut ActiveTunnelSession, stream_id: u32, paylo
     }
     if let Some(OpenWsState::AwaitingHead {
         path,
+        kind,
+        priority,
         reply,
         cmd_tx,
     }) = session.open_ws.remove(&stream_id)
@@ -562,20 +584,25 @@ fn dispatch_open_stream(session: &mut ActiveTunnelSession, stream_id: u32, paylo
                 stream_id,
                 OpenWsState::Established {
                     tx: in_tx,
+                    priority,
                     reassembly: Vec::new(),
                     reassembly_binary: None,
                 },
             );
-            let _ = reply.send(Ok(TunnelWebSocketStream {
-                stream_id,
-                cmd_tx,
-                inbound_rx: in_rx,
-            }));
+            let _ = reply.send(Ok(TunnelWebSocketStream::new(
+                TunnelWebSocketSender { stream_id, cmd_tx },
+                TunnelWebSocketReceiver { inbound_rx: in_rx },
+            )));
         } else {
+            let subject = if kind == StreamKind::Voice {
+                "语音连接"
+            } else {
+                "会话事件流"
+            };
             let msg = match head.status {
-                401 | 403 => "会话事件流拒绝访问：网关凭据缺失或不匹配".to_owned(),
+                401 | 403 => format!("{subject}拒绝访问：网关凭据缺失或不匹配"),
                 404 => format!("隧道 WebSocket 路径不存在：{path}"),
-                code => format!("会话事件流握手失败：HTTP {code}"),
+                code => format!("{subject}握手失败：HTTP {code}"),
             };
             let _ = reply.send(Err(closed_transport_err(&msg)));
         }

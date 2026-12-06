@@ -47,6 +47,21 @@ fn mux_frame_roundtrip_and_chunking_work() {
 }
 
 #[test]
+fn voice_open_stream_uses_the_realtime_priority() {
+    let open = MuxFrame::open_stream(
+        3,
+        &StreamOpenRequest {
+            kind: StreamKind::Voice,
+            method: "GET".to_owned(),
+            path: "/api/v1/voice".to_owned(),
+            headers: vec![("authorization".to_owned(), "Bearer voice-key".to_owned())],
+        },
+    )
+    .expect("构造语音开流帧");
+    assert_eq!(open.priority, StreamPriority::Voice);
+}
+
+#[test]
 fn priority_scheduler_preempts_bulk_and_enforces_backpressure() {
     let mut scheduler = PriorityScheduler::new(1024 * 1024, DEFAULT_STREAM_WINDOW);
     scheduler.register_stream(1);

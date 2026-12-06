@@ -14,20 +14,16 @@ use crate::voice_wire::{
     is_listening_state_frame, now_nanos, playback_drained_frame, start_frame, stop_frame,
     update_utterance,
 };
-use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::gateway;
 use crate::identity;
+use crate::voice_transport::{VoiceSender, connect};
 
 /// 前端监听的语音事件名。
 pub const VOICE_EVENT: &str = "axon://voice";
-/// 建连超时。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 等待服务端进入 `listening` 就绪态的超时。
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
 /// 主动停话时留给 `client_close` 帧出港的宽限窗口，超时后再兜底中止任务。
@@ -406,38 +402,14 @@ async fn run_session(task: VoiceSessionTask) {
 
     let _slot_guard = SessionSlotGuard(generation);
     let mut ready = Some(ready);
-    let request = match build_request(&url) {
-        Ok(request) => request,
+    let (mut sender, mut receiver) = match connect(&url).await {
+        Ok(pair) => pair,
         Err(message) => {
             fail_ready(&mut ready, message);
             return;
         }
     };
-    let connector = match tls_connector() {
-        Ok(connector) => connector,
-        Err(message) => {
-            fail_ready(&mut ready, message);
-            return;
-        }
-    };
-    let connected = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector)),
-    )
-    .await;
-    let (socket, _) = match connected {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(error)) => {
-            fail_ready(&mut ready, describe_handshake(&error));
-            return;
-        }
-        Err(_) => {
-            fail_ready(&mut ready, "语音连接超时".to_owned());
-            return;
-        }
-    };
-    let (mut sink, mut stream) = socket.split();
-    if let Err(error) = sink.send(Message::Text(start.into())).await {
+    if let Err(error) = sender.send(Message::Text(start.into())).await {
         fail_ready(&mut ready, format!("发送语音会话首帧失败：{error}"));
         return;
     }
@@ -453,7 +425,7 @@ async fn run_session(task: VoiceSessionTask) {
                     }
                     break;
                 };
-                if !send_outbound_or_close(&mut sink, message, event_sink.as_ref(), generation, &mut ready).await {
+                if !send_outbound_or_close(&mut sender, message, event_sink.as_ref(), generation, &mut ready).await {
                     break;
                 }
             }
@@ -467,11 +439,11 @@ async fn run_session(task: VoiceSessionTask) {
                     audio_rx = None;
                     continue;
                 };
-                if !send_outbound_or_close(&mut sink, message, event_sink.as_ref(), generation, &mut ready).await {
+                if !send_outbound_or_close(&mut sender, message, event_sink.as_ref(), generation, &mut ready).await {
                     break;
                 }
             }
-            incoming = stream.next() => {
+            incoming = receiver.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -534,7 +506,7 @@ async fn run_session(task: VoiceSessionTask) {
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        let _ = sink.send(Message::Pong(payload)).await;
+                        let _ = sender.send(Message::Pong(payload)).await;
                     }
                     Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Close(_))) | None => {
@@ -561,61 +533,18 @@ async fn run_session(task: VoiceSessionTask) {
             }
         }
     }
-    let _ = sink.close().await;
-}
-
-/// 组装带 `Authorization: Bearer` 握手头的 WebSocket 请求（不再把凭据放进 URL 查询串）。
-fn build_request(
-    url: &str,
-) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
-    build_request_with_token(url, gateway::api_token().as_deref())
-}
-
-fn build_request_with_token(
-    url: &str,
-    token: Option<&str>,
-) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
-    let mut request = url
-        .into_client_request()
-        .map_err(|error| format!("构造语音连接请求失败：{error}"))?;
-    if let Some(token) = token.map(str::trim).filter(|value| !value.is_empty()) {
-        let value = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| "网关凭据含非法字符".to_owned())?;
-        request.headers_mut().insert("authorization", value);
-    }
-    Ok(request)
-}
-
-/// 平台根证书的连接器：与会话事件流和 HTTP 客户端共用同一套系统信任来源。
-fn tls_connector() -> Result<tokio_tungstenite::Connector, String> {
-    let config = crate::connection::tls::platform_client_config()?;
-    Ok(tokio_tungstenite::Connector::Rustls(config))
-}
-
-/// 把握手期错误翻译成可读结论；401/404 属于配置与版本问题，重试无益。
-fn describe_handshake(error: &tokio_tungstenite::tungstenite::Error) -> String {
-    if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
-        return match response.status().as_u16() {
-            401 | 403 => "语音连接拒绝访问：网关凭据缺失或不匹配".to_owned(),
-            404 => "语音连接地址不存在，后台服务版本可能过旧".to_owned(),
-            status => format!("语音连接握手失败：HTTP {status}"),
-        };
-    }
-    format!("语音连接失败：{error}")
+    sender.close().await;
 }
 
 /// 发送一帧上行消息；断连时清理就绪等待并向当前代次界面投递 `closed` 事件。
-async fn send_outbound_or_close<S>(
-    sink: &mut S,
+async fn send_outbound_or_close(
+    sender: &mut VoiceSender,
     message: Message,
     event_sink: &dyn VoiceEventSink,
     generation: u64,
     ready: &mut Option<oneshot::Sender<Result<(), String>>>,
-) -> bool
-where
-    S: futures_util::Sink<Message> + Unpin,
-{
-    if sink.send(message).await.is_ok() {
+) -> bool {
+    if sender.send(message).await.is_ok() {
         return true;
     }
     if ready.is_some() {

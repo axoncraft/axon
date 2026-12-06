@@ -359,6 +359,35 @@ async fn e2e_tunnel_websocket_ping_pong_and_subscribe() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_tunnel_voice_websocket_reaches_the_voice_endpoint() {
+    let env = E2eHarness::start(false).await;
+    let issued = env.key_store.create("Voice-Phone").expect("签发普通 Key");
+    let client = TunnelTransport::new(env.client_config(false));
+    let timeout = Duration::from_secs(6);
+
+    let mut voice = client
+        .open_voice_websocket("/api/v1/voice", Some(&issued.plaintext), timeout)
+        .await
+        .expect("经隧道建立 /api/v1/voice 应成功");
+    let ready = tokio::time::timeout(Duration::from_secs(3), voice.recv())
+        .await
+        .expect("等待语音 ready 超时")
+        .expect("收到语音 ready 帧");
+    match ready {
+        TunnelWsFrame::Text(text) => {
+            let value: Value = serde_json::from_str(&text).expect("ready 应为合法 JSON");
+            assert_eq!(value["type"], "ready", "{text}");
+            assert_eq!(value["sampleRate"], 16_000, "{text}");
+        }
+        other => panic!("期待语音 ready 文本帧，实际收到 {other:?}"),
+    }
+
+    voice.close().await;
+    drop(client);
+    env.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_tunnel_p2p_upgrade_and_relay_only_fallback() {
     // A. 开启 P2P 时在本地环回自动升级至 P2P 数据报。
     let p2p_env = E2eHarness::start(true).await;

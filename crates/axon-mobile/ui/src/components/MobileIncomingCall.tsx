@@ -30,27 +30,6 @@ function callClock(seconds: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
 }
 
-/** 28px 圆头像；没有图就用姓氏首字兜底，不留空洞。 */
-const CallAvatar: React.FC<{
-  role: 'user' | 'assistant';
-  portraitUrl: string | null;
-  userAvatarUrl: string | null;
-}> = ({ role, portraitUrl, userAvatarUrl }) => {
-  const source = role === 'user' ? userAvatarUrl : portraitUrl;
-  const label = role === 'user' ? '先' : '知';
-  return (
-    <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full ring-1 ring-white/25 bg-white/10">
-      {source !== null ? (
-        <img src={source} alt="" aria-hidden="true" className="h-full w-full object-cover" />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center text-[11px] text-white/80">
-          {label}
-        </div>
-      )}
-    </div>
-  );
-};
-
 /**
  * 通话字幕区。
  *
@@ -58,10 +37,7 @@ const CallAvatar: React.FC<{
  * 通话页的计时、头像与背景都不跟着重建。可见行固定最多三条，超出的整行丢弃，
  * 顶部由遮罩做渐隐：历史条目是「向上淡出」，而不是无限堆 DOM。
  */
-const CallCaptions: React.FC<{
-  portraitUrl: string | null;
-  userAvatarUrl: string | null;
-}> = ({ portraitUrl, userAvatarUrl }) => {
+const CallCaptions: React.FC = () => {
   const stream = useCallStream();
   const rows: Array<{ key: string; role: 'user' | 'assistant'; text: string }> = [];
   for (const line of stream.lines) {
@@ -74,22 +50,18 @@ const CallCaptions: React.FC<{
   if (visible.length === 0) return null;
 
   return (
-    <div className="call-caption-mask flex w-full flex-col items-end gap-2 px-1">
+    <div className="call-caption-mask flex w-full flex-col items-start gap-3 px-1">
       {visible.map((row) => (
-        <div
-          key={row.key}
-          className="call-caption-in flex w-full items-end justify-end gap-2"
-        >
+        <div key={row.key} className="call-caption-in flex w-full justify-start">
           <div
-            className={`max-w-[74%] rounded-[18px] px-3.5 py-2 text-[13px] leading-[19px] whitespace-pre-wrap break-words ${
+            className={`max-w-[78%] rounded-[18px] px-4 py-2.5 text-[14px] leading-[21px] whitespace-pre-wrap break-words ${
               row.role === 'user'
-                ? 'bg-white/16 text-white/92'
-                : 'bg-white/8 text-white/82 ring-1 ring-white/10'
+                ? 'bg-bubble text-text-primary'
+                : 'bg-surface text-text-primary ring-1 ring-border-hairline'
             }`}
           >
             {row.text}
           </div>
-          <CallAvatar role={row.role} portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
         </div>
       ))}
     </div>
@@ -99,16 +71,11 @@ const CallCaptions: React.FC<{
 /**
  * 移动端模拟通话页：把正在进行的语音会话画成系统电话的观感。
  *
- * 背景是普通通话底（深色渐变 + 两层缓慢漂移的光晕），不再铺形象照：
- * 满屏人像在暗光下会把字幕压得看不清。形象照收进圆头像，说话时字幕从下方进来，
- * 旧条目上移进顶部遮罩里淡出。点首屏电话键就进这一页，挂断即退出。
+ * 背景跟随主题：画布色托底 + 两层缓慢漂移的主题色光晕，不放头像。
+ * 字幕占中下部主视觉，全部靠左、自上而下排列；最早一条在顶部遮罩里淡出，
+ * 新一条从下方顶上来。点首屏电话键就进这一页，挂断即退出。
  */
-export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
-  open,
-  portraitUrl,
-  userAvatarUrl,
-  onHangup,
-}) => {
+export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({ open, onHangup }) => {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
@@ -123,7 +90,7 @@ export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#060a0f]"
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-canvas"
       style={{
         paddingTop: 'var(--safe-top)',
         paddingBottom: 'var(--safe-bottom)',
@@ -137,51 +104,32 @@ export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
         className="absolute inset-0"
         style={{
           background:
-            'radial-gradient(135% 95% at 50% 0%, #17222f 0%, #0b1219 46%, #05080c 100%)',
+            'radial-gradient(135% 95% at 50% 0%, var(--color-surface) 0%, var(--color-canvas) 54%, var(--color-canvas) 100%)',
         }}
       />
       <div aria-hidden="true" className="call-glow call-glow-a" />
       <div aria-hidden="true" className="call-glow call-glow-b" />
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/55"
-      />
-
       <div className="relative z-10 flex flex-1 flex-col px-5 pb-8 pt-6">
-        <div className="flex flex-col items-center gap-1 text-white/85">
+        <div className="flex flex-col items-center gap-1 text-text-secondary">
           <Text size="micro" className="tracking-[0.18em]">
             AXON 通话
           </Text>
-          <Text size="micro" className="text-white/60 tabular-nums">
+          <Text size="micro" className="text-text-tertiary tabular-nums">
             {callClock(seconds)}
           </Text>
         </div>
 
-        <div className="flex flex-1 flex-col items-center justify-center gap-4">
-          <div className="relative flex items-center justify-center">
-            <div aria-hidden="true" className="call-breathe absolute h-36 w-36 rounded-full" />
-            <div className="relative h-28 w-28 overflow-hidden rounded-full ring-2 ring-white/25 shadow-[0_10px_40px_rgba(0,0,0,0.45)]">
-              {portraitUrl !== null ? (
-                <img src={portraitUrl} alt="知微" className="h-full w-full object-cover" />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center bg-white/10 text-2xl text-white">
-                  知
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex flex-col items-center gap-1 text-white">
-            <Text size="sm" strong>
-              知微
-            </Text>
-            <Text size="micro" className="text-white/70">
-              正在通话
-            </Text>
-          </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-1">
+          <Text size="sm" strong className="text-text-primary">
+            知微
+          </Text>
+          <Text size="micro" className="text-text-tertiary">
+            正在通话
+          </Text>
         </div>
 
-        <div className="flex min-h-[92px] w-full flex-col justify-end">
-          <CallCaptions portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
+        <div className="flex min-h-[104px] w-full flex-col justify-end">
+          <CallCaptions />
         </div>
 
         <div className="mt-6 flex w-full items-center justify-center">
