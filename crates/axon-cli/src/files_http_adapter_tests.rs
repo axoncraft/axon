@@ -167,6 +167,7 @@ fn listing_rejects_escapes_with_403_and_a_chinese_reason() {
     std::fs::create_dir_all(&outside).expect("测试目录必须可创建");
     let root_text = root.to_str().expect("临时目录必须是合法 UTF-8");
 
+    // 相对逃逸、ADS、UNC 与 \\?\ 前缀在当前实现里都按「不可解析」拒绝。
     for relative in [
         "..",
         "../outside",
@@ -185,7 +186,7 @@ fn listing_rejects_escapes_with_403_and_a_chinese_reason() {
         assert_chinese(&payload);
     }
 
-    // 绝对路径跳出同样 403。
+    // 盘符绝对路径不再受工作区根限制：按自身解析。
     let (status, payload) = call(
         &adapter,
         "GET",
@@ -195,8 +196,8 @@ fn listing_rejects_escapes_with_403_and_a_chinese_reason() {
             ("path", outside.to_str().expect("临时目录必须是合法 UTF-8")),
         ])),
     );
-    assert_eq!(status, 403);
-    assert_chinese(&payload);
+    assert_eq!(status, 200, "工作区外的绝对目录应可列出");
+    let _ = payload;
 }
 
 #[test]

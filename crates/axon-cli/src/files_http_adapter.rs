@@ -18,7 +18,8 @@ use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
 use serde_json::{Value, json};
 
 use crate::server_path::{
-    PathDialect, Rejection, is_attachments_path, query_parameter, resolve_within,
+    PathDialect, Rejection, is_attachments_path, query_parameter, resolve_allowing_outside_root,
+    resolve_within,
 };
 
 /// 文件列表路由。
@@ -76,7 +77,7 @@ impl FilesHttpAdapter {
             Ok(directory) => directory,
             Err(rejection) => return rejection_response(rejection),
         };
-        let directory = match resolve_within(Path::new(&root), &relative, dialect) {
+        let directory = match resolve_allowing_outside_root(Path::new(&root), &relative, dialect) {
             Ok(directory) => directory,
             Err(rejection) => return rejection_response(rejection),
         };
@@ -152,7 +153,7 @@ impl FilesHttpAdapter {
         }
 
         let dialect = PathDialect::host();
-        let path = match resolve_within(Path::new(&root), &relative, dialect) {
+        let path = match resolve_allowing_outside_root(Path::new(&root), &relative, dialect) {
             Ok(path) => path,
             Err(rejection) => return rejection_response(rejection),
         };

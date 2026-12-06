@@ -356,6 +356,22 @@ pub(crate) fn resolve_within(
     Ok(root_normalized.to_path_buf(dialect).join(tail))
 }
 
+/// 解析路径：绝对路径不受根限制，相对路径仍按根解析。
+///
+/// 文件浏览与预览路由专用：客户端可能引用其它工作区或工作区之外的绝对路径，
+/// 给绝对路径就按其本身解析（形态与安全检查照做）；相对路径维持「相对根」语义，
+/// 避免拼错的相对路径意外落到进程当前目录。
+pub(crate) fn resolve_allowing_outside_root(
+    root: &Path,
+    path: &str,
+    dialect: PathDialect,
+) -> Result<PathBuf, Rejection> {
+    if !path.is_empty() && is_absolute_input(path, dialect) {
+        return resolve_absolute(path, dialect);
+    }
+    resolve_within(root, path, dialect)
+}
+
 /// 把路径解析成真实路径；目标不存在时退到最近的既有祖先再拼回尾部组件。
 ///
 /// 「目标不存在」必须显式处理而不是当成错误：列表与内容路由的合法输入里，
