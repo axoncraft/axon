@@ -50,6 +50,7 @@ import { MobileFilePreviewSheet } from './MobileFilePreviewSheet';
 import { MobileGoalsSheet } from './MobileGoalsSheet';
 import { MobileMetricsBar } from './MobileMetricsBar';
 import { MobileSubagentsSheet } from './MobileSubagentsSheet';
+import { MobileJobsSheet } from './MobileJobsSheet';
 
 const CRON_DESTINATION_PREFIX = 'cron-';
 const NO_COMPOSER_MODELS: string[] = [];
@@ -71,6 +72,8 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   onCloseGoals,
   subagentsOpen,
   onCloseSubagents,
+  jobsOpen,
+  onCloseJobs,
   onMetaChange,
   incomingShareText = null,
   incomingShareAttachment = null,
@@ -378,6 +381,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
       inSessionDetail,
       goalCount: sessionGoals.length,
       subagentCount,
+      jobCount: conversation.jobs.length,
     });
   }, [
     onMetaChange,
@@ -387,6 +391,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     inSessionDetail,
     sessionGoals.length,
     subagentCount,
+    conversation.jobs.length,
   ]);
 
   const dismissKeyboardOnBlankTap = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
@@ -669,6 +674,13 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
             backTo: selection === null ? null : { ...selection, backTo: null },
           });
         }}
+      />
+
+      <MobileJobsSheet
+        open={jobsOpen}
+        jobs={conversation.jobs}
+        sessionId={selection?.sessionId ?? null}
+        onClose={onCloseJobs}
       />
     </ConversationActionsProvider>
   );

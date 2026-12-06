@@ -70,6 +70,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
   const [subagentsOpen, setSubagentsOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
   const [selection, setSelection] = useState<SessionSelection | null>(null);
   /** 会话详情的整页重开动作：顶栏刷新键与「回到前台」共用。 */
@@ -90,6 +91,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     inSessionDetail: false,
     goalCount: 0,
     subagentCount: 0,
+    jobCount: 0,
   });
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -518,6 +520,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           inSessionDetail={chatMeta.inSessionDetail}
           goalCount={chatMeta.goalCount}
           subagentCount={chatMeta.subagentCount}
+          jobCount={chatMeta.jobCount} onOpenJobs={() => setJobsOpen(true)}
           refreshBusy={fact.busy}
           onCreateDraft={() => void handleCreateDraft()}
           onOpenGoals={() => setGoalsOpen(true)}
@@ -577,6 +580,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 onCloseGoals={() => setGoalsOpen(false)}
                 subagentsOpen={subagentsOpen}
                 onCloseSubagents={() => setSubagentsOpen(false)}
+                jobsOpen={jobsOpen} onCloseJobs={() => setJobsOpen(false)}
                 onMetaChange={setChatMeta}
                 incomingShareText={incomingShareText}
                 incomingShareAttachment={incomingShareAttachment}

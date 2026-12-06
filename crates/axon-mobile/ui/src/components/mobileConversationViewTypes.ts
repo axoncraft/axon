@@ -21,6 +21,8 @@ export interface MobileConversationMeta {
   goalCount: number;
   /** 已派生的子代理数量。 */
   subagentCount: number;
+  /** 本会话后台任务数量。 */
+  jobCount: number;
 }
 
 export interface MobileConversationViewProps {
@@ -52,6 +54,10 @@ export interface MobileConversationViewProps {
   subagentsOpen: boolean;
   /** 关闭子代理表单回调。 */
   onCloseSubagents: () => void;
+  /** 顶部应用栏控制的后台任务面板开关。 */
+  jobsOpen: boolean;
+  /** 关闭后台任务面板回调。 */
+  onCloseJobs: () => void;
   /** 向单一原生顶栏回传模型与运行态元数据。 */
   onMetaChange?: (meta: MobileConversationMeta) => void;
   /** 来自系统 Share Sheet 的待确认文本。 */
