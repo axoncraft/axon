@@ -72,6 +72,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
   const [selection, setSelection] = useState<SessionSelection | null>(null);
+  /** 会话详情的增量刷新动作：由会话视图注册，顶栏刷新键与「回到前台」共用。 */
+  const sessionRefreshRef = useRef<(() => void) | null>(null);
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
   const [incomingShareAttachment, setIncomingShareAttachment] = useState<AttachmentRef | null>(null);
@@ -105,6 +107,17 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   useEffect(() => {
     if (windowClass === 'expanded') setDrawerOpen(false);
   }, [windowClass]);
+
+  /** 回到前台且仍在会话详情时按轮次索引增量补一次：不动正文、滚动与输入草稿。 */
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && chatMeta.inSessionDetail) {
+        sessionRefreshRef.current?.();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [chatMeta.inSessionDetail]);
 
   useEffect(() => {
     void ipc
@@ -513,6 +526,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
             void retryProbe();
             void retryWorkspaces();
           }}
+          onReloadSession={() => sessionRefreshRef.current?.()}
         />
 
         {isConnected && section === 'chat' && originBar !== null && (
@@ -571,6 +585,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 }}
                 voiceStopHook={(stop) => {
                   voiceStopRef.current = stop;
+                }}
+                refreshTurnsHook={(refresh) => {
+                  sessionRefreshRef.current = refresh;
                 }}
                 onStartCall={() => setIncomingCall(true)}
                 onClearIncomingShareText={() => setIncomingShareText(null)}

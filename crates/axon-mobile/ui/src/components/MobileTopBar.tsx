@@ -39,6 +39,8 @@ export interface MobileTopBarProps {
   onOpenGoals: () => void;
   onOpenSubagents: () => void;
   onRefresh: () => void;
+  /** 会话详情右上角：重新加载当前会话。 */
+  onReloadSession?: () => void;
 }
 
 /** 移动端唯一 52px 原生顶部应用栏：左侧合并侧栏切换与新建撰写，右侧按需展示角标或刷新。 */
@@ -62,6 +64,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onOpenGoals,
   onOpenSubagents,
   onRefresh,
+  onReloadSession,
 }) => (
   <header className="shrink-0 h-[52px] px-2.5 hairline-b border-border-hairline bg-canvas flex items-center justify-between gap-2">
     <div className="flex items-center gap-0.5 min-w-0 flex-1">
@@ -122,7 +125,19 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
     </div>
 
     <div className="flex items-center gap-0.5 shrink-0">
-      {onStartCall !== undefined && (
+      {inSessionDetail && onReloadSession !== undefined && (
+        <IconButton
+          label="重新加载会话"
+          className="min-w-[44px] min-h-[44px] mobile-pressable"
+          onClick={() => {
+            triggerHaptic('selection');
+            onReloadSession();
+          }}
+        >
+          <RefreshIcon size={18} />
+        </IconButton>
+      )}
+      {!(inSessionDetail && onReloadSession !== undefined) && onStartCall !== undefined && (
         <IconButton
           label="打电话"
           className="min-w-[44px] min-h-[44px] mobile-pressable"

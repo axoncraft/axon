@@ -675,6 +675,8 @@ export function useConversation(
     attachVoiceTurn,
     retry,
     interrupt,
+    /** 增量刷新：只接索引里新增的轮次，不动已有正文、滚动位置与输入草稿。 */
+    refreshTurns: appendExternalTurn,
     loadOlder,
     hasOlder: paging.hasOlder,
     loadingOlder: paging.loadingOlder,

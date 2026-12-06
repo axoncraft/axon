@@ -78,6 +78,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   onClearIncomingShareAttachment,
   voiceStartHook,
   voiceStopHook,
+  refreshTurnsHook,
   onStartCall,
 }) => {
   const target = useMemo(() => (selection === null ? null : targetOfSession(selection)), [selection]);
@@ -214,6 +215,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
 
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
+  /* 增量刷新交给宿主：顶栏刷新键与「回到前台」都调这一条，回调始终读最新控制器。 */
+  useEffect(() => {
+    refreshTurnsHook?.(() => conversationRef.current.refreshTurns());
+  }, [refreshTurnsHook]);
   const actions = useConversationActionsValue(
     {
       submit: (text, attachments, structuredInput) => {

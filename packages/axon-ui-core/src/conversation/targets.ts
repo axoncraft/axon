@@ -103,6 +103,8 @@ export interface ConversationController {
    * 而占座卡只由待答位驱动，空位上的一次点击不取回结论就什么也不会发生。
    */
   reconcileQuestions: () => void;
+  /** 增量刷新：把索引里新增的轮次接进投影，不重置已有正文与滚动位置。 */
+  refreshTurns: () => void;
   /** 当前订阅的 Interaction 标识；会话目标恒为 null。 */
   watchedInteractionId: string | null;
   /**
