@@ -43,6 +43,7 @@ import { Button } from '@axon/ui-core/components/ui/controls';
 import { Banner, Chip, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
 import { MobileAttachSheet } from './MobileAttachSheet';
+import { useScreenWakeLock } from './useScreenWakeLock';
 import { fileToBase64, MAX_MOBILE_UPLOAD_BYTES } from './mobileUpload';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileFilePreviewSheet } from './MobileFilePreviewSheet';
@@ -329,6 +330,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   );
 
   const inSessionDetail = selection !== null && !heroVisible;
+  useScreenWakeLock(inSessionDetail);
   const sessionGoals = useSessionGoals(inSessionDetail ? selection.sessionId : null);
   const subagentCount = conversation.state.subagents.length;
   const sessionGeneration = useMemo(
