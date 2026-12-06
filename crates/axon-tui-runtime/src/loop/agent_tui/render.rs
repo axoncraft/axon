@@ -66,7 +66,7 @@ pub(super) fn render_tui_with_transcript(
     // 通知坞：折叠一行；展开固定列最新 3 条。无通知时该区段高度为 0、不占位。
     {
         let dock = &state.notification_dock;
-        if let Some((title, summary, status, count)) = dock.latest_row() {
+        if let Some((title, summary, status, icon, count)) = dock.latest_row() {
             let rows = if dock.is_expanded() {
                 dock.visible_rows()
             } else {
@@ -77,6 +77,7 @@ pub(super) fn render_tui_with_transcript(
                     title,
                     summary,
                     status,
+                    icon,
                     count,
                     expanded: dock.is_expanded(),
                     rows: rows.as_slice(),

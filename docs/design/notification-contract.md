@@ -131,9 +131,17 @@ axon notify dismiss --session <id> --notification <id>
 
 ## 5. 图标与状态
 
-图标枚举（字符串，不在协议里传图片）：
+`icon` 是一个字符串，三种形态（协议只传字符串，不传图片字节）：
 
-`tool/claude`、`tool/codex`、`tool/opencode`、`check`、`alert`、`clock`、`info`
+| 形态 | 取值 | 端侧处理 |
+|---|---|---|
+| 工具标识 | `tool/<名字>`；名字只允许小写字母、数字、下划线、连字符，≤32 字符 | 按名字查工具图标注册表：已登记显示品牌图标，未登记回退通用工具图标。新增 CLI 不需要改协议 |
+| 内置图标 | `check`、`alert`、`clock`、`info` | 映射到端侧内置图形 |
+| 图片来源 | `http://` / `https://` 地址（≤2048 字符，不允许空白），或本机绝对路径（Windows 盘符、UNC、POSIX 根路径，≤1024 字符） | 远程地址直接加载（带 `referrer-policy: no-referrer`）；本地路径走附件字节通道读取；加载失败都回退到内置图标 |
+
+- 图片来源中的 `data:`、`file://`、自定义 scheme 与相对路径一律拒绝；本地路径是否存在由端侧读取时决定。
+- 通知机制本身不认识任何具体 CLI：注册表只登记「名字 → 图形」，渲染逻辑与协议都不写死工具分支。
+- TUI 不渲染图片：`tool/<名字>` 显示工具名短标签，其余形态不额外占位。
 
 状态映射（三端统一）：
 
@@ -170,7 +178,7 @@ type NotificationCell = {
 ```
 
 - 同 `correlationKey` 折叠为一条，保留最新状态。
-- 组件名 `NotificationCard`，必须遵守 `docs/design/ui-constraints.md` 与 `docs/design/workbench-design-system.md`。
+- 组件名 `NotificationDock`（固定在输入坞上方；折叠一行、展开列出历史）。通知不进正文时间线，因此不提供时间线卡片；共享的状态元数据与图标解析在 `notificationVisual.tsx`。组件必须遵守 `docs/design/ui-constraints.md` 与 `docs/design/workbench-design-system.md`。
 - 链接按钮只走系统浏览器打开 http/https 地址；打不开时把地址复制到剪贴板并直说打不开，不允许出现静默无响应。
 
 ### TUI（第二轮，等 wire 落地）

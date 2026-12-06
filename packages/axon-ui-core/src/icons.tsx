@@ -59,7 +59,6 @@ export const IconPanelLeft: React.FC<IconProps> = ({ size = 16, className = '', 
   </svg>
 );
 
-// 搜索
 // 搜索：与既有工作台产品同款路径
 export const SearchIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>
@@ -458,7 +457,6 @@ export const FileIcon: React.FC<IconProps> = ({ size = 16, className = '', ...pr
   </svg>
 );
 
-// 通用工具调用
 // 工具调用：采用既有工作台产品的检视图形（角括号加斜杠），与它的「查看」入口同款
 export const ToolIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>
@@ -468,7 +466,6 @@ export const ToolIcon: React.FC<IconProps> = ({ size = 16, className = '', ...pr
   </svg>
 );
 
-// 子代理：分叉
 // 子代理：与既有工作台产品同款路径
 export const AgentIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>

@@ -24,10 +24,14 @@ pub use event::{
 };
 pub use memory_surface::memory_surface_text_is_user_visible;
 pub use notification::{
+    WIRE_NOTIFICATION_ICON_PATH_MAX_CHARS, WIRE_NOTIFICATION_ICON_URL_MAX_CHARS,
     WIRE_NOTIFICATION_ICONS, WIRE_NOTIFICATION_KIND_NOTIFICATION,
-    WIRE_NOTIFICATION_KIND_SYSTEM_NOTICE, WIRE_NOTIFICATION_STATUSES, WireNotificationEvent,
-    WireNotificationLink, WireNotificationProgress, wire_notification_icon_is_valid,
+    WIRE_NOTIFICATION_KIND_SYSTEM_NOTICE, WIRE_NOTIFICATION_STATUSES,
+    WIRE_NOTIFICATION_TOOL_ICON_PREFIX, WIRE_NOTIFICATION_TOOL_NAME_MAX_CHARS,
+    WireNotificationEvent, WireNotificationLink, WireNotificationProgress,
+    wire_notification_icon_is_image_source, wire_notification_icon_is_valid,
     wire_notification_kind_is_valid, wire_notification_status_is_valid,
+    wire_notification_tool_name,
 };
 pub use provider_status::{WireProviderStatus, WireProviderStatusPhase, WireProviderTransport};
 pub use snapshot::{

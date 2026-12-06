@@ -66,7 +66,8 @@ pub struct NotifySendCommand {
     /// 通知状态。
     #[arg(long, value_enum, default_value_t = NotifyStatusArg::Info)]
     pub status: NotifyStatusArg,
-    /// 图标枚举，例如 `tool/codex`、`check`、`alert`、`clock`、`info`。
+    /// 图标：`tool/<名字>`（如 `tool/codex`）、`check` / `alert` / `clock` / `info`，
+    /// 或图片来源（`https://` 远程地址、本机绝对路径）。
     #[arg(long)]
     pub icon: Option<String>,
     /// 来源任务标识。

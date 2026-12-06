@@ -1,7 +1,7 @@
 import React from 'react';
 import type { NotificationCell } from '../../conversation/transcript';
 import { formatClockTime } from '../../conversation/format';
-import { NOTIFICATION_STATUS_META, notificationIcon } from './NotificationCard';
+import { NOTIFICATION_STATUS_META, notificationIcon } from './notificationVisual';
 import { DisclosureBody, DisclosureRow } from './DisclosureRow';
 
 /*
@@ -20,6 +20,11 @@ export const NotificationDock: React.FC<{
   const latest = notifications[notifications.length - 1];
   const meta = NOTIFICATION_STATUS_META[latest.status] ?? NOTIFICATION_STATUS_META.info;
   const time = formatClockTime(latest.atMs);
+  /*
+   * 摘要允许换行（构建日志、多行结果）；折叠行是单行读数，只取第一行，
+   * 完整内容留给卡片与日志，避免把坞撑高。
+   */
+  const summaryLine = latest.summary.split('\n')[0].trim();
   /* 新到旧：展开后第一眼看到的仍是最新那条。 */
   const ordered = [...notifications].reverse();
   const count = `${notifications.length} 条`;
@@ -38,12 +43,12 @@ export const NotificationDock: React.FC<{
           title={
             <>
               {latest.title}
-              {latest.summary.length > 0 && (
-                <span className="ml-2 text-text-tertiary">{latest.summary}</span>
+              {summaryLine.length > 0 && (
+                <span className="ml-2 text-text-tertiary">{summaryLine}</span>
               )}
             </>
           }
-          titleText={`通知 ${latest.title} ${latest.summary}`.trim()}
+          titleText={`通知 ${latest.title} ${summaryLine}`.trim()}
           meta={time.length > 0 ? `${count} · ${time}` : count}
         />
         {open && (

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use axon_protocol::wire::{
     WIRE_NOTIFICATION_ICONS, wire_notification_icon_is_valid, wire_notification_status_is_valid,
+    wire_notification_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -125,7 +126,8 @@ fn run_dismiss(
 fn build_submit_payload(command: &NotifySendCommand) -> Result<Value, String> {
     validate_identifier(&command.session, MAX_SESSION_CHARS, "--session")?;
     let title = validate_text(&command.title, MAX_TITLE_CHARS, "--title")?;
-    let summary = validate_text(&command.summary, MAX_SUMMARY_CHARS, "--summary")?;
+    // 通知摘要允许换行：CLI 任务的结果是多行文本，压成一行会丢掉可读性。
+    let summary = validate_multiline(&command.summary, MAX_SUMMARY_CHARS, "--summary")?;
     let status = command.status.as_str();
     if !wire_notification_status_is_valid(status) {
         return Err(format!("不支持的 --status：{status}"));
@@ -218,6 +220,25 @@ fn validate_text(value: &str, max_chars: usize, field: &str) -> Result<String, S
     Ok(trimmed.to_owned())
 }
 
+/// 多行文本：只放行 `\n` 与 `\t`，其余 C0/DEL 仍然拒绝，与网关入口同口径。
+fn validate_multiline(value: &str, max_chars: usize, field: &str) -> Result<String, String> {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} 不能为空"));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(format!("{field} 不能超过 {max_chars} 个字符"));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+    {
+        return Err(format!("{field} 不能包含控制字符"));
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn default_icon(status: NotifyStatusArg) -> &'static str {
     match status {
         NotifyStatusArg::Running => "clock",
@@ -228,12 +249,8 @@ fn default_icon(status: NotifyStatusArg) -> &'static str {
 }
 
 fn infer_tool(icon: &str) -> &str {
-    match icon {
-        "tool/claude" => "claude",
-        "tool/codex" => "codex",
-        "tool/opencode" => "opencode",
-        _ => "axon",
-    }
+    // `tool/<名字>` 直接给出工具名；其余图标形态不携带工具语义，来源记为 axon。
+    wire_notification_tool_name(icon).unwrap_or("axon")
 }
 
 fn parse_duration_ms(raw: &str) -> Result<u64, String> {

@@ -73,7 +73,7 @@ Authorization: Bearer <token>
 ```
 
 - `notificationId`、`sessionId`、`source.channel`、`title`、`summary`、`observedAtMs` 必填；`workspaceId` 为空时按会话归属补齐，非空时必须是该会话所属 Workspace。
-- `status` 取 `info` / `running` / `success` / `warning` / `error`，缺省 `info`；`icon` 取 `tool/claude`、`tool/codex`、`tool/opencode`、`check`、`alert`、`clock`、`info`，缺省 `info`。
+- `status` 取 `info` / `running` / `success` / `warning` / `error`，缺省 `info`；`icon` 支持三种形态：`tool/<名字>`（名字只允许小写字母、数字、下划线、连字符，≤32 字符；端侧按名字查注册表，未登记回退通用工具图标）、`check` / `alert` / `clock` / `info`，或图片来源（`http(s)` 地址 ≤2048 字符、本机绝对路径 ≤1024 字符；`data:`、`file://` 与相对路径拒绝），缺省 `info`。
 - `wake` 缺省 `false`。`false` 只落库并发布 `wire_event`；`true` 额外派生一轮 `notification-wake:` 来源的独立回合，回合正文以「系统通知：」开头。
 - `links[].href` 只接受 `http://`、`https://`、`file://`、`axon://` 前缀。
 - 同一会话 `notificationId` 重复提交会覆盖摘要、状态、进度与链接，不新增记录；提交成功返回 `202 {"notificationId":"...","accepted":true}`。

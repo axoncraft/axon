@@ -141,23 +141,21 @@ export type TranscriptCell =
       /** 提问事件的记录时间；与消息页同步时用同一时刻，缺值时不参与渲染。 */
       atMs?: number | null;
     }
-  | {
-      id: string;
-      role: 'notification';
-      notificationId: string;
-      title: string;
-      summary: string;
-      status: 'info' | 'running' | 'success' | 'warning' | 'error';
-      icon: string;
-      wake: boolean;
-      atMs: number;
-      correlationKey?: string;
-      progress?: { current: number; total?: number; label?: string };
-      links: { label: string; href: string }[];
-    };
-
-/** 会话级通知单元：不归属任何用户轮次。 */
-export type NotificationCell = Extract<TranscriptCell, { role: 'notification' }>;
+/** 会话级通知单元：不归属任何用户轮次，也不进入正文时间线。 */
+export interface NotificationCell {
+  id: string;
+  role: 'notification';
+  notificationId: string;
+  title: string;
+  summary: string;
+  status: 'info' | 'running' | 'success' | 'warning' | 'error';
+  icon: string;
+  wake: boolean;
+  atMs: number;
+  correlationKey?: string;
+  progress?: { current: number; total?: number; label?: string };
+  links: { label: string; href: string }[];
+}
 
 /** 用户消息携带的附件。 */
 export interface AttachmentRef {

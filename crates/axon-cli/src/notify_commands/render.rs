@@ -48,6 +48,9 @@ fn notification_line(value: &Value) -> String {
     let summary = value
         .get("summary")
         .and_then(Value::as_str)
+        .unwrap_or_default()
+        .lines()
+        .next()
         .unwrap_or_default();
     let status = status_label(
         value
@@ -84,7 +87,28 @@ fn notification_line(value: &Value) -> String {
         .filter(|key| !key.is_empty())
         .map(|key| format!(" · {key}"))
         .unwrap_or_default();
-    format!("[{icon}] {title} · {summary} · {at} · {status} · [{wake}]{progress}{correlation}")
+    format!(
+        "[{}] {title} · {summary} · {at} · {status} · [{wake}]{progress}{correlation}",
+        icon_label(icon)
+    )
+}
+
+/// 列表里的图标只给简短标签：工具位显示名字，图片来源显示「图片」，其余原样。
+fn icon_label(icon: &str) -> &str {
+    if let Some(name) = icon.strip_prefix("tool/") {
+        return name;
+    }
+    if icon.starts_with("http://") || icon.starts_with("https://") {
+        return "图片";
+    }
+    let looks_like_path = match icon.chars().next() {
+        Some('/') | Some('\\') => icon.len() > 1,
+        Some(ch) if ch.is_ascii_alphabetic() => {
+            icon.chars().nth(1) == Some(':') && matches!(icon.chars().nth(2), Some('/' | '\\'))
+        }
+        _ => false,
+    };
+    if looks_like_path { "图片" } else { icon }
 }
 
 fn status_label(status: &str) -> &'static str {
@@ -122,5 +146,14 @@ mod tests {
         assert!(text.contains("3/6"));
         assert!(text.contains("task:1"));
         assert!(!text.contains("—"));
+    }
+
+    #[test]
+    fn icon_label_keeps_tool_name_and_folds_images() {
+        assert_eq!(icon_label("tool/codex"), "codex");
+        assert_eq!(icon_label("https://example.com/a.png"), "图片");
+        assert_eq!(icon_label("C:\\icons\\a.png"), "图片");
+        assert_eq!(icon_label("/opt/icons/a.png"), "图片");
+        assert_eq!(icon_label("check"), "check");
     }
 }

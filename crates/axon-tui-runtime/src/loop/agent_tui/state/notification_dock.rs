@@ -86,15 +86,19 @@ impl NotificationDockState {
         self.items.is_empty()
     }
 
-    /// 折叠行要显示的投影：标题、摘要、状态、累计条数。
+    /// 折叠行要显示的投影：标题、摘要、状态、图标、累计条数。
     ///
     /// 只给渲染层递借用，条目结构本身不越出本模块的可见性。
-    pub(in crate::r#loop::agent_tui) fn latest_row(&self) -> Option<(&str, &str, &str, usize)> {
+    pub(in crate::r#loop::agent_tui) fn latest_row(
+        &self,
+    ) -> Option<(&str, &str, &str, &str, usize)> {
         self.items.last().map(|item| {
             (
                 item.title.as_str(),
-                item.summary.as_str(),
+                // 一行只放得下一行摘要；完整内容留在卡片与日志。
+                item.summary.lines().next().unwrap_or(""),
                 item.status.as_str(),
+                item.icon.as_str(),
                 self.items.len(),
             )
         })
@@ -109,15 +113,16 @@ impl NotificationDockState {
             .collect()
     }
 
-    /// 展开态要渲染的 (标题, 摘要, 状态) 行，新在前。
-    pub(in crate::r#loop::agent_tui) fn visible_rows(&self) -> Vec<(&str, &str, &str)> {
+    /// 展开态要渲染的 (标题, 摘要, 状态, 图标) 行，新在前。
+    pub(in crate::r#loop::agent_tui) fn visible_rows(&self) -> Vec<(&str, &str, &str, &str)> {
         self.visible_items()
             .into_iter()
             .map(|item| {
                 (
                     item.title.as_str(),
-                    item.summary.as_str(),
+                    item.summary.lines().next().unwrap_or(""),
                     item.status.as_str(),
+                    item.icon.as_str(),
                 )
             })
             .collect()
@@ -182,7 +187,7 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["n7", "n6", "n5"]);
         // 头行用总条数表达「还有更早的没列出」，不再单独报一个 hidden 数字。
-        assert_eq!(dock.latest_row().map(|row| row.3), Some(8));
+        assert_eq!(dock.latest_row().map(|row| row.4), Some(8));
     }
 
     #[test]

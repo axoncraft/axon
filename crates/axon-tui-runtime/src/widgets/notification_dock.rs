@@ -30,11 +30,13 @@ pub(crate) struct NotificationDock<'a> {
     pub(crate) summary: &'a str,
     /// `info` / `running` / `success` / `warning` / `error`，决定标签与圆点的颜色。
     pub(crate) status: &'a str,
+    /// 图标值：`tool/<名字>` 显示工具短标签，其余形态不额外占位。
+    pub(crate) icon: &'a str,
     /// 会话里累计的通知条数；1 表示只有当前这一条，不再报数。
     pub(crate) count: usize,
     pub(crate) expanded: bool,
     /// 展开态要列出的最新 3 条（新在前）；空切片表示折叠。
-    pub(crate) rows: &'a [(&'a str, &'a str, &'a str)],
+    pub(crate) rows: &'a [(&'a str, &'a str, &'a str, &'a str)],
 }
 
 impl Widget for NotificationDock<'_> {
@@ -44,15 +46,22 @@ impl Widget for NotificationDock<'_> {
         }
         buf.set_line(area.x, area.y, &Line::from(self.header_spans()), area.width);
 
-        for (index, (title, summary, status)) in self.rows.iter().enumerate() {
+        for (index, (title, summary, status, icon)) in self.rows.iter().enumerate() {
             let y = area.y.saturating_add(1).saturating_add(index as u16);
             if y >= area.bottom() {
                 return;
             }
-            let mut spans = vec![
-                Span::styled(ROW_PREFIX, Style::new().fg(status_color(status))),
-                Span::styled(*title, Style::new().fg(TEXT_SECONDARY)),
-            ];
+            let mut spans = vec![Span::styled(
+                ROW_PREFIX,
+                Style::new().fg(status_color(status)),
+            )];
+            if let Some(tool) = tool_label(icon) {
+                spans.push(Span::styled(
+                    format!("{tool} "),
+                    Style::new().fg(TEXT_MUTED),
+                ));
+            }
+            spans.push(Span::styled(*title, Style::new().fg(TEXT_SECONDARY)));
             if !summary.is_empty() {
                 spans.push(Span::styled(" ", Style::new().fg(TEXT_MUTED)));
                 spans.push(Span::styled(*summary, Style::new().fg(TEXT_MUTED)));
@@ -72,8 +81,17 @@ impl NotificationDock<'_> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" · ".to_owned(), Style::new().fg(TEXT_MUTED)),
-            Span::styled(self.title.to_owned(), Style::new().fg(TEXT_SECONDARY)),
         ];
+        if let Some(tool) = tool_label(self.icon) {
+            spans.push(Span::styled(
+                format!("{tool} · "),
+                Style::new().fg(TEXT_SECONDARY),
+            ));
+        }
+        spans.push(Span::styled(
+            self.title.to_owned(),
+            Style::new().fg(TEXT_SECONDARY),
+        ));
         if !self.summary.is_empty() {
             spans.push(Span::styled(" ".to_owned(), Style::new().fg(TEXT_MUTED)));
             spans.push(Span::styled(
@@ -111,6 +129,19 @@ fn status_color(status: &str) -> Color {
     }
 }
 
+/// 工具图标位到短标签：只认 `tool/<名字>`，格式与协议校验同源。
+///
+/// 通知坞本身不认识任何具体 CLI；图片地址等其余形态不追加标签，避免把长路径塞进一行。
+fn tool_label(icon: &str) -> Option<&str> {
+    let name = icon.strip_prefix("tool/")?;
+    let valid = !name.is_empty()
+        && name.chars().count() <= 32
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+    valid.then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +174,7 @@ mod tests {
                 title: "构建完成",
                 summary: "exit 0",
                 status: "success",
+                icon: "tool/codex",
                 count: 1,
                 expanded: false,
                 rows: &[],
@@ -151,22 +183,26 @@ mod tests {
             4,
         );
 
-        assert_eq!(row_text(&buffer, 0), "通知 · 构建完成 exit 0 · 点击展开");
+        assert_eq!(
+            row_text(&buffer, 0),
+            "通知 · codex · 构建完成 exit 0 · 点击展开"
+        );
         assert_eq!(row_text(&buffer, 1), "");
     }
 
     #[test]
     fn expanded_dock_renders_latest_rows_under_header_with_collapse_hint() {
         let rows = [
-            ("b", "第二条", "success"),
-            ("a", "第一条", "error"),
-            ("z", "第零条", "info"),
+            ("b", "第二条", "success", "tool/codex"),
+            ("a", "第一条", "error", "tool/opencode"),
+            ("z", "第零条", "info", "info"),
         ];
         let buffer = rendered(
             NotificationDock {
                 title: "b",
                 summary: "第二条",
                 status: "success",
+                icon: "tool/codex",
                 count: 4,
                 expanded: true,
                 rows: &rows,
@@ -175,20 +211,24 @@ mod tests {
             4,
         );
 
-        assert_eq!(row_text(&buffer, 0), "通知 · b 第二条 · 共 4 条 · 点击收起");
-        assert_eq!(row_text(&buffer, 1), "  · b 第二条");
-        assert_eq!(row_text(&buffer, 2), "  · a 第一条");
+        assert_eq!(
+            row_text(&buffer, 0),
+            "通知 · codex · b 第二条 · 共 4 条 · 点击收起"
+        );
+        assert_eq!(row_text(&buffer, 1), "  · codex b 第二条");
+        assert_eq!(row_text(&buffer, 2), "  · opencode a 第一条");
         assert_eq!(row_text(&buffer, 3), "  · z 第零条");
     }
 
     #[test]
     fn label_and_row_dot_carry_notification_status_color() {
-        let rows = [("b", "", "error")];
+        let rows = [("b", "", "error", "tool/codex")];
         let buffer = rendered(
             NotificationDock {
                 title: "b",
                 summary: "",
                 status: "error",
+                icon: "tool/codex",
                 count: 2,
                 expanded: true,
                 rows: &rows,

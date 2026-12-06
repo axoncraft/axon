@@ -41,7 +41,6 @@ import { JobOutputTail } from './JobOutputTail';
 import { NotesBody } from './NotesBody';
 import { jobOutputJobId } from './jobFolding';
 import { UserText } from './UserText';
-import { NotificationCard } from './NotificationCard';
 import { extractFilePath, notesRowContent, toolFailed, toolLabel, toolRowTitle } from './toolPresentation';
 
 /*
@@ -629,8 +628,6 @@ export const TranscriptCellView: React.FC<{
       return <FoldedBlock cell={cell} />;
     case 'question':
       return <QuestionCellBlock cell={cell} />;
-    case 'notification':
-      return <NotificationCard cell={cell} />;
     case 'notice':
       return <NoticeBlock cell={cell} />;
     case 'failure':
