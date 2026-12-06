@@ -52,40 +52,52 @@ pub(super) fn maybe_spawn_session_title_generation(
     true
 }
 
-/// 后台任务主体：先按轮次判断要不要生成，再取消息、调模型、写回。
+/// 后台任务主体：先读标题锁，未锁时按轮次判断，再取消息、调模型、写回。
 fn run_session_title_job(config_path: &Path, cwd: &Path, session_id: &str) -> Result<(), String> {
     let store = run_agent_store::shared_runtime_store(config_path)?;
-    // 入站消息、会话标题与轮数都挂在会话身份上：这里收到的就是会话标识，不再换算。
-    let turn_count = count_user_messages(&store, session_id)?;
-    if turn_count < SESSION_TITLE_TURN_INTERVAL {
+    // 第一个库操作必须读标题与锁：锁定后连 COUNT 都不做，更不能读消息或发起模型轮。
+    let stored = stored_session_title(&store, session_id)?;
+    let title_locked = stored.as_ref().is_some_and(|(_, locked)| *locked);
+    if title_locked {
         return Ok(());
     }
-    // 首次补跑：标题还空着且轮次已够就先补一次。否则安装前就存在的旧会话必须等到
-    // 下一个三的倍数才会更新，用户看到的是「明明早就超过三轮却一直没有标题」。
-    let pending_first =
-        stored_session_title(&store, session_id)?.is_none_or(|title| title.trim().is_empty());
-    if !pending_first && turn_count % SESSION_TITLE_TURN_INTERVAL != 0 {
+    // 入站消息、会话标题与轮数都挂在会话身份上：这里收到的就是会话标识，不再换算。
+    let turn_count = count_user_messages(&store, session_id)?;
+    let stored_title = stored.as_ref().map(|(title, _)| title.as_str());
+    if !title_generation_due(turn_count, stored_title, title_locked) {
         return Ok(());
     }
     generate_session_title(config_path, cwd, session_id, turn_count)
 }
 
-/// 读取控制面已登记的标题；会话行不存在或标题为空都返回 `None`。
+/// 是否该跑一次自动标题：锁定即彻底跳过；空标题在满 3 轮后补跑；
+/// 否则只在满 3 的倍数轮更新。
+fn title_generation_due(turn_count: u64, stored_title: Option<&str>, title_locked: bool) -> bool {
+    !title_locked
+        && turn_count >= SESSION_TITLE_TURN_INTERVAL
+        && (stored_title.is_none_or(|title| title.trim().is_empty())
+            || turn_count.is_multiple_of(SESSION_TITLE_TURN_INTERVAL))
+}
+
+/// 读取控制面已登记的标题与锁定标记；会话行不存在返回 `None`，空标题按空字符串返回。
 fn stored_session_title(
     store: &axon_session::SqliteRuntimeStore,
     session_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool)>, String> {
     store
         .with_read_connection(|connection| {
             connection
                 .query_row(
-                    "SELECT title FROM sessions WHERE session_id=?1",
+                    "SELECT title, title_locked FROM sessions WHERE session_id=?1",
                     [session_id],
-                    |row| row.get::<_, Option<String>>(0),
+                    |row| {
+                        let title = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+                        let title_locked = row.get::<_, i64>(1)? != 0;
+                        Ok((title, title_locked))
+                    },
                 )
                 .optional()
         })
-        .map(|title| title.flatten())
         .map_err(|error| error.to_string())
 }
 
@@ -242,7 +254,7 @@ fn clean_title(raw: &str) -> Option<String> {
 mod tests {
     use super::{
         build_prompt, clean_title, clip_message, count_user_messages, recent_user_messages,
-        stored_session_title,
+        stored_session_title, title_generation_due,
     };
     use axon_session::RuntimeStore as _;
 
@@ -292,7 +304,10 @@ mod tests {
     fn stored_title_distinguishes_first_fill_from_regeneration() {
         let store = seeded_store(3);
         // 会话行存在但标题为空：属于首次补跑，不能当成「已经生成过」。
-        assert_eq!(stored_session_title(&store, "session-title").unwrap(), None);
+        assert_eq!(
+            stored_session_title(&store, "session-title").unwrap(),
+            Some((String::new(), false))
+        );
         assert_eq!(
             stored_session_title(&store, "session-unknown").unwrap(),
             None
@@ -302,10 +317,47 @@ mod tests {
             .update_session_title("session-title", "已有标题")
             .expect("写入标题");
         assert_eq!(
-            stored_session_title(&store, "session-title")
-                .unwrap()
-                .as_deref(),
-            Some("已有标题")
+            stored_session_title(&store, "session-title").unwrap(),
+            Some(("已有标题".to_owned(), false))
+        );
+    }
+
+    #[test]
+    fn title_generation_due_respects_lock_empty_title_and_turn_boundary() {
+        assert!(
+            !title_generation_due(9, Some("已有标题"), true),
+            "锁定后无论轮数多少都跳过"
+        );
+        assert!(
+            title_generation_due(3, Some(""), false),
+            "空标题满三轮应补跑"
+        );
+        assert!(
+            title_generation_due(3, None, false),
+            "无会话行也按空标题补跑"
+        );
+        assert!(
+            !title_generation_due(4, Some("已有标题"), false),
+            "非空标题只在三的倍数轮更新"
+        );
+        assert!(title_generation_due(6, Some("已有标题"), false));
+    }
+
+    #[test]
+    fn stored_session_title_reads_the_lock_flag() {
+        let store = seeded_store(3);
+        store
+            .with_read_connection(|connection| {
+                connection.execute(
+                    "UPDATE sessions SET title='我改的名字', title_locked=1 WHERE session_id=?1",
+                    ["session-title"],
+                )
+            })
+            .expect("人工改名并置锁");
+
+        assert_eq!(
+            stored_session_title(&store, "session-title").unwrap(),
+            Some(("我改的名字".to_owned(), true))
         );
     }
 

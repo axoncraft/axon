@@ -270,11 +270,6 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
                     cancel_token: Some(&cancel_token),
                 })
                 .outcome;
-                emit_missing_stream_tail(
-                    &mut aggregated,
-                    &outcome.report.runner_report.content,
-                    &mut *on_delta,
-                );
                 if emitted_visible_delta {
                     outcome.with_visible_output()
                 } else {
@@ -288,6 +283,7 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         }
 
         let report = result.report.runner_report;
+        emit_missing_stream_tail(&mut aggregated, &report.content, &mut *on_delta);
         let spoken_text = select_front_spoken_text(aggregated, report.content);
         let tool_calls = report
             .tool_calls

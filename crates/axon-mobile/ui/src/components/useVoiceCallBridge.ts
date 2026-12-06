@@ -15,7 +15,7 @@ import { commitCallLine, setCallDraft } from './callStream';
  * 当前会话里最后一条「播报」单元。
  *
  * 连续对话里一轮回复有两份正文：给眼睛看的完整答复，和给耳朵听的 `[text]` 行。
- * 通话页只该念后者——把整段 Markdown 答复搬进字幕，既不是这页该干的事，也会把
+ * 通话页只该念后者：把整段 Markdown 答复搬进字幕，既不是这页该干的事，也会把
  * 布局撑爆。
  */
 function latestSpeechCell(

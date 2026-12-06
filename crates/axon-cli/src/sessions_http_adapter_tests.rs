@@ -35,6 +35,18 @@ fn seed_session(store: &SqliteRuntimeStore, session_id: &str, pinned: i64, archi
         .expect("写入会话");
 }
 
+fn stored_title_locked(store: &SqliteRuntimeStore, session_id: &str) -> i64 {
+    store
+        .with_read_connection(|connection| {
+            connection.query_row(
+                "SELECT title_locked FROM sessions WHERE session_id=?1",
+                [session_id],
+                |row| row.get(0),
+            )
+        })
+        .expect("读取标题锁")
+}
+
 fn seed_inbox(store: &SqliteRuntimeStore, session_id: &str, content: &str, received_at_ms: i64) {
     store
         .with_read_connection(|connection| {
@@ -382,6 +394,11 @@ fn patches_pinned_and_archived_state() {
     assert_eq!(response.status, 200);
     let listed = rows(&store);
     assert_eq!(listed[0]["pinned"], true);
+    assert_eq!(
+        stored_title_locked(&store, "session-live"),
+        0,
+        "只 PATCH pinned 不得置锁"
+    );
 
     let archived = adapter
         .handle_request(
@@ -395,6 +412,11 @@ fn patches_pinned_and_archived_state() {
     let after = rows(&store);
     assert_eq!(after.len(), 1, "归档不删行，只标记状态");
     assert_eq!(after[0]["archived"], true, "归档位写进控制面");
+    assert_eq!(
+        stored_title_locked(&store, "session-live"),
+        0,
+        "只改置顶归档不得置锁"
+    );
 }
 
 #[test]
@@ -500,6 +522,11 @@ fn patch_writes_the_title_into_the_control_plane() {
     assert_eq!(
         listed[0]["title"], "我改的名字",
         "标题写进控制面，且首尾空白被去掉"
+    );
+    assert_eq!(
+        stored_title_locked(&store, "session-live"),
+        1,
+        "PATCH 带 title 必须同时置锁"
     );
 }
 

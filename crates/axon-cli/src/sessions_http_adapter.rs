@@ -174,7 +174,7 @@ impl SessionsHttpAdapter {
     /// 更新会话的置顶、归档与标题。
     ///
     /// 三列都走 COALESCE：缺省保持原值，因此置顶、归档与重命名可以各自单独下发，
-    /// 不会因为并行改一项就把另一项写回旧值。
+    /// 不会因为并行改一项就把另一项写回旧值。PATCH 带 title 视为人工改名，同时置锁。
     fn patch(&self, session_id: &str, body: &[u8]) -> GatewayHttpResponse {
         let Ok(payload) = serde_json::from_slice::<PatchSessionBody>(body) else {
             return GatewayHttpResponse::json(400, &json!({"error": "invalid_body"}));
@@ -201,7 +201,8 @@ impl SessionsHttpAdapter {
             connection.execute(
                 "UPDATE sessions
                     SET pinned=COALESCE(?1, pinned), archived=COALESCE(?2, archived),
-                        title=COALESCE(?3, title)
+                        title=COALESCE(?3, title),
+                        title_locked=CASE WHEN ?3 IS NULL THEN title_locked ELSE 1 END
                   WHERE session_id=?4",
                 rusqlite::params![
                     payload.pinned.map(|value| i64::from(u8::from(value))),

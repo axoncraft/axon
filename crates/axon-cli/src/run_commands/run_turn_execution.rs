@@ -18,6 +18,15 @@ use super::{
     run_progress::RunProgressSink,
 };
 
+/// 一轮的终态类别：决定本轮名下的子代理随父轮收尾，还是继续跑完。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnTerminalKind {
+    /// 本轮正常完成：子代理是独立工作单元，交回运行时自行收口。
+    Completed,
+    /// 本轮中断或失败：名下的子代理随父轮一起终止。
+    Aborted,
+}
+
 /// 收尾清理的作用域。
 ///
 /// 主 turn 拥有整轮的子代理与作业；执行子会话只是别人的一段工作，清理归它的父轮。
@@ -52,9 +61,12 @@ impl TurnTeardownScope {
         }
     }
 
-    fn apply(&self) {
+    fn apply(&self, terminal: TurnTerminalKind) {
         if let Some(cancel_tokens) = &self.subagent_cancel_tokens {
-            cancel_all_running_subagents(cancel_tokens);
+            match terminal {
+                TurnTerminalKind::Completed => release_running_subagents(cancel_tokens),
+                TurnTerminalKind::Aborted => cancel_all_running_subagents(cancel_tokens),
+            }
         }
         if let Some(owner) = &self.shell_owner_session_id {
             axon_agent_runtime::ShellCommandToolRuntime::terminate_sessions_for_owner(owner);
@@ -107,7 +119,12 @@ pub(crate) fn execute_turn_with(
         request.session_id,
         super::run_execution::now_ms().saturating_sub(started_at_ms)
     ));
-    teardown.apply();
+    let terminal = if provider.is_ok() {
+        TurnTerminalKind::Completed
+    } else {
+        TurnTerminalKind::Aborted
+    };
+    teardown.apply(terminal);
     TurnExecution {
         provider,
         started_at_ms,
@@ -124,6 +141,18 @@ fn cancel_all_running_subagents(cancel_tokens: &Arc<Mutex<HashMap<AgentPath, Run
     for token in tokens.into_values() {
         token.cancel();
     }
+}
+
+/// 父轮正常完成：不动子代理的执行令牌，只把登记交还。
+///
+/// 条目由子代理自己的完成回写清理（`remove_execution_cancel_token` 只在条目仍
+/// 属于本次执行时移除），这里先摘下登记，免得同一条目继续挂在父轮作用域上。
+fn release_running_subagents(cancel_tokens: &Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>) {
+    let _ = std::mem::take(
+        &mut *cancel_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
 }
 
 #[cfg(test)]
@@ -148,6 +177,18 @@ mod tests {
         assert!(cancel_tokens.lock().unwrap().is_empty());
     }
 
+    #[test]
+    fn parent_completion_releases_running_subagents_without_cancelling() {
+        let task_path = AgentPath::parse("/root/worker").unwrap();
+        let token = RunCancelToken::default();
+        let cancel_tokens = Arc::new(Mutex::new(HashMap::from([(task_path, token.clone())])));
+
+        release_running_subagents(&cancel_tokens);
+
+        assert!(!token.is_cancelled(), "父轮正常完成不得中断在跑的子代理");
+        assert!(cancel_tokens.lock().unwrap().is_empty());
+    }
+
     /// 执行子会话不得按父轮的令牌表收尾：那会连带取消兄弟子代理。
     #[test]
     fn child_scope_leaves_sibling_subagents_alone() {
@@ -158,7 +199,7 @@ mod tests {
             sibling_token.clone(),
         )])));
 
-        TurnTeardownScope::none().apply();
+        TurnTeardownScope::none().apply(TurnTerminalKind::Completed);
 
         assert!(!sibling_token.is_cancelled());
         assert_eq!(cancel_tokens.lock().unwrap().len(), 1);

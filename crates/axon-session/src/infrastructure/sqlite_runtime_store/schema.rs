@@ -52,7 +52,8 @@ impl SchemaKind {
             // 18：新增 session_plan / session_job 会话级事实投影与 projection_epoch 回填标记。
             // 19：inbox 增通知分型与展示字段（kind/title/notify_status/icon/wake/
             //     correlation_key/expires_at_ms/payload_json）以及撤回时间。
-            Self::Control => 19,
+            // 20：sessions 增 title_locked：人工改过的标题不再被轮后自动标题覆盖。
+            Self::Control => 20,
             // 2：三张保留期表各增一个以 expires_at_ms 前导的清理索引，清批不再整索引扫描。
             Self::Outbox => 2,
         }
@@ -79,6 +80,7 @@ impl SchemaKind {
                     &[SESSION_PLAN_DDL, SESSION_JOB_DDL, PROJECTION_EPOCH_DDL],
                 ),
                 (18, NOTIFICATION_INBOX_MIGRATION),
+                (19, &[SESSION_TITLE_LOCK_MIGRATION]),
             ],
             Self::Outbox => &[],
         }
@@ -129,6 +131,10 @@ const PROJECTION_LOG_IDENTITY_DDL: &str = "
         updated_at_ms INTEGER NOT NULL
     );
 ";
+
+/// 19 升 20：会话标题锁定标记。0 = 允许轮后自动标题更新；1 = 人工改过，锁住。
+const SESSION_TITLE_LOCK_MIGRATION: &str =
+    "ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0";
 
 /// 进程内建库的串行点。
 ///
@@ -321,6 +327,7 @@ const CONTROL_DDL: &str = "
             current_run_id TEXT NOT NULL,
             run_generation INTEGER NOT NULL DEFAULT 0,
             title TEXT,
+            title_locked INTEGER NOT NULL DEFAULT 0,
             pinned INTEGER NOT NULL DEFAULT 0,
             archived INTEGER NOT NULL DEFAULT 0,
             sort_order INTEGER,
