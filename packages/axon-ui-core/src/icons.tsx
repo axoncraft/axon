@@ -208,6 +208,17 @@ export const AlertCircleIcon: React.FC<IconProps> = ({ size = 16, className = ''
   </svg>
 );
 
+/** 通知铃铛：通知本体语义，替代感叹号圆圈，状态只靠颜色区分。 */
+export const BellIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>
+    <path
+      d="M8 1.8C5.83 1.8 4.2 3.43 4.2 5.6V8.35L3.15 10.2C2.99 10.48 3.18 10.82 3.5 10.82H12.5C12.82 10.82 13.01 10.48 12.85 10.2L11.8 8.35V5.6C11.8 3.43 10.17 1.8 8 1.8Z"
+      stroke="currentColor"
+    />
+    <path d="M6.5 12.2C6.72 13.05 7.32 13.6 8 13.6C8.68 13.6 9.28 13.05 9.5 12.2" stroke="currentColor" />
+  </svg>
+);
+
 // 关闭：与既有工作台产品同款的两笔细线
 export const CloseIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>

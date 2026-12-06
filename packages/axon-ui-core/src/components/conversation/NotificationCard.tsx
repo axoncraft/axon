@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircleIcon, CheckIcon, ChecklistIcon, ClockIcon, TerminalIcon, ToolIcon } from '../../icons';
+import { BellIcon, CheckIcon, ChecklistIcon, ClockIcon, TerminalIcon, ToolIcon } from '../../icons';
 import type { TranscriptCell } from '../../conversation/transcript/state';
 import { formatClockTime } from '../../conversation/format';
 import { openWebLink } from '../../conversation/openWebLink';
@@ -8,11 +8,11 @@ import { Text } from '../ui/surfaces';
 type NotificationCell = Extract<TranscriptCell, { role: 'notification' }>;
 
 export const NOTIFICATION_STATUS_META: Record<NotificationCell['status'], { label: string; tone: string; icon: React.ReactNode; bar: string }> = {
-  info: { label: '信息', tone: 'text-text-secondary', icon: <AlertCircleIcon size={14} />, bar: 'bg-border-strong' },
+  info: { label: '信息', tone: 'text-text-secondary', icon: <BellIcon size={14} />, bar: 'bg-border-strong' },
   running: { label: '进行中', tone: 'text-text-link', icon: <ClockIcon size={14} />, bar: 'bg-text-link' },
   success: { label: '成功', tone: 'text-ok-ink', icon: <CheckIcon size={14} />, bar: 'bg-ok' },
-  warning: { label: '警告', tone: 'text-gold-ink', icon: <AlertCircleIcon size={14} />, bar: 'bg-gold' },
-  error: { label: '失败', tone: 'text-danger', icon: <AlertCircleIcon size={14} />, bar: 'bg-danger' },
+  warning: { label: '警告', tone: 'text-gold-ink', icon: <BellIcon size={14} />, bar: 'bg-gold' },
+  error: { label: '失败', tone: 'text-danger', icon: <BellIcon size={14} />, bar: 'bg-danger' },
 };
 
 export function notificationIcon(icon: string, fallback: React.ReactNode): React.ReactNode {
@@ -21,11 +21,11 @@ export function notificationIcon(icon: string, fallback: React.ReactNode): React
     case 'check':
       return <CheckIcon size={14} />;
     case 'alert':
-      return <AlertCircleIcon size={14} />;
+      return <BellIcon size={14} />;
     case 'clock':
       return <ClockIcon size={14} />;
     case 'info':
-      return <AlertCircleIcon size={14} />;
+      return <BellIcon size={14} />;
     default:
       return fallback;
   }
