@@ -112,7 +112,8 @@ Get-Process axon-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
 Copy-Item $built $target -Force
 "installed: {0}  hash-match: {1}" -f (Get-Item $target).LastWriteTime, ((Get-FileHash $built).Hash -eq (Get-FileHash $target).Hash)
 
-# 5) 经安装根稳定入口重启桌面端，核验界面已更新
+# 5) 经安装根稳定入口重启桌面端；稳定入口是 $installRoot\axon.cmd，内部转发到 launcher\axon-launcher.exe。
+#    安装根下没有 axon.exe（那个在 versions\<versionId>\ 里），不要按 axon.exe 拼路径。
 ```
 
 构建前确认 `cargo` 与 `npm` 在当前 shell 可用；不在 PATH 时先补上工具链 bin 目录，不得改动全局 PATH 优先级。
