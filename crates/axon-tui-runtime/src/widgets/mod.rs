@@ -14,6 +14,7 @@ mod composer_popup_palette;
 mod dock_render_gateway;
 mod header_bar;
 mod history_cell;
+mod notification_dock;
 mod shimmer;
 mod shortcut_help_dock;
 mod terminal_hyperlinks;
@@ -89,6 +90,7 @@ pub(crate) use composer_dock::ComposerDock;
 pub(crate) use composer_popup_palette::ComposerPopupPalette;
 pub(crate) use dock_render_gateway::DockRenderGateway;
 pub(crate) use header_bar::HeaderBar;
+pub(crate) use notification_dock::NotificationDock;
 pub(crate) use shortcut_help_dock::ShortcutHelpDockWidget;
 pub(crate) use terminal_hyperlinks::{
     HyperlinkLine, TerminalHyperlinkSurface, terminal_frame_diff, visible_lines,

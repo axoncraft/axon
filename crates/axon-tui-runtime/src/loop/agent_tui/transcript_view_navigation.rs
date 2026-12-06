@@ -15,12 +15,33 @@ use crate::{
 use ratatui::layout::Rect;
 
 impl AgentTuiState {
+    /// 点击通知坞任意一行即折叠/展开整块；返回是否命中该区段。
+    pub(super) fn toggle_notification_dock_at(&mut self, screen_row: u16) -> bool {
+        if self.notification_dock.is_empty() {
+            return false;
+        }
+        let frame = self.viewport.frame_size;
+        let area = layout_app_shell(
+            Rect::new(0, 0, frame.width, frame.height),
+            self.composer_height(),
+            super::render::header_bar_height(self, frame.width),
+            self.notification_dock.height(),
+        )
+        .notification;
+        if screen_row < area.y || screen_row >= area.bottom() {
+            return false;
+        }
+        self.notification_dock.toggle_expanded();
+        true
+    }
+
     pub(super) fn toggle_transcript_expandable_at(&mut self, screen_row: u16) -> bool {
         let frame = self.viewport.frame_size;
         let area = layout_app_shell(
             Rect::new(0, 0, frame.width, frame.height),
             self.composer_height(),
             super::render::header_bar_height(self, frame.width),
+            self.notification_dock.height(),
         )
         .viewport;
         if screen_row < area.y || screen_row >= area.bottom() {
@@ -126,6 +147,7 @@ impl AgentTuiState {
             Rect::new(0, 0, frame.width, frame.height),
             self.composer_height(),
             super::render::header_bar_height(self, frame.width),
+            self.notification_dock.height(),
         )
         .viewport;
         let selected_runtime_cell = self.selected_runtime_render_index_by_identity();

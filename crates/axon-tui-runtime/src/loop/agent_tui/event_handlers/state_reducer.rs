@@ -316,6 +316,10 @@ fn reduce_viewport_action(state: &mut AgentTuiState, action: UiAction) -> UiActi
             if let Some((click_row, click_column)) =
                 state.visible_text_selection.take_click_position()
             {
+                // 通知坞与工具行同一条点击路径：整块是一个可展开行，点一下切换展开。
+                if state.toggle_notification_dock_at(click_row) {
+                    return UiActionOutcome::redraw();
+                }
                 if state
                     .visible_text_selection
                     .select_content_run_on_double_click(click_row, click_column, now)

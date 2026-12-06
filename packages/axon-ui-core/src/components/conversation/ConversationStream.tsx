@@ -1,10 +1,9 @@
 import React from 'react';
 import { ArrowUpIcon, ChevronDownIcon, SpinnerIcon } from '../../icons';
-import type { NotificationCell, TurnState } from '../../conversation/transcript';
+import type { TurnState } from '../../conversation/transcript';
 import { Text } from '../ui/surfaces';
 import { MessageRail } from './MessageRail';
 import { TurnBlock } from './TranscriptTurn';
-import { NotificationCard } from './NotificationCard';
 import { DividerMetaRow } from './DividerMetaRow';
 import { turnWindow } from './turnWindow';
 import { useConversationActions } from './actions';
@@ -56,9 +55,6 @@ function turnConclusionExplained(turn: TurnState): boolean {
   );
 }
 
-/** 正文顶部最多展示的通知条数：更早的通知折叠成一行计数。 */
-const NOTIFICATION_VISIBLE = 6;
-
 export interface ConversationStreamProps {
   turns: TurnState[];
   /** 递增即要求定位到最新消息：发送消息是用户的显式动作，必须看到自己刚发的那条。 */
@@ -101,8 +97,6 @@ export interface ConversationStreamProps {
    * 补偿同样的高度差，读者眼前的这一段不会跳走。
    */
   prependToken?: number;
-  /** 会话级通知：不归属任何轮次，按 correlationKey 折叠并保留最新状态。 */
-  notifications?: NotificationCell[];
   /** 轮后提示：默认空。 */
   reflectionNotice?: string | null;
   /** 移动端阅读模式：采用窄屏全宽边距、触控尺寸按钮，并隐藏桌面右侧轨道条。 */
@@ -110,7 +104,6 @@ export interface ConversationStreamProps {
 }
 
 export const ConversationStream: React.FC<ConversationStreamProps> = ({
-  notifications = [],
   turns,
   followToken,
   sessionKey,
@@ -355,22 +348,6 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
         style={{ overflowAnchor: 'auto' }}
       >
         <div ref={contentRef} className="w-full max-w-chat mx-auto flex flex-col gap-2.5">
-          {notifications.length > 0 && (
-            <div className="flex flex-col gap-2 pb-1">
-              {notifications.length > NOTIFICATION_VISIBLE && (
-                <div className="flex items-center gap-2">
-                  <span aria-hidden="true" className="flex-1 h-hairline bg-border-hairline" />
-                  <Text tone="tertiary" size="meta">
-                    更早的 {notifications.length - NOTIFICATION_VISIBLE} 条通知已折叠
-                  </Text>
-                  <span aria-hidden="true" className="flex-1 h-hairline bg-border-hairline" />
-                </div>
-              )}
-              {notifications.slice(-NOTIFICATION_VISIBLE).map((cell) => (
-                <NotificationCard key={cell.id} cell={cell} />
-              ))}
-            </div>
-          )}
           {hasOlder && (
             /*
              * 加载更早：与下面「更早的 N 条内容已折叠」同一套语言。

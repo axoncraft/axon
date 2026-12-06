@@ -16,6 +16,7 @@ import { ConversationStream } from '@axon/ui-core/components/conversation/Conver
 import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
 import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
 import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
+import { NotificationDock } from '@axon/ui-core/components/conversation/NotificationDock';
 import { SidebarRight } from '../../sidebarRight/SidebarRight';
 import { useRailLayout } from '../../sidebarRight/useRailLayout';
 import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
@@ -496,7 +497,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                       <ConversationStream
                         sessionKey={shown.key}
                         turns={shown.turns}
-                        notifications={conversation.state.notifications}
                         followToken={followToken}
                         hasOlder={conversation.hasOlder}
                         loadingOlder={conversation.loadingOlder}
@@ -550,6 +550,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                 钉在输入坞正上方，随会话重挂载，展开态不跨会话沿用。
               */}
               <PlanDock key={shown.key} plan={dockPlan} />
+              <NotificationDock notifications={conversation.state.notifications} />
               <InputDock
                 workspaceRoot={workspace?.path ?? null}
                 workspaceId={selection?.workspaceId ?? workspace?.id ?? null}

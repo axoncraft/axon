@@ -7,7 +7,7 @@ import { Text } from '../ui/surfaces';
 
 type NotificationCell = Extract<TranscriptCell, { role: 'notification' }>;
 
-const STATUS_META: Record<NotificationCell['status'], { label: string; tone: string; icon: React.ReactNode; bar: string }> = {
+export const NOTIFICATION_STATUS_META: Record<NotificationCell['status'], { label: string; tone: string; icon: React.ReactNode; bar: string }> = {
   info: { label: '信息', tone: 'text-text-secondary', icon: <AlertCircleIcon size={14} />, bar: 'bg-border-strong' },
   running: { label: '进行中', tone: 'text-text-link', icon: <ClockIcon size={14} />, bar: 'bg-text-link' },
   success: { label: '成功', tone: 'text-ok-ink', icon: <CheckIcon size={14} />, bar: 'bg-ok' },
@@ -15,7 +15,7 @@ const STATUS_META: Record<NotificationCell['status'], { label: string; tone: str
   error: { label: '失败', tone: 'text-danger', icon: <AlertCircleIcon size={14} />, bar: 'bg-danger' },
 };
 
-function notificationIcon(icon: string, fallback: React.ReactNode): React.ReactNode {
+export function notificationIcon(icon: string, fallback: React.ReactNode): React.ReactNode {
   if (icon.startsWith('tool/')) return <ToolIcon size={14} />;
   switch (icon) {
     case 'check':
@@ -38,7 +38,7 @@ function progressLabel(progress: NonNullable<NotificationCell['progress']>): str
 }
 
 export const NotificationCard: React.FC<{ cell: NotificationCell }> = ({ cell }) => {
-  const meta = STATUS_META[cell.status] ?? STATUS_META.info;
+  const meta = NOTIFICATION_STATUS_META[cell.status] ?? NOTIFICATION_STATUS_META.info;
   /** 外链打不开时的可读原因；openWebLink 已把地址复制到剪贴板。 */
   const [linkFailure, setLinkFailure] = React.useState<string | null>(null);
   const time = formatClockTime(cell.atMs);

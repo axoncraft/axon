@@ -107,8 +107,7 @@ pub(super) fn dispatch_wire_event(state: &mut AgentTuiState, event: WireEventEnv
         WireEventKind::UserQuestion(question) => {
             state.apply_user_question(&session_id, question);
         }
-        // TUI 通知 cell 在第二轮实现；此处先补穷尽分支，不影响现有渲染。
-        WireEventKind::Notification(_) => {}
+        WireEventKind::Notification(event) => state.notification_dock.apply(&event),
     }
 }
 

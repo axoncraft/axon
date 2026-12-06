@@ -37,6 +37,8 @@ mod invariants;
 #[cfg(test)]
 #[path = "state/mcp_command_tests.rs"]
 mod mcp_command_tests;
+#[path = "state/notification_dock.rs"]
+mod notification_dock;
 #[path = "state/queued_input.rs"]
 mod queued_input;
 #[path = "state/resume_replay.rs"]
@@ -198,6 +200,7 @@ use crate::surface::{
 use crate::ui_workflow::composer_state::ComposerState;
 use crate::{AgentTuiSessionSummary, AgentTuiSettingsChange, app_shell::header_state::HeaderState};
 pub(in crate::r#loop::agent_tui) use draft_editing::composer_prompt_width;
+pub(in crate::r#loop::agent_tui) use notification_dock::NotificationDockState;
 pub(crate) use queued_input::InputQueueState;
 use terminal_session_projection::TerminalSessionProjectionState;
 pub(crate) use toast::{ToastKind, ToastState};
@@ -214,6 +217,7 @@ pub(super) struct AgentTuiState {
     pub(in crate::r#loop::agent_tui) bridge: RuntimeBridge,
     pub(in crate::r#loop::agent_tui) visible_text_selection: VisibleTextSelectionState,
     pub(in crate::r#loop::agent_tui) toast: ToastState,
+    pub(in crate::r#loop::agent_tui) notification_dock: NotificationDockState,
     clipboard: clipboard::ClipboardBackend,
     // 状态克隆共享临时目录生命周期，最后一个测试状态释放时自动清理。
     #[cfg(test)]

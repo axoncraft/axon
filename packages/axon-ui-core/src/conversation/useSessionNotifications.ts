@@ -18,7 +18,11 @@ export function useSessionNotifications(options: {
   const subscribe = useCallback(
     (workspace: string, sessionId: string) => {
       rememberSubscribed(`${SESSION_NOTIFICATIONS_PREFIX}${sessionId}`);
-      void ipc.conversationWatchNotifications(workspace, sessionId).catch(() => undefined);
+      void ipc
+        .conversationWatchNotifications(workspace, sessionId)
+        .catch((error: unknown) => {
+          console.error('[notifications] 订阅会话通知失败', sessionId, error);
+        });
     },
     [rememberSubscribed],
   );
@@ -33,7 +37,9 @@ export function useSessionNotifications(options: {
           rememberSubscribed(subscribeId);
           return ipc.conversationWatchNotifications(workspace, sessionId);
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          console.error('[notifications] 重播会话通知失败', sessionId, error);
+        });
     },
     [rememberSubscribed, rememberUnsubscribed],
   );

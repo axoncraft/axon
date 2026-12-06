@@ -122,6 +122,7 @@ fn clicking_tool_cell_toggles_details_and_recomputes_height() {
         ratatui::layout::Rect::new(0, 0, 80, 24),
         state.composer_height(),
         super::render::header_bar_height(&state, 80),
+        state.notification_dock.height(),
     );
     let (collapsed_height, screen_row) = transcript_cell_position(&state, index);
 
@@ -169,6 +170,7 @@ fn clicking_completed_reasoning_toggles_body_visibility() {
         ratatui::layout::Rect::new(0, 0, 80, 24),
         state.composer_height(),
         super::render::header_bar_height(&state, 80),
+        state.notification_dock.height(),
     );
     let expanded_height = transcript_cell_height(&state, index, layout.viewport);
     assert!(expanded_height > collapsed_height);
@@ -179,6 +181,54 @@ fn clicking_completed_reasoning_toggles_body_visibility() {
         transcript_cell_height(&state, index, layout.viewport),
         collapsed_height
     );
+}
+
+#[test]
+fn clicking_notification_dock_toggles_expanded() {
+    let mut state = state_with_history();
+    state.set_frame_size(Size::new(80, 24));
+    state
+        .notification_dock
+        .apply(&notification_event("n1", "构建完成", "success"));
+
+    let row = notification_dock_row(&state);
+    click_transcript_row(&mut state, row);
+    assert!(state.notification_dock.is_expanded());
+
+    click_transcript_row(&mut state, row);
+    assert!(!state.notification_dock.is_expanded());
+}
+
+fn notification_event(
+    id: &str,
+    title: &str,
+    status: &str,
+) -> axon_protocol::wire::WireNotificationEvent {
+    axon_protocol::wire::WireNotificationEvent {
+        notification_id: id.to_owned(),
+        kind: "notification".to_owned(),
+        title: title.to_owned(),
+        summary: "摘要".to_owned(),
+        status: status.to_owned(),
+        icon: "check".to_owned(),
+        wake: false,
+        at_ms: 1,
+        correlation_key: None,
+        progress: None,
+        links: Vec::new(),
+    }
+}
+
+fn notification_dock_row(state: &AgentTuiState) -> u16 {
+    let size = state.viewport.frame_size;
+    layout_app_shell(
+        ratatui::layout::Rect::new(0, 0, size.width, size.height),
+        state.composer_height(),
+        super::render::header_bar_height(state, size.width),
+        state.notification_dock.height(),
+    )
+    .notification
+    .y
 }
 
 fn click_transcript_row(state: &mut AgentTuiState, row: u16) {
@@ -210,6 +260,7 @@ fn transcript_cell_position(state: &AgentTuiState, index: usize) -> (usize, u16)
         ratatui::layout::Rect::new(0, 0, size.width, size.height),
         state.composer_height(),
         super::render::header_bar_height(state, size.width),
+        state.notification_dock.height(),
     );
     let metrics = transcript_view_metrics(
         &state.cells.transcript,
@@ -553,6 +604,7 @@ fn viewport_test_row(state: &AgentTuiState) -> u16 {
         ratatui::layout::Rect::new(0, 0, size.width, size.height),
         state.composer_height(),
         super::render::header_bar_height(state, size.width),
+        state.notification_dock.height(),
     );
     layout.viewport.y
 }

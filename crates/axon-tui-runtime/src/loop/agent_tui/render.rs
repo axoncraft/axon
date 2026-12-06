@@ -36,7 +36,7 @@ use crate::app_shell::{
 };
 use crate::r#loop::agent_tui::provider_activity::ProviderActivityTone;
 use crate::r#loop::agent_tui::runtime_identity::{effective_model_identity, provider_model_route};
-use crate::widgets::{ComposerDock, DockRenderGateway, HeaderBar};
+use crate::widgets::{ComposerDock, DockRenderGateway, HeaderBar, NotificationDock};
 
 const SECTION_DIVIDER_STYLE: Style = Style::new().fg(TEXT_MUTED);
 
@@ -54,10 +54,37 @@ pub(super) fn render_tui_with_transcript(
     let area = frame.area();
     let header = header_bar(state);
     let header_height = header.required_height(area.width);
-    let layout = layout_app_shell(area, state.composer_height(), header_height);
+    let layout = layout_app_shell(
+        area,
+        state.composer_height(),
+        header_height,
+        state.notification_dock.height(),
+    );
 
     frame.render_widget(header, layout.header);
     render_section_divider(frame, layout.header.bottom(), layout.viewport.width);
+    // 通知坞：折叠一行；展开固定列最新 3 条。无通知时该区段高度为 0、不占位。
+    {
+        let dock = &state.notification_dock;
+        if let Some((title, summary, status, count)) = dock.latest_row() {
+            let rows = if dock.is_expanded() {
+                dock.visible_rows()
+            } else {
+                Vec::new()
+            };
+            frame.render_widget(
+                NotificationDock {
+                    title,
+                    summary,
+                    status,
+                    count,
+                    expanded: dock.is_expanded(),
+                    rows: rows.as_slice(),
+                },
+                layout.notification,
+            );
+        }
+    }
     if render_transcript {
         render_active_transcript(frame, state, layout.viewport);
     }
@@ -369,7 +396,7 @@ mod tests {
     #[test]
     fn layout_keeps_header_top_and_composer_bottom() {
         let area = Rect::new(0, 0, 80, 24);
-        let layout = layout_app_shell(area, 3, HEADER_BAR_HEIGHT);
+        let layout = layout_app_shell(area, 3, HEADER_BAR_HEIGHT, 0);
 
         assert_eq!(layout.header.y, area.y);
         assert_eq!(layout.header.height, HEADER_BAR_HEIGHT);
@@ -458,6 +485,7 @@ mod tests {
             Rect::new(0, 0, 80, 24),
             state.composer_height(),
             super::header_bar_height(&state, 80),
+            state.notification_dock.height(),
         )
         .viewport;
 

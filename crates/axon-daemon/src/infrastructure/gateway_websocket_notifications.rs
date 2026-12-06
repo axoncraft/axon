@@ -103,6 +103,10 @@ pub(super) async fn handle_subscribe(
             shutdown,
         },
     );
+    axon_logger::info(&format!(
+        "[gateway-ws] 通知订阅已建立 id={subscribe_id} baseline={}",
+        baseline.is_some()
+    ));
     let mut receipt = serde_json::json!({ "type": "subscribed", "subscribeId": subscribe_id });
     if let Some(baseline) = baseline {
         receipt["baseline"] = baseline;

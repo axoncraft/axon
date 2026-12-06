@@ -19,7 +19,7 @@ use crate::surface::{
 use crate::ui_workflow::composer_state::ComposerState;
 use ratatui::layout::Size;
 
-use super::{AgentRuntimeStatus, AgentTuiState, ViewportState};
+use super::{AgentRuntimeStatus, AgentTuiState, NotificationDockState, ViewportState};
 
 /// 首屏检测到 MCP 需要 OAuth 授权时的提示标题。
 pub(in crate::r#loop::agent_tui) const MCP_AUTH_NOTICE_TITLE: &str = "MCP 需要授权";
@@ -42,6 +42,7 @@ impl AgentTuiState {
             bridge: RuntimeBridge::new(request.runtime_tmp_dir.clone(), plan_stream_controller),
             visible_text_selection: VisibleTextSelectionState::default(),
             toast: ToastState::default(),
+            notification_dock: NotificationDockState::default(),
             clipboard: Default::default(),
             #[cfg(test)]
             test_runtime_root: None,

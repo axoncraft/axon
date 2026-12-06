@@ -1255,6 +1255,18 @@ summary:focus-visible {
 }
 
 /*
+ * 坞内滚动区（通知坞列表等）：纵向手势归容器，滑到边缘不穿透父级。
+ *
+ * 移动端的父容器是整页滚动，少了 `overscroll-behavior` 会一路把页面也带走；
+ * `-webkit-overflow-scrolling` 保留 iOS 的惯性手感。
+ */
+.dock-scroll {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/*
  * 索引轮与过程控件的入场。
  *
  * 首屏与翻页都是「一次性接进来一批轮次」，因此不做逐行错峰：一批同时淡入读起来是
