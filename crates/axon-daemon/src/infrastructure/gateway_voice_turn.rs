@@ -8,6 +8,8 @@ use axon_voice::render::{SpeechStream, render_sentences};
 use axon_voice::{Verbosity, VoiceFailure};
 use std::time::{Duration, Instant};
 
+use super::voice_tone::{SpeechMarkerFilter, speech_text_from_reply};
+
 /// 文本结束到流式 TTS 全部产出完毕的兜底超时。
 const AUDIO_END_TIMEOUT: Duration = Duration::from_secs(30);
 /// 慢工具口语等待触发阈值（预算 < 800 ms）。
@@ -16,6 +18,8 @@ const SLOW_TOOL_CUE_DELAY: Duration = Duration::from_millis(600);
 const SLOW_TOOL_CUE_TEXT: &str = "稍等，我处理一下";
 /// 下行 16 kHz 单声道 s16le PCM 每秒字节数，用于动态估算客户端剩余播报时长。
 const PCM_BYTES_PER_SEC: u64 = 32_000;
+/// 回复只有表格、代码块或纯符号等不可朗读内容时，至少给出一条可听见的收口提示。
+const UNSPEAKABLE_REPLY_NOTICE: &str = "这条回复已显示在会话中，请查看文字。";
 
 /// 文本终态后的编排决策：待发句列表、是否需等流式 TTS 结束、以及无音频时的直接停播。
 #[derive(Debug, Default)]
@@ -150,6 +154,7 @@ pub(super) struct VoiceTurn {
     awaiting: Option<AwaitingDrain>,
     phase: TurnPhase,
     render: SpeechStream,
+    speech_filter: SpeechMarkerFilter,
     spoken_any: bool,
     /// 本会话是否朗读助手回复（`start.tts`，只影响表达不影响提交）。
     read_aloud: bool,
@@ -165,6 +170,7 @@ impl VoiceTurn {
             awaiting: None,
             phase: TurnPhase::Listening,
             render: SpeechStream::new(),
+            speech_filter: SpeechMarkerFilter::new(),
             spoken_any: false,
             read_aloud: true,
         }
@@ -205,6 +211,7 @@ impl VoiceTurn {
         });
         self.awaiting = None;
         self.render = SpeechStream::new();
+        self.speech_filter = SpeechMarkerFilter::new();
         self.spoken_any = false;
         self.phase = TurnPhase::Thinking;
         AssignedTurn { epoch, turn_id }
@@ -231,7 +238,11 @@ impl VoiceTurn {
         if self.active.as_ref().is_none_or(|active| active.stopped) {
             return Vec::new();
         }
-        let sentences = self.render.feed(delta);
+        let filtered = self.speech_filter.push(delta);
+        if filtered.is_empty() {
+            return Vec::new();
+        }
+        let sentences = self.render.feed(&filtered);
         self.speak_sentences(sentences)
     }
 
@@ -251,12 +262,21 @@ impl VoiceTurn {
         {
             return TurnCompletePlan::default();
         }
-        let mut sentences = self.render.flush();
+        let tail = self.speech_filter.flush();
+        let mut sentences = Vec::new();
+        if !tail.is_empty() {
+            sentences = self.render.feed(&tail);
+        }
+        sentences.extend(self.render.flush());
         if !self.spoken_any
             && sentences.is_empty()
             && let Some(text) = response
         {
-            sentences = render_sentences(text, Verbosity::Detailed);
+            let speech = speech_text_from_reply(text);
+            sentences = render_sentences(&speech, Verbosity::Detailed);
+            if sentences.is_empty() && !text.trim().is_empty() {
+                sentences.push(UNSPEAKABLE_REPLY_NOTICE.to_owned());
+            }
         }
         let speaks = self.speak_sentences(sentences);
         let epoch = self.active.as_ref().map_or(0, |active| active.epoch);
@@ -292,6 +312,13 @@ impl VoiceTurn {
             active.audio_bytes_sent = active.audio_bytes_sent.saturating_add(bytes as u64);
             active.first_audio_sent_at.get_or_insert(now);
         }
+    }
+
+    /// 当前轮是否已经实际下发过对话音频。
+    pub(super) fn has_audio_sent(&self, epoch: u32) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.epoch == epoch && active.audio_bytes_sent > 0)
     }
 
     /// TTS 流已产完该轮全部音频：按已发音频估算客户端剩余播放时长并下发 `stopAudio(turn_end)`。

@@ -527,6 +527,33 @@ async fn front_brain_panic_is_caught_and_recovers_with_apology() {
 }
 
 #[tokio::test]
+async fn unspeakable_front_brain_reply_still_speaks_a_short_notice() {
+    let ingress = RecordingIngress::idle();
+    let front_brain = Arc::new(RuntimeFaultFrontBrain {
+        mode: RuntimeFaultMode::EmitInsideTokioRuntime(vec!["- [ ]"]),
+    });
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host_recording_speaks(Arc::clone(&spoken)),
+        Some(front_brain as Arc<dyn VoiceFrontBrain>),
+        None,
+    );
+
+    let mut socket = connect_start(&server, "ws-unspeakable-reply").await;
+    send_audio(&mut socket).await;
+    drain_turn(&mut socket).await;
+
+    let texts = spoken.lock().unwrap().join(" ");
+    assert!(
+        texts.contains("已显示在会话中"),
+        "不可朗读正文必须给出可听见的收口提示：{texts}"
+    );
+    assert_eq!(ingress.front_completed().len(), 1);
+}
+
+#[tokio::test]
 async fn front_brain_tone_header_is_stripped_and_forwarded_as_tts_style() {
     let ingress = RecordingIngress::idle();
     let front_brain = Arc::new(RuntimeFaultFrontBrain {

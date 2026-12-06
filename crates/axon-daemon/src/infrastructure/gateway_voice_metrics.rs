@@ -125,6 +125,8 @@ pub(crate) struct VoiceMetrics {
     front_brain_prewarms: AtomicU64,
     /// 前脑流式首字延迟（TTFT）分布，单位微秒。
     front_brain_ttft_latency: LatencyHistogram,
+    /// 主会话过程句因同轮限流被丢弃的次数。
+    announce_dropped: AtomicU64,
 }
 
 impl VoiceMetrics {
@@ -244,6 +246,13 @@ impl VoiceMetrics {
         self.front_brain_prewarms.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// 记一次主会话过程句因同轮限流被丢弃。
+    pub(crate) fn record_announce_dropped(&self, count: u64) {
+        if count > 0 {
+            self.announce_dropped.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let rtf = self.rtf_milli.load(Ordering::Relaxed);
         let tts_warmup = self.tts_warmup_ms.load(Ordering::Relaxed);
@@ -271,6 +280,7 @@ impl VoiceMetrics {
             "handoffDeduplicated": self.handoff_deduplicated.load(Ordering::Relaxed),
             "handoffCancelled": self.handoff_cancelled.load(Ordering::Relaxed),
             "questionAnswered": self.question_answered.load(Ordering::Relaxed),
+            "announceDropped": self.announce_dropped.load(Ordering::Relaxed),
             "lastError": self.last_error.lock().ok().and_then(|slot| slot.clone()),
         })
     }
@@ -292,6 +302,7 @@ mod tests {
         metrics.record_error("backpressure");
         metrics.record_audio_flushed();
         metrics.record_drain_timeout();
+        metrics.record_announce_dropped(3);
 
         let value = metrics.snapshot();
         assert_eq!(value["sessionsStarted"], 1);
@@ -305,6 +316,7 @@ mod tests {
         assert_eq!(value["lastError"], "backpressure");
         assert_eq!(value["audioFlushed"], 1);
         assert_eq!(value["playbackDrainsTimedOut"], 1);
+        assert_eq!(value["announceDropped"], 3);
         let rtf = value["rtfP50"].as_f64().expect("应有 RTF");
         assert!((rtf - 0.091).abs() < 1e-6, "{rtf}");
 

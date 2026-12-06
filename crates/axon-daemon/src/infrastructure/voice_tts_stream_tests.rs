@@ -336,11 +336,18 @@ fn control_audio_end_is_never_dropped_when_audio_queue_is_full() {
         "超出 64 槽音频应触发丢帧计数"
     );
     let mut got_audio_end = false;
+    let mut got_failure = false;
     while let Some(ev) = out.try_recv() {
         if matches!(ev, TtsStreamEvent::AudioEnd { epoch: 1 }) {
             got_audio_end = true;
+        } else if matches!(ev, TtsStreamEvent::Error { ref code, .. } if code == "tts_failed") {
+            got_failure = true;
         }
     }
+    assert!(
+        got_failure,
+        "对话音频因下行队列满被丢弃时必须显式上报 tts_failed"
+    );
     assert!(
         got_audio_end,
         "AudioEnd 控制帧即使在音频满队列后也绝不可丢失"
@@ -404,6 +411,94 @@ fn out_queue_clear_pending_drops_audio_and_errors() {
 
     out.clear_pending();
     assert!(out.try_recv().is_none(), "clear_pending 后队列应彻底排空");
+}
+
+#[test]
+fn dashscope_turn_without_pcm_reports_tts_failed_before_audio_end() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                        let action = value["header"]["action"].as_str().unwrap_or_default();
+                        let task_id = value["header"]["task_id"].as_str().unwrap_or_default();
+                        match action {
+                            "run-task" => {
+                                let _ = ws
+                                    .send(Message::Text(
+                                        serde_json::json!({
+                                            "header": {"event": "task-started", "task_id": task_id}
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "continue-task" => {}
+                            "finish-task" => {
+                                let _ = ws
+                                    .send(Message::Text(
+                                        serde_json::json!({
+                                            "header": {"event": "task-finished", "task_id": task_id}
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+    });
+
+    let cfg = DashscopeTtsConfig::new(
+        format!("ws://{addr}/empty-tts"),
+        "sk-empty",
+        "qwen-audio-3.1-tts-plus",
+        "Cherry",
+        0,
+    );
+    let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Dashscope(cfg));
+    assert!(handle.warmup(Duration::from_secs(2)).is_ok());
+    assert!(handle.speak(1, "这段文本没有任何音频。".to_owned(), None));
+    assert!(handle.finish_turn(1));
+
+    let mut order = Vec::new();
+    while let Some(event) = handle.recv_timeout(Duration::from_secs(2)) {
+        match event {
+            TtsStreamEvent::Error { code, stage } => {
+                assert_eq!(code, "tts_failed");
+                assert_eq!(stage, "speaking");
+                order.push("error");
+            }
+            TtsStreamEvent::AudioEnd { epoch: 1 } => {
+                order.push("end");
+                break;
+            }
+            TtsStreamEvent::Audio { .. } => order.push("audio"),
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        order,
+        vec!["error", "end"],
+        "零 PCM 必须先报 tts_failed 再收口 AudioEnd，不能只发 AudioEnd"
+    );
+    handle.shutdown();
 }
 
 #[test]

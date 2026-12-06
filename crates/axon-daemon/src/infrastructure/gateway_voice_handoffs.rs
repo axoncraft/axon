@@ -16,8 +16,13 @@ use axon_prompts::{
     render_voice_announcement_question,
 };
 
+use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_turn::TurnPhase;
 use super::voice_front_brain::{FrontBrainHandoffSnapshot, FrontBrainPendingQuestion};
+
+#[path = "gateway_voice_progress.rs"]
+mod progress;
+use progress::{ProgressAnnouncements, ProgressOutcome};
 
 /// 同事项语义去重时间窗口：15 秒内正在运行同事项委派时直接复用，不重复派单。
 const HANDOFF_DEDUP_WINDOW: Duration = Duration::from_secs(15);
@@ -407,6 +412,8 @@ pub(super) enum SafeAnnouncement {
         call_id: String,
         summary: String,
     },
+    /// 主会话执行中的 assistant 过程句。
+    Progress { text: String },
 }
 
 impl SafeAnnouncement {
@@ -429,6 +436,9 @@ impl SafeAnnouncement {
                 call_id,
                 summary,
             } => render_voice_announcement_question(&handoff_id, &call_id, &summary),
+            Self::Progress { text } => {
+                format!("请用自然口语、简短且原样地播报下面这句主会话进度，不要解释或扩写：{text}")
+            }
         }
     }
 }
@@ -437,6 +447,7 @@ impl SafeAnnouncement {
 #[derive(Debug, Default)]
 pub(super) struct SafeAnnouncer {
     queue: VecDeque<SafeAnnouncement>,
+    progress: ProgressAnnouncements,
 }
 
 impl SafeAnnouncer {
@@ -451,6 +462,36 @@ impl SafeAnnouncer {
             self.queue.pop_front();
         }
         self.queue.push_back(item);
+    }
+
+    /// 接收主会话 assistant 增量，把合格过程句按到达顺序排进播报队列。
+    ///
+    /// 限流丢弃计入 `announce_dropped`，不在这里静默吞掉。
+    pub(super) fn observe_progress_delta(
+        &mut self,
+        interaction_id: &str,
+        delta: &str,
+        now: Instant,
+        metrics: &VoiceMetrics,
+    ) {
+        let outcomes = self.progress.observe(interaction_id, delta, now);
+        let mut dropped = 0_u64;
+        for outcome in outcomes {
+            match outcome {
+                ProgressOutcome::Announce(text) => {
+                    self.push(SafeAnnouncement::Progress { text });
+                }
+                ProgressOutcome::Dropped => dropped = dropped.saturating_add(1),
+            }
+        }
+        if dropped > 0 {
+            metrics.record_announce_dropped(dropped);
+        }
+    }
+
+    /// 主会话轮次结束后释放过程句缓冲与限流状态。
+    pub(super) fn forget_progress(&mut self, interaction_id: &str) {
+        self.progress.forget(interaction_id);
     }
 
     /// 队列里是否没有待播报事件。

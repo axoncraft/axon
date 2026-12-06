@@ -112,14 +112,16 @@ impl VoiceOutSender {
         Self { tx, metrics }
     }
 
-    pub(super) fn send_audio(&self, out: VoiceOut) {
+    pub(super) fn send_audio(&self, out: VoiceOut) -> bool {
         let bytes = match &out {
             VoiceOut::Audio { pcm, .. } | VoiceOut::CueAudio { pcm, .. } => pcm.len() as u64,
             _ => 0,
         };
         if self.tx.try_send(out).is_err() {
             self.metrics.record_downlink_drop(1, bytes);
+            return false;
         }
+        true
     }
 
     pub(super) fn send_control(&self, out: VoiceOut) {
@@ -542,6 +544,7 @@ fn run_worker(
     let mut utterance_pcm_bytes: usize = 0;
     let mut utterance_wait_started: Option<std::time::Instant> = None;
     let mut speak_wait_started: Option<std::time::Instant> = None;
+    let mut downlink_failure_epoch = 0u32;
     loop {
         for command in queue.drain() {
             let outcome = match command {
@@ -613,11 +616,17 @@ fn run_worker(
                     metrics.record_first_audio(micros);
                 }
                 if let Some(voice_out) = event_out(event) {
-                    if matches!(
-                        voice_out,
-                        VoiceOut::Audio { .. } | VoiceOut::CueAudio { .. }
-                    ) {
-                        out.send_audio(voice_out);
+                    if let VoiceOut::Audio { epoch, .. } = &voice_out {
+                        let epoch = *epoch;
+                        if !out.send_audio(voice_out) && epoch != downlink_failure_epoch {
+                            downlink_failure_epoch = epoch;
+                            metrics.record_error("tts_failed");
+                            let text =
+                                error_json_with_family("tts_failed", "speaking", Some("tts"));
+                            out.send_control(VoiceOut::Text(text));
+                        }
+                    } else if matches!(voice_out, VoiceOut::CueAudio { .. }) {
+                        let _ = out.send_audio(voice_out);
                     } else {
                         out.send_control(voice_out);
                     }

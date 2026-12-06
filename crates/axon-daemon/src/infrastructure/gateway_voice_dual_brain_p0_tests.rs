@@ -12,6 +12,7 @@ use axon_session::SqliteRuntimeStore;
 use axon_session::ports::{DispatchTerminalKind, InteractionQueryStore, InteractionStore};
 
 use super::super::gateway_voice_handoffs::SafeAnnouncement;
+use super::super::gateway_voice_metrics::VoiceMetrics;
 use super::super::gateway_voice_turn::TurnPhase;
 use super::super::gateway_voice_turn_stream::TurnSignal;
 use super::{DualBrainSession, HandoffEvent};
@@ -37,13 +38,17 @@ fn handoff_failed_and_interrupted_events_update_registry_and_announcer() {
         Instant::now(),
     );
 
-    dual.handle_handoff_event(HandoffEvent {
-        interaction_id: "iid-fail".to_owned(),
-        signal: TurnSignal::Failed {
-            epoch: 1,
-            reason: Some("构建失败".to_owned()),
+    dual.handle_handoff_event(
+        HandoffEvent {
+            interaction_id: "iid-fail".to_owned(),
+            signal: TurnSignal::Failed {
+                epoch: 1,
+                reason: Some("构建失败".to_owned()),
+            },
         },
-    });
+        Instant::now(),
+        &VoiceMetrics::default(),
+    );
     assert!(stop_fail.load(Ordering::Relaxed));
     let announced = dual
         .announcer
@@ -61,10 +66,14 @@ fn handoff_failed_and_interrupted_events_update_registry_and_announcer() {
     assert_eq!(reason, "构建失败");
     assert!(announced.into_prompt_text().contains("构建失败"));
 
-    dual.handle_handoff_event(HandoffEvent {
-        interaction_id: "iid-int".to_owned(),
-        signal: TurnSignal::Interrupted { epoch: 1 },
-    });
+    dual.handle_handoff_event(
+        HandoffEvent {
+            interaction_id: "iid-int".to_owned(),
+            signal: TurnSignal::Interrupted { epoch: 1 },
+        },
+        Instant::now(),
+        &VoiceMetrics::default(),
+    );
     assert!(
         stop_int.load(Ordering::Relaxed),
         "Interrupted 必须中止事件订阅循环"
@@ -74,6 +83,108 @@ fn handoff_failed_and_interrupted_events_update_registry_and_announcer() {
             .pop_if_ready(TurnPhase::Listening, false, false)
             .is_none(),
         "被打断委派不注入失败播报"
+    );
+}
+
+#[test]
+fn progress_sentences_queue_without_interrupting_and_rate_limit_drops_are_counted() {
+    use std::time::Duration;
+
+    let metrics = VoiceMetrics::default();
+    let mut dual = DualBrainSession::new();
+    let _ = dual
+        .bind_session("01J8XQ7K3M4N5P6Q7R8S9T0V1W")
+        .expect("绑定主会话标识");
+    let stop = Arc::new(AtomicBool::new(false));
+    let t0 = Instant::now();
+    dual.handoffs
+        .register("iid-progress".to_owned(), "查天气".to_owned(), stop, t0);
+
+    dual.handle_handoff_event(
+        HandoffEvent {
+            interaction_id: "iid-progress".to_owned(),
+            signal: TurnSignal::Delta {
+                epoch: 1,
+                text: "我看看高德天气的接口怎么调。".to_owned(),
+            },
+        },
+        t0,
+        &metrics,
+    );
+    assert!(
+        dual.announcer
+            .pop_if_ready(TurnPhase::Speaking, false, true)
+            .is_none(),
+        "正在播报或前脑忙碌时不得打断当前段落"
+    );
+    assert!(
+        dual.announcer
+            .pop_if_ready(TurnPhase::Listening, true, false)
+            .is_none(),
+        "用户正在说话时不得插播"
+    );
+
+    dual.handle_handoff_event(
+        HandoffEvent {
+            interaction_id: "iid-progress".to_owned(),
+            signal: TurnSignal::Delta {
+                epoch: 1,
+                text: "看下天气，我调用高德和 Open-Meteo 两个源交叉核对。".to_owned(),
+            },
+        },
+        t0 + Duration::from_secs(1),
+        &metrics,
+    );
+    assert_eq!(metrics.snapshot()["announceDropped"], 1);
+
+    let first = dual
+        .announcer
+        .pop_if_ready(TurnPhase::Listening, false, false)
+        .expect("安静后应按到达顺序播报过程句");
+    assert_eq!(
+        first,
+        SafeAnnouncement::Progress {
+            text: "我看看高德天气的接口怎么调。".to_owned()
+        }
+    );
+
+    for index in 0..4 {
+        dual.handle_handoff_event(
+            HandoffEvent {
+                interaction_id: "iid-progress".to_owned(),
+                signal: TurnSignal::Delta {
+                    epoch: 1,
+                    text: format!("进度句{index}。"),
+                },
+            },
+            t0 + Duration::from_secs(2 + index * 2),
+            &metrics,
+        );
+    }
+    dual.handle_handoff_event(
+        HandoffEvent {
+            interaction_id: "iid-progress".to_owned(),
+            signal: TurnSignal::Delta {
+                epoch: 1,
+                text: "第六条应当被同轮上限丢弃。".to_owned(),
+            },
+        },
+        t0 + Duration::from_secs(10),
+        &metrics,
+    );
+    assert_eq!(metrics.snapshot()["announceDropped"], 2);
+
+    for _ in 0..4 {
+        assert!(matches!(
+            dual.announcer
+                .pop_if_ready(TurnPhase::Listening, false, false),
+            Some(SafeAnnouncement::Progress { .. })
+        ));
+    }
+    assert!(
+        dual.announcer
+            .pop_if_ready(TurnPhase::Listening, false, false)
+            .is_none()
     );
 }
 

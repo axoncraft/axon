@@ -4,6 +4,8 @@
 //! 本模块在流式增量阶段尽早识别并剥离该头部（绝不透出到聊天气泡、转录或 TTS 朗读正文），
 //! 并将其映射为云端流式 TTS（火山 `context_texts` / 百炼 `instruction`）可理解的自然语言风格指令。
 
+use axon_voice::{Verbosity, render::render_for_speech};
+
 /// 语气控制头缓冲长度上限（字节）：超过则按普通正文立即放行，避免阻塞首包。
 const MAX_HEADER_BYTES: usize = 160;
 /// 映射后发给云端 TTS 的单条风格指令最大字符数。
@@ -146,6 +148,194 @@ pub(super) fn strip_tone_header(text: &str) -> (Option<VoiceToneDirective>, Stri
     (resolved.flatten(), clean)
 }
 
+/// 剥离行首协议方括号标签：`[text]`、`[voice]`、`[tone:warm]` 等。
+///
+/// 只处理行首标签，正文中的普通方括号内容保持原样；标签大小写不敏感，
+/// 前面允许 UTF-8 BOM、半角空白与全角空白。
+#[must_use]
+pub(super) fn strip_protocol_markers(text: &str) -> String {
+    let (_, clean) = strip_tone_header(text);
+    strip_line_tags(&clean)
+}
+
+/// 从最终答复中挑选真正应该送给 TTS 的文本。
+///
+/// 有 `[text]` 行时只朗读这些行；没有时把答复本体去掉 Markdown 后作为播报文本。
+/// 原始答复的落库不由本函数负责，调用方仍可保留完整正文。
+#[must_use]
+pub(super) fn speech_text_from_reply(reply: &str) -> String {
+    let (_, clean) = strip_tone_header(reply);
+    let mut spoken_lines = Vec::new();
+    for line in clean.lines() {
+        let Some(rest) = text_tag_rest(line) else {
+            continue;
+        };
+        let rest = strip_line_tags(rest);
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            spoken_lines.push(rest.to_owned());
+        }
+    }
+    let source = if spoken_lines.is_empty() {
+        strip_protocol_markers(reply)
+    } else {
+        spoken_lines.join("\n")
+    };
+    render_for_speech(&source, Verbosity::Detailed)
+        .trim()
+        .to_owned()
+}
+
+/// 流式 TTS 输入过滤器：在增量到达时剥离行首协议标签，并保持跨增量状态。
+///
+/// 模型可能把 `[text]` 拆成多段增量送达，因此不能在单个 delta 上做无状态替换。
+#[derive(Debug)]
+pub(super) struct SpeechMarkerFilter {
+    at_line_start: bool,
+    pending: String,
+    pending_tag: bool,
+}
+
+impl Default for SpeechMarkerFilter {
+    fn default() -> Self {
+        Self {
+            at_line_start: true,
+            pending: String::new(),
+            pending_tag: false,
+        }
+    }
+}
+
+impl SpeechMarkerFilter {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂入一段增量，返回可继续送进朗读渲染器的干净文本。
+    pub(super) fn push(&mut self, delta: &str) -> String {
+        let mut out = String::with_capacity(delta.len());
+        for ch in delta.chars() {
+            self.push_char(ch, &mut out);
+        }
+        out
+    }
+
+    /// 收尾：把尚未决出的行首缓冲原样交还，避免静默丢字。
+    pub(super) fn flush(&mut self) -> String {
+        self.pending_tag = false;
+        self.at_line_start = false;
+        std::mem::take(&mut self.pending)
+    }
+
+    fn push_char(&mut self, ch: char, out: &mut String) {
+        if self.pending_tag {
+            self.pending.push(ch);
+            if ch == ']' {
+                if bracket_tag_after_leading_ws(&self.pending).is_some() {
+                    self.pending.clear();
+                    self.pending_tag = false;
+                } else {
+                    out.push_str(&self.pending);
+                    self.pending.clear();
+                    self.pending_tag = false;
+                    self.at_line_start = false;
+                }
+                return;
+            }
+            if ch == '\n' || self.pending.len() > 64 {
+                out.push_str(&self.pending);
+                self.pending.clear();
+                self.pending_tag = false;
+                self.at_line_start = ch == '\n';
+            }
+            return;
+        }
+        if self.at_line_start {
+            if ch.is_whitespace() || ch == '\u{feff}' {
+                self.pending.push(ch);
+                if ch == '\n' {
+                    out.push_str(&self.pending);
+                    self.pending.clear();
+                }
+                return;
+            }
+            if ch == '[' {
+                self.pending.push(ch);
+                self.pending_tag = true;
+                return;
+            }
+            self.pending.clear();
+            out.push(ch);
+            self.at_line_start = false;
+            return;
+        }
+        out.push(ch);
+        if ch == '\n' {
+            self.at_line_start = true;
+        }
+    }
+}
+
+fn strip_line_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        let mut stripped = false;
+        while let Some(after) = bracket_tag_after_leading_ws(rest) {
+            rest = after.trim_start_matches(is_horizontal_ws_or_bom);
+            stripped = true;
+        }
+        if stripped {
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn text_tag_rest(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    let rest = trimmed.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    if !rest[..close].trim().eq_ignore_ascii_case("text") {
+        return None;
+    }
+    Some(&rest[close + 1..])
+}
+
+fn bracket_tag_after_leading_ws(input: &str) -> Option<&str> {
+    let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    let rest = trimmed.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    if !is_protocol_tag_inner(&rest[..close]) {
+        return None;
+    }
+    Some(&rest[close + 1..])
+}
+
+fn is_protocol_tag_inner(inner: &str) -> bool {
+    let (name, detail) = match inner.split_once(':') {
+        Some((name, detail)) => (name.trim(), Some(detail)),
+        None => (inner.trim(), None),
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic()
+        || name.chars().count() > 32
+        || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    {
+        return false;
+    }
+    detail.is_none_or(|value| !value.contains(['\n', '\r']) && !value.chars().any(char::is_control))
+}
+
+fn is_horizontal_ws_or_bom(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\u{3000}' | '\u{feff}')
+}
+
 fn trim_leading_ws(s: &str) -> &str {
     s.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
 }
@@ -211,7 +401,29 @@ fn sanitize_hint(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{StreamingToneParser, strip_tone_header};
+    use super::{
+        SpeechMarkerFilter, StreamingToneParser, speech_text_from_reply, strip_protocol_markers,
+        strip_tone_header,
+    };
+
+    #[test]
+    fn speech_text_strips_text_tag_with_bom_and_fullwidth_whitespace() {
+        let reply =
+            "\u{feff}\u{3000}[TEXT]\u{3000}我看看高德天气的接口怎么调。\n[voice] 这条不是播报行。";
+        assert_eq!(
+            speech_text_from_reply(reply),
+            "我看看高德天气的接口怎么调。"
+        );
+        assert_eq!(
+            strip_protocol_markers("\u{feff}\u{3000}[voice]\u{3000}看下天气。"),
+            "看下天气。"
+        );
+
+        let mut filter = SpeechMarkerFilter::new();
+        let mut streamed = filter.push("\u{feff}\u{3000}[te");
+        streamed.push_str(&filter.push("xt]\u{3000}看下天气。"));
+        assert_eq!(streamed, "看下天气。");
+    }
 
     #[test]
     fn split_token_tone_header_is_stripped_and_mapped() {

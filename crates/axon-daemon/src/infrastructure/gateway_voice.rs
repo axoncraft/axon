@@ -34,8 +34,9 @@ use tokio::sync::mpsc as tokio_mpsc;
 #[path = "gateway_voice_helpers.rs"]
 mod helpers;
 use helpers::{
-    ActiveSessionGuard, FinalTurn, close, encode_audio_frame_into, force_drain_cleanup,
-    handle_final, handle_turn_signal, reject, send_json, stop_subscription,
+    ActiveSessionGuard, FinalTurn, close, encode_audio_frame_into, error_family,
+    force_drain_cleanup, handle_final, handle_turn_signal, reject, send_json,
+    send_tts_failure_once, stop_subscription,
 };
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
@@ -140,6 +141,7 @@ async fn serve_session(
     let mut listening_started: Option<Instant> = None;
     let mut worker: Option<Arc<VoiceWorker>> = None;
     let mut worker_error_sent = false;
+    let mut tts_error_sent = false;
     let (out_tx, mut out_rx) = tokio_mpsc::channel::<VoiceOut>(VOICE_OUT_CAPACITY);
     let mut out_sender = Some(VoiceOutSender::new(out_tx, Arc::clone(metrics)));
     let (turn_tx, mut turn_rx) = tokio_mpsc::channel::<TurnSignal>(TURN_SIGNAL_CAPACITY);
@@ -178,6 +180,7 @@ async fn serve_session(
             continue;
         }
         if let Some(stop) = voice.on_audio_end_timeout(now) {
+            send_tts_failure_once(&mut socket, metrics, &mut tts_error_sent).await;
             send_json(&mut socket, stop_audio_json(&stop)).await;
             continue;
         }
@@ -243,6 +246,7 @@ async fn serve_session(
                         continue;
                     }
                     if let Some(stop) = voice.on_audio_end_timeout(now) {
+                        send_tts_failure_once(&mut socket, metrics, &mut tts_error_sent).await;
                         send_json(&mut socket, stop_audio_json(&stop)).await;
                         continue;
                     }
@@ -453,17 +457,11 @@ async fn serve_session(
                 last_activity = Instant::now();
                 match out {
                     VoiceOut::Text(text) => {
-                        if serde_json::from_str::<serde_json::Value>(&text)
-                            .ok()
-                            .and_then(|value| {
-                                value
-                                    .get("type")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(|kind| kind == "error")
-                            })
-                            .unwrap_or(false)
-                        {
+                        if let Some(family) = error_family(&text) {
                             worker_error_sent = true;
+                            if family.as_deref() == Some("tts") {
+                                tts_error_sent = true;
+                            }
                         }
                         dual.observe_worker_text(&text);
                         send_json(&mut socket, text).await;
@@ -568,7 +566,13 @@ async fn serve_session(
                         }
                     }
                     VoiceOut::AudioEnd { epoch } => {
+                        let missing_audio =
+                            voice.accepts_audio(epoch) && !voice.has_audio_sent(epoch);
                         if let Some(stop) = voice.on_audio_end(Instant::now(), epoch) {
+                            if missing_audio {
+                                send_tts_failure_once(&mut socket, metrics, &mut tts_error_sent)
+                                    .await;
+                            }
                             send_json(&mut socket, stop_audio_json(&stop)).await;
                         }
                     }
@@ -605,7 +609,7 @@ async fn serve_session(
             }
             Some(handoff_event) = dual.handoff_rx.recv() => {
                 last_activity = Instant::now();
-                dual.handle_handoff_event(handoff_event);
+                dual.handle_handoff_event(handoff_event, Instant::now(), metrics);
                 for frame in dual
                     .maybe_announce_next(
                         &mut socket,

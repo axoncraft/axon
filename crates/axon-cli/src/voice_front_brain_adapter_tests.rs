@@ -647,3 +647,49 @@ fn prewarm_failure_does_not_lock_cooldown() {
         "预热失败时不得写入冷却时间窗，以免锁死 25 秒重暖"
     );
 }
+
+#[test]
+fn front_spoken_text_prefers_complete_report_over_partial_stream() {
+    assert_eq!(
+        select_front_spoken_text(
+            "好，我看看。".to_owned(),
+            "好，我看看。结果已经完成。".to_owned()
+        ),
+        "好，我看看。结果已经完成。",
+        "完成报告包含流式增量未覆盖的末段时必须采用完整文本"
+    );
+    assert_eq!(
+        select_front_spoken_text("只有流式增量。".to_owned(), "  ".to_owned()),
+        "只有流式增量。",
+        "报告为空时才回退到流式聚合"
+    );
+}
+
+#[test]
+fn missing_report_tail_is_backfilled_as_a_delta() {
+    let mut aggregated = "好，我看看。".to_owned();
+    let mut emitted = Vec::new();
+
+    emit_missing_stream_tail(
+        &mut aggregated,
+        "好，我看看。结果已经完成。",
+        &mut |piece| emitted.push(piece.to_owned()),
+    );
+
+    assert_eq!(aggregated, "好，我看看。结果已经完成。");
+    assert_eq!(
+        emitted,
+        vec!["结果已经完成。"],
+        "报告末段未进入增量时必须补发，确保时间线与 TTS 同步收口"
+    );
+}
+
+#[test]
+fn complete_stream_does_not_repeat_the_report_tail() {
+    let mut aggregated = "完整内容。".to_owned();
+    let mut emitted = 0usize;
+
+    emit_missing_stream_tail(&mut aggregated, "完整内容。", &mut |_| emitted += 1);
+
+    assert_eq!(emitted, 0, "增量已覆盖完整报告时不得重复朗读");
+}

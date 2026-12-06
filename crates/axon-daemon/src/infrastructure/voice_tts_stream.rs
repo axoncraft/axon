@@ -112,7 +112,9 @@ impl TtsStreamHandle {
     }
 
     /// 下发一句文本开始或继续本轮流式合成（首句可携带语气/情绪控制提示）。
-    pub(super) fn speak(&self, epoch: u32, text: String, style: Option<String>) {
+    ///
+    /// 返回 `false` 表示有界命令队列拒绝该句；调用方必须显式上报合成失败，不能静默等待。
+    pub(super) fn speak(&self, epoch: u32, text: String, style: Option<String>) -> bool {
         let generation = self.signal_tx.borrow().generation;
         let accepted = {
             let mut q = self
@@ -129,10 +131,11 @@ impl TtsStreamHandle {
         if accepted {
             self.cmd_notify.notify_one();
         }
+        accepted
     }
 
     /// 告知后台本轮文本句已全部推完，等待所有下行音频产出后发 `AudioEnd`。
-    pub(super) fn finish_turn(&self, epoch: u32) {
+    pub(super) fn finish_turn(&self, epoch: u32) -> bool {
         let generation = self.signal_tx.borrow().generation;
         let accepted = {
             let mut q = self
@@ -144,6 +147,7 @@ impl TtsStreamHandle {
         if accepted {
             self.cmd_notify.notify_one();
         }
+        accepted
     }
 
     /// 请求合成或从内存缓存发送一条慢工具口语 `cue`。
@@ -355,12 +359,12 @@ async fn run_turn(
         .await
     {
         Ok(session) => session,
-        Err("cancelled") => return (!state.signal_rx.borrow().shutdown, true),
+        Err("cancelled") => {
+            state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
+            return (!state.signal_rx.borrow().shutdown, true);
+        }
         Err(code) => {
-            state.emit.send_control(TtsStreamEvent::Error {
-                code: code.to_owned(),
-                stage: "speaking",
-            });
+            state.emit.send_error_once(code, "speaking");
             state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
             return (!state.signal_rx.borrow().shutdown, true);
         }
@@ -384,10 +388,12 @@ async fn run_turn(
             break;
         }
         if cur.generation != generation {
+            state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
             break;
         }
         let remaining = idle_deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
+            state.emit.send_error_once("tts_failed", "speaking");
             state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
             break;
         }
@@ -398,6 +404,7 @@ async fn run_turn(
                 break;
             }
             _ = tokio::time::sleep(remaining) => {
+                state.emit.send_error_once("tts_failed", "speaking");
                 state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                 break;
             }
@@ -408,21 +415,22 @@ async fn run_turn(
                 }
                 BackendEvent::Finished => {
                     state.emit.flush_pcm(epoch, &mut seq);
+                    if !state.emit.produced_audio() {
+                        state.emit.send_error_once("tts_failed", "speaking");
+                    }
                     state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                     reusable = text_finished;
                     early_aborted = false;
                     break;
                 }
                 BackendEvent::Failed => {
-                    state.emit.send_control(TtsStreamEvent::Error {
-                        code: "tts_failed".to_owned(),
-                        stage: "speaking",
-                    });
+                    state.emit.send_error_once("tts_failed", "speaking");
                     state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                     break;
                 }
                 BackendEvent::Closed => {
                     state.emit.flush_pcm(epoch, &mut seq);
+                    state.emit.send_error_once("tts_failed", "speaking");
                     state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                     break;
                 }
@@ -431,6 +439,7 @@ async fn run_turn(
                 Some(TtsCommand::Speak { epoch: e, text, generation: g, .. }) if e == epoch && g == generation => {
                     idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
                     if session.send_text(&text).await.is_err() {
+                        state.emit.send_error_once("tts_failed", "speaking");
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                         break;
                     }
@@ -439,6 +448,7 @@ async fn run_turn(
                     text_finished = true;
                     idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
                     if session.send_finish().await.is_err() {
+                        state.emit.send_error_once("tts_failed", "speaking");
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                         break;
                     }

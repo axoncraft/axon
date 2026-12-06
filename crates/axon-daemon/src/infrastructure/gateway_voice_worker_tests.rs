@@ -199,3 +199,24 @@ async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
     }
     worker.shutdown();
 }
+
+#[tokio::test]
+async fn full_downlink_channel_returns_audio_send_failure() {
+    let metrics = std::sync::Arc::new(super::VoiceMetrics::default());
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let out = super::VoiceOutSender::new(tx, metrics);
+
+    assert!(out.send_audio(VoiceOut::Audio {
+        epoch: 1,
+        seq: 1,
+        pcm: vec![0x11; 4],
+    }));
+    assert!(
+        !out.send_audio(VoiceOut::Audio {
+            epoch: 1,
+            seq: 2,
+            pcm: vec![0x22; 4],
+        }),
+        "下行通道已满时必须返回失败，供工作线程显式上报 tts_failed"
+    );
+}

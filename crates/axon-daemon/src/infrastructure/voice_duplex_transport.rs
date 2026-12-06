@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axon_voice_bridge::axon_voice_protocol::{
-    AudioEnd, Control, CueStatus, Frame, decode_audio_in_slice, encode_audio_in_into,
+    AudioEnd, Control, CueStatus, ErrorDetail, ErrorMsg, Frame, decode_audio_in_slice,
+    encode_audio_in_into,
 };
 use axon_voice_bridge::{HostTransport, TransportError};
 
@@ -30,6 +31,8 @@ pub(super) struct DuplexVoiceTransport {
     asr_frame_buf: Vec<u8>,
     pending: VecDeque<Frame>,
     tts_active_epoch: Option<u32>,
+    tts_failed_epoch: Option<u32>,
+    tts_missing_reported: bool,
     closed: bool,
 }
 
@@ -49,8 +52,39 @@ impl DuplexVoiceTransport {
             asr_frame_buf: Vec::with_capacity(UPLINK_SCRATCH_BYTES + 1),
             pending: VecDeque::new(),
             tts_active_epoch: None,
+            tts_failed_epoch: None,
+            tts_missing_reported: false,
             closed: false,
         }
+    }
+
+    fn push_tts_error(&mut self) {
+        self.pending
+            .push_back(Frame::Control(Control::Error(ErrorMsg {
+                code: "tts_failed".to_owned(),
+                stage: "speaking".to_owned(),
+                retryable: true,
+                detail: Some(ErrorDetail {
+                    family: Some("tts".to_owned()),
+                    ..Default::default()
+                }),
+            })));
+    }
+
+    fn report_speak_failure(&mut self, epoch: u32) {
+        if self.tts_failed_epoch == Some(epoch) {
+            return;
+        }
+        self.tts_failed_epoch = Some(epoch);
+        self.push_tts_error();
+    }
+
+    fn report_missing_tts(&mut self) {
+        if self.tts_missing_reported {
+            return;
+        }
+        self.tts_missing_reported = true;
+        self.push_tts_error();
     }
 
     fn poll_tts_nonblocking(&mut self) -> Option<Frame> {
@@ -80,17 +114,15 @@ impl DuplexVoiceTransport {
                 cached,
                 disabled_reason: None,
             })),
-            TtsStreamEvent::Error { code, stage } => Frame::Control(Control::Error(
-                axon_voice_bridge::axon_voice_protocol::ErrorMsg {
-                    code,
-                    stage: stage.to_owned(),
-                    retryable: true,
-                    detail: Some(axon_voice_bridge::axon_voice_protocol::ErrorDetail {
-                        family: Some("tts".to_owned()),
-                        ..Default::default()
-                    }),
-                },
-            )),
+            TtsStreamEvent::Error { code, stage } => Frame::Control(Control::Error(ErrorMsg {
+                code,
+                stage: stage.to_owned(),
+                retryable: true,
+                detail: Some(ErrorDetail {
+                    family: Some("tts".to_owned()),
+                    ..Default::default()
+                }),
+            })),
         }
     }
 }
@@ -113,20 +145,35 @@ impl HostTransport for DuplexVoiceTransport {
                 asr_result
             }
             Control::Speak(speak) => {
-                if let Some(tts) = self.tts.as_ref() {
-                    self.tts_active_epoch = Some(speak.epoch);
-                    tts.speak(speak.epoch, speak.text.clone(), speak.style.clone());
+                let accepted = self
+                    .tts
+                    .as_ref()
+                    .map(|tts| tts.speak(speak.epoch, speak.text.clone(), speak.style.clone()));
+                match accepted {
+                    Some(true) => self.tts_active_epoch = Some(speak.epoch),
+                    Some(false) => self.report_speak_failure(speak.epoch),
+                    None => self.report_missing_tts(),
                 }
                 Ok(())
             }
             Control::SpeakFinish(finish) => {
-                if let Some(tts) = self.tts.as_ref() {
-                    tts.finish_turn(finish.epoch);
-                } else {
-                    self.pending
-                        .push_back(Frame::Control(Control::AudioEnd(AudioEnd {
-                            epoch: finish.epoch,
-                        })));
+                let accepted = self.tts.as_ref().map(|tts| tts.finish_turn(finish.epoch));
+                match accepted {
+                    Some(true) => {}
+                    Some(false) => {
+                        self.report_speak_failure(finish.epoch);
+                        self.pending
+                            .push_back(Frame::Control(Control::AudioEnd(AudioEnd {
+                                epoch: finish.epoch,
+                            })));
+                    }
+                    None => {
+                        self.report_missing_tts();
+                        self.pending
+                            .push_back(Frame::Control(Control::AudioEnd(AudioEnd {
+                                epoch: finish.epoch,
+                            })));
+                    }
                 }
                 Ok(())
             }
@@ -271,5 +318,107 @@ impl HostTransport for DuplexVoiceTransport {
             tts.shutdown();
         }
         self.asr.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axon_voice_bridge::axon_voice_protocol::{Heartbeat, Speak, SpeakFinish, Warm, Warmup};
+
+    struct StubAsr {
+        tx: std::sync::mpsc::Sender<Frame>,
+        rx: std::sync::mpsc::Receiver<Frame>,
+    }
+
+    impl HostTransport for StubAsr {
+        fn send_control(&mut self, control: &Control) -> Result<(), TransportError> {
+            let frame = match control {
+                Control::Warmup(Warmup { .. }) => Frame::Control(Control::Warm(Warm {
+                    family: "asr".to_owned(),
+                    model: "stub".to_owned(),
+                    rtf_p50: 0.0,
+                    rss_kb: 0,
+                })),
+                Control::SessionStart(_) => Frame::Control(Control::Heartbeat(Heartbeat {
+                    pid: 1,
+                    rss_kb: 0,
+                    model_state: "warm".to_owned(),
+                    queue_in: 0,
+                    queue_out: 0,
+                })),
+                _ => return Ok(()),
+            };
+            let _ = self.tx.send(frame);
+            Ok(())
+        }
+
+        fn send_bytes(&mut self, _bytes: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn recv(&mut self, timeout: Duration) -> Result<Frame, TransportError> {
+            self.rx.recv_timeout(timeout).map_err(|error| match error {
+                std::sync::mpsc::RecvTimeoutError::Timeout => TransportError::Timeout,
+                std::sync::mpsc::RecvTimeoutError::Disconnected => TransportError::Closed,
+            })
+        }
+
+        fn heartbeat_ok(&self, _now: Instant) -> bool {
+            true
+        }
+
+        fn alive(&mut self) -> bool {
+            true
+        }
+
+        fn terminate(&mut self) -> Option<i32> {
+            None
+        }
+
+        fn shutdown(&mut self) {}
+    }
+
+    fn transport_without_tts() -> DuplexVoiceTransport {
+        let (tx, rx) = std::sync::mpsc::channel();
+        DuplexVoiceTransport::new(
+            Box::new(StubAsr { tx, rx }),
+            None,
+            Arc::new(VoiceMetrics::default()),
+        )
+    }
+
+    #[test]
+    fn speak_without_tts_reports_failure_and_still_ends_turn() {
+        let mut transport = transport_without_tts();
+        transport
+            .send_control(&Control::Speak(Speak {
+                turn_id: "interaction:1".to_owned(),
+                epoch: 1,
+                seq: 1,
+                text: "这段文字没有可用的合成通道。".to_owned(),
+                style: None,
+            }))
+            .unwrap();
+
+        let error = transport.recv(Duration::from_millis(10)).unwrap();
+        match error {
+            Frame::Control(Control::Error(error)) => {
+                assert_eq!(error.code, "tts_failed");
+                assert_eq!(
+                    error.detail.and_then(|detail| detail.family).as_deref(),
+                    Some("tts")
+                );
+            }
+            other => panic!("缺少 TTS 时必须先返回错误帧，实际 {other:?}"),
+        }
+
+        transport
+            .send_control(&Control::SpeakFinish(SpeakFinish { epoch: 1 }))
+            .unwrap();
+        assert!(matches!(
+            transport.recv(Duration::from_millis(10)).unwrap(),
+            Frame::Control(Control::AudioEnd(AudioEnd { epoch: 1 }))
+        ));
     }
 }

@@ -19,9 +19,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use super::GatewayHttpState;
 use super::gateway_voice_frames::StartRequest;
-use super::gateway_voice_handoffs::{
-    SafeAnnouncement, SafeAnnouncer, VoiceHandoffRegistry, clip_summary,
-};
+use super::gateway_voice_handoffs::{SafeAnnouncement, SafeAnnouncer, VoiceHandoffRegistry};
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::state_json;
 use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn_json};
@@ -30,6 +28,8 @@ use super::gateway_voice_worker::VoiceWorker;
 use super::voice_front_brain::{FrontBrainHistory, FrontBrainRequest, FrontBrainTurnOutput};
 use super::voice_tone::{StreamingToneParser, strip_tone_header};
 
+#[path = "gateway_voice_dual_brain_handoff_events.rs"]
+mod handoff_events;
 #[path = "gateway_voice_dual_brain_helpers.rs"]
 mod helpers;
 #[path = "gateway_voice_dual_brain_tools.rs"]
@@ -542,6 +542,15 @@ impl DualBrainSession {
             }
         };
 
+        // 流式正文已进入时间线但终态文本为空时，以已发增量为准继续走朗读兜底，
+        // 不能因为适配器遗漏终态字段就静默丢掉这一轮的语音收口。
+        let final_spoken =
+            if final_spoken.trim().is_empty() && !active.accumulated.trim().is_empty() {
+                active.accumulated.clone()
+            } else {
+                final_spoken
+            };
+
         let context = state.context.clone();
         let complete_sid = active.session_id.clone();
         let complete_iid = active.interaction_id.clone();
@@ -568,63 +577,6 @@ impl DualBrainSession {
         let complete_frames = apply_turn_complete_plan(plan, worker, &mut None);
         extra_frames.extend(complete_frames);
         extra_frames
-    }
-
-    /// 消费一条主会话委派通知（完成 / 失败 / 提问 / 异常结束）并视情况入安全插话队列。
-    pub(super) fn handle_handoff_event(&mut self, event: HandoffEvent) {
-        match event.signal {
-            TurnSignal::Question {
-                call_id, summary, ..
-            } => {
-                if let Some(handoff_id) = self.handoffs.mark_waiting_question(
-                    &event.interaction_id,
-                    call_id.clone(),
-                    summary.clone(),
-                ) {
-                    self.announcer.push(SafeAnnouncement::Question {
-                        handoff_id,
-                        call_id,
-                        summary: clip_summary(&summary),
-                    });
-                }
-            }
-            TurnSignal::Completed { response, .. } => {
-                if let Some((handoff_id, instruction)) = self
-                    .handoffs
-                    .mark_completed(&event.interaction_id, response.clone().unwrap_or_default())
-                {
-                    self.announcer.push(SafeAnnouncement::Completed {
-                        handoff_id,
-                        instruction,
-                        summary: clip_summary(&response.unwrap_or_default()),
-                    });
-                }
-            }
-            TurnSignal::Failed { reason, .. } => {
-                let effective = reason.unwrap_or_else(|| "执行失败".to_owned());
-                if let Some((handoff_id, instruction)) = self
-                    .handoffs
-                    .mark_failed(&event.interaction_id, effective.clone())
-                {
-                    self.announcer.push(SafeAnnouncement::Failed {
-                        handoff_id,
-                        instruction,
-                        reason: clip_summary(&effective),
-                    });
-                }
-            }
-            TurnSignal::Interrupted { .. } => {
-                let _ = self
-                    .handoffs
-                    .mark_cancelled_by_interaction(&event.interaction_id);
-            }
-            TurnSignal::Closed { .. } => {
-                let _ = self
-                    .handoffs
-                    .mark_failed(&event.interaction_id, "主会话事件流提前断开".to_owned());
-            }
-            TurnSignal::Delta { .. } | TurnSignal::ToolCall { .. } => {}
-        }
     }
 
     /// 若当前处于安静的 `Listening` 且存在排队通知，拉起一条前脑安全插话轮次。

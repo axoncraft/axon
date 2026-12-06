@@ -270,6 +270,11 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
                     cancel_token: Some(&cancel_token),
                 })
                 .outcome;
+                emit_missing_stream_tail(
+                    &mut aggregated,
+                    &outcome.report.runner_report.content,
+                    &mut *on_delta,
+                );
                 if emitted_visible_delta {
                     outcome.with_visible_output()
                 } else {
@@ -283,11 +288,7 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         }
 
         let report = result.report.runner_report;
-        let spoken_text = if aggregated.is_empty() {
-            report.content
-        } else {
-            aggregated
-        };
+        let spoken_text = select_front_spoken_text(aggregated, report.content);
         let tool_calls = report
             .tool_calls
             .into_iter()
@@ -300,6 +301,33 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             model_used,
             ttft_ms,
         })
+    }
+}
+
+/// provider 的完成报告是整轮可见文本的权威聚合；流式增量只用于边收边播。
+/// 若只依赖增量，末段未进入 delta 或增量只覆盖不可朗读片段时，时间线有字却没有可播正文。
+fn select_front_spoken_text(aggregated: String, report_content: String) -> String {
+    if report_content.trim().is_empty() {
+        aggregated
+    } else {
+        report_content
+    }
+}
+
+/// 完成报告多出流式增量未覆盖的末段时，把末段补发回增量通道。
+///
+/// 这样时间线与 TTS 都按正常增量路径收口，避免文字已完整显示、末段却始终没有声音。
+fn emit_missing_stream_tail(
+    aggregated: &mut String,
+    report_content: &str,
+    on_delta: &mut dyn FnMut(&str),
+) {
+    if let Some(tail) = report_content
+        .strip_prefix(aggregated.as_str())
+        .filter(|tail| !tail.trim().is_empty())
+    {
+        aggregated.push_str(tail);
+        on_delta(tail);
     }
 }
 

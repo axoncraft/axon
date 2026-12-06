@@ -13,7 +13,7 @@ use super::super::gateway_voice_dual_brain::{
 };
 use super::super::gateway_voice_frames::StartRequest;
 use super::super::gateway_voice_metrics::VoiceMetrics;
-use super::super::gateway_voice_out_frames::{error_json, state_json};
+use super::super::gateway_voice_out_frames::{error_json, error_json_with_family, state_json};
 use super::super::gateway_voice_turn::{
     TurnPhase, VoiceTurn, drain_timeout_json, submit_rejected_json, turn_json,
 };
@@ -205,6 +205,40 @@ pub(super) async fn force_drain_cleanup(
 
 pub(super) async fn send_json(socket: &mut WebSocket, payload: String) {
     let _ = socket.send(Message::Text(payload.into())).await;
+}
+
+/// 解析下行错误帧的 `detail.family`；非错误帧返回 `None`。
+///
+/// 返回值区分「不是错误」与「是错误但没有 family」，供调用方分别维护去重标志。
+pub(super) fn error_family(text: &str) -> Option<Option<String>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("error") {
+        return None;
+    }
+    let family = value
+        .get("detail")
+        .and_then(|detail| detail.get("family"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Some(family)
+}
+
+/// 本轮最多下发一次 `tts_failed`：既不让失败静默，也不让错误帧洪泛挤占下行。
+pub(super) async fn send_tts_failure_once(
+    socket: &mut WebSocket,
+    metrics: &VoiceMetrics,
+    sent: &mut bool,
+) {
+    if *sent {
+        return;
+    }
+    *sent = true;
+    metrics.record_error("tts_failed");
+    send_json(
+        socket,
+        error_json_with_family("tts_failed", "speaking", Some("tts")),
+    )
+    .await;
 }
 
 pub(super) async fn close(socket: &mut WebSocket) {

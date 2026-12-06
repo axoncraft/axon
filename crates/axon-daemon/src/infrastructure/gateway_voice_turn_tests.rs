@@ -231,6 +231,21 @@ fn response_is_spoken_when_no_delta_arrived() {
 }
 
 #[test]
+fn unspeakable_response_still_gets_an_audible_notice() {
+    let mut voice = voice();
+    voice.submitted("interaction-1");
+    let plan = voice.on_turn_completed(Instant::now(), Some("- [ ]"));
+
+    assert_eq!(plan.speaks.len(), 1, "只有不可朗读符号时必须给出收口提示");
+    assert!(
+        plan.speaks[0].text.contains("已显示在会话中"),
+        "收口提示应说明文字仍在会话里：{}",
+        plan.speaks[0].text
+    );
+    assert_eq!(plan.finish_speak_epoch, Some(1));
+}
+
+#[test]
 fn stop_is_idempotent_per_turn() {
     let mut voice = voice();
     voice.submitted("interaction-1");
