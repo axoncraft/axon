@@ -618,7 +618,9 @@ fn read_native_device_capabilities() -> MobileDeviceCapabilitiesDto {
         Ok(Some(decoded))
     });
     match outcome {
-        Ok(Some(raw)) => serde_json::from_str::<MobileDeviceCapabilitiesDto>(&raw).unwrap_or_default(),
+        Ok(Some(raw)) => {
+            serde_json::from_str::<MobileDeviceCapabilitiesDto>(&raw).unwrap_or_default()
+        }
         _ => MobileDeviceCapabilitiesDto::default(),
     }
 }
