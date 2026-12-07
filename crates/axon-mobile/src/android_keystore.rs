@@ -31,7 +31,7 @@ mod platform {
                 &handles.keystore_class,
                 jni::jni_str!("isAvailable"),
                 jni::jni_sig!("(Landroid/content/Context;)Z"),
-                &[JValue::Object(handles.context.as_ref())],
+                &[JValue::Object(handles.app_context.as_ref())],
             )?;
             value.z()
         });
@@ -53,7 +53,7 @@ mod platform {
                 jni::jni_str!("store"),
                 jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z"),
                 &[
-                    JValue::Object(handles.context.as_ref()),
+                    JValue::Object(handles.app_context.as_ref()),
                     JValue::Object(j_key.as_ref()),
                     JValue::Object(j_secret.as_ref()),
                 ],
@@ -76,7 +76,7 @@ mod platform {
                 jni::jni_str!("load"),
                 jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;"),
                 &[
-                    JValue::Object(handles.context.as_ref()),
+                    JValue::Object(handles.app_context.as_ref()),
                     JValue::Object(j_key.as_ref()),
                 ],
             )?;
@@ -99,7 +99,7 @@ mod platform {
                 jni::jni_str!("delete"),
                 jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
                 &[
-                    JValue::Object(handles.context.as_ref()),
+                    JValue::Object(handles.app_context.as_ref()),
                     JValue::Object(j_key.as_ref()),
                 ],
             )?;

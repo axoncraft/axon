@@ -106,6 +106,11 @@ pub fn desktop_set_notifications(enabled: bool) -> Result<ClientPreferencesDto, 
     let mut state = load_state();
     state.notifications_enabled = enabled;
     save_state(&state)?;
+    crate::background_push::sync_android_policy(if enabled {
+        "notifications_enabled"
+    } else {
+        "notifications_disabled"
+    });
     Ok(snapshot(&state, runtime))
 }
 

@@ -184,7 +184,7 @@ fn install_apk_android(path: &str) -> Result<(), String> {
             jni::jni_str!("installApk"),
             jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
             &[
-                JValue::Object(handles.context.as_ref()),
+                JValue::Object(handles.app_context.as_ref()),
                 JValue::Object(java_path.as_ref()),
             ],
         )?;

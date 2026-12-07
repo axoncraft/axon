@@ -1,15 +1,18 @@
-//! 移动端在线系统通知与前后台分流（WBS 8.1.1 / 8.3.1）。
+//! 移动端在线/后台系统通知与前后台统一静默分流。
 //!
 //! 规则：
-//! - 前台且当前正在查看同一会话时，只向前端发送 `axon://session-activity`，不弹系统通知；
-//! - 应用处于后台，或前台正在看其他会话时，若 `notificationsEnabled` 开启则弹出系统通知，
-//!   附带 `axon://session/<sessionId>` 深度链接，点击直达对应会话。
+//! - 前台统一静默：只要应用位于前台（无论停留在同一会话、其他会话、首页还是设置页），
+//!   一律只向前端发送 `axon://session-activity`，绝不弹出系统通知；
+//! - 应用处于后台且 `notifications_enabled` 开启时，弹出 Axon 原生系统通知，
+//!   附带 `axon://session/<sessionId>` 深链直达对应会话；
+//! - 在线会话流与后台全局推送流通过同一套 `noticeId` 去重状态机联动，同一事件不重复弹窗。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use axon_client_core::conversation::wire::StreamEvent;
 use axon_client_core::deep_link::{DeepLinkTarget, build_session_deep_link};
+use axon_client_core::mobile_push_state::MobilePushCursorStore;
 use axon_client_core::notifications::{
     NotificationPreview, NotificationState, notification_copy_with_preview,
 };
@@ -18,12 +21,20 @@ use tauri::{AppHandle, Emitter};
 /// 与前端 `ipc.ts` 一致的会话活动事件名。
 pub const SESSION_ACTIVITY_EVENT: &str = "axon://session-activity";
 
-/// 移动端本地通知广播事件名（供前端前台非当前会话提示与调试）。
+/// 移动端本地通知广播事件名（供调试与前端观察）。
 pub const MOBILE_NOTICE_EVENT: &str = "axon://local-notice";
 
+// Android 后台服务或 Worker 冷启时默认按后台态处理，避免未打开 Activity 前误当成前台吞掉系统通知；
+// 桌面预览壳没有独立 Application 生命周期，保持默认前台态由 `visibilitychange` 驱动。
+#[cfg(target_os = "android")]
+static FOREGROUND: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_os = "android"))]
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
+
 /// 网关侧离线推送开关；只用于界面回显与统计，在线通知不依赖它。
 static PUSH_ENABLED: AtomicBool = AtomicBool::new(false);
+
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 fn notification_state() -> &'static Mutex<NotificationState> {
     static STATE: OnceLock<Mutex<NotificationState>> = OnceLock::new();
@@ -38,6 +49,11 @@ fn active_session_slot() -> &'static Mutex<Option<String>> {
 fn preview_slot() -> &'static Mutex<NotificationPreview> {
     static SLOT: OnceLock<Mutex<NotificationPreview>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(NotificationPreview::default()))
+}
+
+/// 登记移动端 `AppHandle`，供后台推送消费线程在前台静默刷新 UI 红点时使用。
+pub fn install_app_handle(app: AppHandle) {
+    let _ = APP_HANDLE.set(app);
 }
 
 /// 读取网关的推送偏好：是否开启离线推送，以及通知预览策略。
@@ -83,7 +99,7 @@ pub fn is_foreground() -> bool {
     FOREGROUND.load(Ordering::Relaxed)
 }
 
-/// 登记当前正在浏览的会话标识；空串视作未停留在具体会话。
+/// 登记当前正在浏览的会话标识；保留与现有前端 IPC 契约兼容。
 pub fn set_active_session(session_id: &str) {
     let trimmed = session_id.trim();
     let mut slot = active_session_slot()
@@ -96,22 +112,53 @@ pub fn set_active_session(session_id: &str) {
     };
 }
 
-/// 判断是否应弹出系统通知：需通知开关开启，且不在同一会话的前台视图内。
+/// 判断是否应弹出系统通知：仅当应用位于后台且用户开启系统通知开关时返回 `true`。
+///
+/// 移动端前台任意页面与任意会话统一静默，不再因为停留在其他会话而弹系统通知。
 #[must_use]
-pub fn should_dispatch_system_notice(
+pub const fn should_dispatch_system_notice(foreground: bool, notifications_enabled: bool) -> bool {
+    !foreground && notifications_enabled
+}
+
+/// 校验并占领一条通知唯一标识的投递资格（跨在线流与后台推送流共用）。
+///
+/// 首次见到返回 `true` 并登记；已登记过的重复标识返回 `false`。
+#[must_use]
+pub fn claim_notice_delivery(notice_id: &str) -> bool {
+    notification_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .should_emit_online_notification(notice_id)
+}
+
+/// 登记一条已被外部（例如前台静默消费或系统推送）投递过的通知标识。
+pub fn mark_notice_delivered(notice_id: &str) {
+    notification_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .mark_delivered(notice_id);
+}
+
+/// 向前端广播一次会话活动提示（若已进入 Tauri 宿主）。
+pub fn emit_session_activity(
+    notice_id: &str,
+    status: &str,
+    title: &str,
+    session_id: &str,
     foreground: bool,
-    notifications_enabled: bool,
-    active_session_id: Option<&str>,
-    target_session_id: &str,
-) -> bool {
-    if !notifications_enabled {
-        return false;
+) {
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit(
+            SESSION_ACTIVITY_EVENT,
+            serde_json::json!({
+                "id": notice_id,
+                "status": status,
+                "title": title,
+                "sessionId": session_id,
+                "foreground": foreground,
+            }),
+        );
     }
-    if !foreground {
-        return true;
-    }
-    let target = target_session_id.trim();
-    !matches!(active_session_id.map(str::trim), Some(active) if !active.is_empty() && active == target)
 }
 
 #[cfg(target_os = "android")]
@@ -134,7 +181,7 @@ fn show_android_notification(
             jni::jni_str!("show"),
             jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z"),
             &[
-                JValue::Object(handles.context.as_ref()),
+                JValue::Object(handles.app_context.as_ref()),
                 JValue::Object(j_channel.as_ref()),
                 JValue::Int(notice_id),
                 JValue::Object(j_title.as_ref()),
@@ -168,7 +215,26 @@ fn stable_notification_id(seed: &str) -> i32 {
     (hash & 0x7fff_ffff) as i32
 }
 
-/// 观察一条流式事件，必要时向前端推会话活动并按分流规则发送系统通知。
+/// 通过 Android 原生通知渠道投递系统提醒（在线与后台推送共用）。
+pub fn dispatch_android_notice(
+    channel_id: &str,
+    notice_seed: &str,
+    title: &str,
+    body: &str,
+    deep_link: &str,
+) {
+    let nid = stable_notification_id(notice_seed);
+    show_android_notification(channel_id, nid, title, body, deep_link);
+}
+
+fn record_cursor_consumed_for_active_profile(notice_id: &str) -> bool {
+    let Some(active) = axon_client_core::connection::runtime().active() else {
+        return true;
+    };
+    MobilePushCursorStore::shared().record_consumed(&active.id, None, notice_id)
+}
+
+/// 观察一条流式事件，向前端推会话活动并在后台按去重规则发送系统通知。
 pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
     let notice = notification_state()
         .lock()
@@ -192,6 +258,7 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
         session_id
     };
     let foreground = is_foreground();
+    let notice_key = notice.notice_id(target_session_id);
 
     let _ = app.emit(
         SESSION_ACTIVITY_EVENT,
@@ -205,13 +272,21 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
     );
 
     let enabled = axon_client_core::state::load_state().notifications_enabled;
-    if !should_dispatch_system_notice(
-        foreground,
-        enabled,
-        active_in_mobile.as_deref(),
-        target_session_id,
-    ) {
+    if !should_dispatch_system_notice(foreground, enabled) {
+        // 前台已消费：同步登记双通道去重，避免后台推送补发同条旧消息。
+        if foreground && let Some(ref key) = notice_key {
+            mark_notice_delivered(key);
+            let _ = record_cursor_consumed_for_active_profile(key);
+        }
         return;
+    }
+
+    if let Some(ref key) = notice_key {
+        let memory_fresh = claim_notice_delivery(key);
+        let cursor_fresh = record_cursor_consumed_for_active_profile(key);
+        if !memory_fresh || !cursor_fresh {
+            return;
+        }
     }
 
     let session_title = session_ctx.as_ref().map(|ctx| ctx.title.as_str());
@@ -249,45 +324,35 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
     } else {
         "axon_turn_completed"
     };
-    let nid = stable_notification_id(
-        notice
-            .notice_id(target_session_id)
-            .as_deref()
-            .unwrap_or(&notice.id),
+    dispatch_android_notice(
+        channel_id,
+        notice_key.as_deref().unwrap_or(&notice.id),
+        &title,
+        &body,
+        &deep_link,
     );
-    show_android_notification(channel_id, nid, &title, &body, &deep_link);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_dispatch_system_notice;
+    use super::{claim_notice_delivery, mark_notice_delivered, should_dispatch_system_notice};
 
     #[test]
-    fn suppresses_only_when_foreground_on_same_active_session() {
-        assert!(!should_dispatch_system_notice(
-            true,
-            true,
-            Some("s-1"),
-            "s-1"
-        ));
-        assert!(should_dispatch_system_notice(
-            true,
-            true,
-            Some("s-1"),
-            "s-2"
-        ));
-        assert!(should_dispatch_system_notice(true, true, None, "s-1"));
-        assert!(should_dispatch_system_notice(
-            false,
-            true,
-            Some("s-1"),
-            "s-1"
-        ));
-        assert!(!should_dispatch_system_notice(
-            false,
-            false,
-            Some("s-1"),
-            "s-1"
-        ));
+    fn suppresses_all_system_notifications_whenever_app_is_in_foreground() {
+        assert!(!should_dispatch_system_notice(true, true));
+        assert!(!should_dispatch_system_notice(true, false));
+        assert!(should_dispatch_system_notice(false, true));
+        assert!(!should_dispatch_system_notice(false, false));
+    }
+
+    #[test]
+    fn claim_notice_delivery_blocks_duplicate_cross_channel_notice_ids() {
+        let id = "turn:cross-channel-test:int-99:completed";
+        assert!(claim_notice_delivery(id));
+        assert!(!claim_notice_delivery(id));
+
+        let pre_marked = "question:cross-channel-test:call-88:pending";
+        mark_notice_delivered(pre_marked);
+        assert!(!claim_notice_delivery(pre_marked));
     }
 }

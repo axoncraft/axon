@@ -1,6 +1,7 @@
 package com.axon.mobile
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -16,6 +18,11 @@ import androidx.core.content.ContextCompat
 object AxonNotifier {
   private const val CHANNEL_COMPLETED = "axon_turn_completed"
   private const val CHANNEL_QUESTION = "axon_question_pending"
+  private const val CHANNEL_BACKGROUND = "axon_background_connection"
+  private const val WAKE_LOCK_TAG = "axon:notifier"
+  private const val WAKE_LOCK_TIMEOUT_MS = 3_000L
+
+  const val BACKGROUND_NOTIFICATION_ID = 10001
 
   /** 系统是否允许本应用发通知；Android 13 以下无需运行时授权。 */
   @JvmStatic
@@ -49,7 +56,49 @@ object AxonNotifier {
     ).apply {
       description = "模型提问需要补充作答时的提醒"
     }
-    manager.createNotificationChannels(listOf(completed, question))
+    val background = NotificationChannel(
+      CHANNEL_BACKGROUND,
+      "后台提醒状态",
+      NotificationManager.IMPORTANCE_MIN
+    ).apply {
+      description = "保持与主机接收端通知链路连接"
+      setShowBadge(false)
+      setSound(null, null)
+      enableLights(false)
+      enableVibration(false)
+      lockscreenVisibility = Notification.VISIBILITY_SECRET
+    }
+    manager.createNotificationChannels(listOf(completed, question, background))
+  }
+
+  @JvmStatic
+  fun buildBackgroundNotification(context: Context): Notification {
+    ensureChannels(context)
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+    val pendingIntent = PendingIntent.getActivity(
+      context,
+      BACKGROUND_NOTIFICATION_ID,
+      launchIntent,
+      pendingFlags
+    )
+    return NotificationCompat.Builder(context, CHANNEL_BACKGROUND)
+      .setSmallIcon(R.drawable.ic_stat_axon)
+      .setColor(0xFF2F6F5E.toInt())
+      .setContentTitle("Axon 后台提醒运行中")
+      .setContentText("点击打开 Axon")
+      .setOngoing(true)
+      .setSilent(true)
+      .setShowWhen(false)
+      .setOnlyAlertOnce(true)
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setContentIntent(pendingIntent)
+      .build()
   }
 
   @JvmStatic
@@ -61,6 +110,14 @@ object AxonNotifier {
     body: String,
     deepLinkUri: String?
   ): Boolean {
+    val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val wakeLock = runCatching {
+      powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+        setReferenceCounted(false)
+        acquire(WAKE_LOCK_TIMEOUT_MS)
+      }
+    }.getOrNull()
+
     return try {
       if (!hasPermission(context)) {
         return false
@@ -97,6 +154,10 @@ object AxonNotifier {
       true
     } catch (_: Throwable) {
       false
+    } finally {
+      if (wakeLock?.isHeld == true) {
+        runCatching { wakeLock.release() }
+      }
     }
   }
 }

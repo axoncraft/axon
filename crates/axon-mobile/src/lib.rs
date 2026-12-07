@@ -5,8 +5,12 @@
 
 /// 移动端 Android Keystore 凭据库端口。
 pub mod android_keystore;
+#[cfg(target_os = "android")]
+mod android_push_jni;
 /// Android 平台根证书验证器的 JVM 上下文桥接。
 pub mod android_tls;
+/// 移动端后台推送长连接与 WorkManager 补偿协调器。
+pub mod background_push;
 /// 移动端 IPC 命令模块。
 pub mod commands;
 /// 移动端在线系统通知与前后台分流。
@@ -126,7 +130,9 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir().ok();
             init_mobile_core(data_dir);
+            notifications::install_app_handle(app.handle().clone());
             android_tls::install_from_app(app);
+            background_push::sync_android_policy("app_setup");
 
             let emit_handle = app.handle().clone();
             let notice_handle = app.handle().clone();

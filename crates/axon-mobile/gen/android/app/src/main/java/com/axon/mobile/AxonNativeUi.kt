@@ -92,9 +92,11 @@ object AxonNativeUi {
   }
 
   @JvmStatic
-  fun setSystemBarsDark(context: Context, dark: Boolean): Boolean {
+  fun setSystemBarsDark(context: Context?, dark: Boolean): Boolean {
     val activity = context as? Activity ?: return false
+    if (activity.isFinishing || activity.isDestroyed) return false
     activity.runOnUiThread {
+      if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
       val window = activity.window ?: return@runOnUiThread
       val controller = WindowInsetsControllerCompat(window, window.decorView)
       controller.isAppearanceLightStatusBars = !dark
@@ -104,15 +106,18 @@ object AxonNativeUi {
   }
 
   @JvmStatic
-  fun haptic(context: Context, kind: String): Boolean {
+  fun haptic(context: Context?, kind: String): Boolean {
     val activity = context as? Activity ?: return false
+    if (activity.isFinishing || activity.isDestroyed) return false
     val code = when (kind) {
       "long_press" -> HapticFeedbackConstants.LONG_PRESS
       "confirm" -> HapticFeedbackConstants.VIRTUAL_KEY
       else -> HapticFeedbackConstants.KEYBOARD_TAP
     }
     activity.runOnUiThread {
-      activity.window?.decorView?.performHapticFeedback(code)
+      if (!activity.isFinishing && !activity.isDestroyed) {
+        activity.window?.decorView?.performHapticFeedback(code)
+      }
     }
     return true
   }

@@ -30,4 +30,10 @@
 -keep class com.axon.mobile.AxonDeepLinkBridge { *; }
 -keep class com.axon.mobile.AxonNativeUi { *; }
 -keep class com.axon.mobile.AxonShareBridge { *; }
+-keep class com.axon.mobile.AxonApplication { *; }
+-keep class com.axon.mobile.AxonPushNativeBridge { *; }
+-keep class com.axon.mobile.AxonPushController { *; }
+-keep class com.axon.mobile.AxonPushService { *; }
+-keep class com.axon.mobile.AxonPushWorker { *; }
+-keep class com.axon.mobile.AxonBootReceiver { *; }
 -keep class com.axon.mobile.MainActivity { *; }

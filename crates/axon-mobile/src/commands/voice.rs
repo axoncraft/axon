@@ -42,7 +42,7 @@ fn probe_android_mic_permission() -> bool {
             &handles.native_ui_class,
             jni::jni_str!("hasMicrophonePermission"),
             jni::jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(handles.context.as_ref())],
+            &[JValue::Object(handles.app_context.as_ref())],
         )?;
         res.z()
     })
@@ -63,7 +63,7 @@ fn open_android_app_settings() -> Result<(), String> {
             &handles.native_ui_class,
             jni::jni_str!("openAppSettings"),
             jni::jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(handles.context.as_ref())],
+            &[JValue::Object(handles.app_context.as_ref())],
         )?;
         res.z()
     })?;

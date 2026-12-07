@@ -39,6 +39,10 @@ pub mod input_history;
 pub mod mcp_runtime;
 /// 移动端系统推送网关管理客户端。
 pub mod mobile_push;
+/// 移动端通知游标与跨通道去重状态持久化。
+pub mod mobile_push_state;
+/// 移动端全局实时通知流消费者与增量补偿同步器。
+pub mod mobile_push_stream;
 /// 跨端共享的纯通知资格判定与摘要文案引擎。
 pub mod notifications;
 /// 人格状态与形象只读透传。

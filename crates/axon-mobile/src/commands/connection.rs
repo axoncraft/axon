@@ -87,7 +87,9 @@ pub fn connection_test(input: ConnectionTestInput) -> ConnectionTestResult {
 #[tauri::command(async)]
 pub fn connection_save_profile(input: ConnectionSaveInput) -> Result<ConnectionSnapshot, String> {
     android_tls::wait_ready();
-    actions::connection_save_profile(input)
+    let snapshot = actions::connection_save_profile(input)?;
+    crate::background_push::sync_android_policy("profile_saved");
+    Ok(snapshot)
 }
 
 /// 删除非生效档案。
@@ -97,7 +99,10 @@ pub fn connection_save_profile(input: ConnectionSaveInput) -> Result<ConnectionS
 /// 档案不存在、为当前生效档案或状态只读时返回中文原因。
 #[tauri::command(async)]
 pub fn connection_delete_profile(id: String) -> Result<ConnectionSnapshot, String> {
-    actions::connection_delete_profile(id)
+    let snapshot = actions::connection_delete_profile(id.clone())?;
+    axon_client_core::mobile_push_state::MobilePushCursorStore::shared().clear_profile(&id);
+    crate::background_push::sync_android_policy("profile_deleted");
+    Ok(snapshot)
 }
 
 /// 重命名档案。
@@ -119,6 +124,7 @@ pub fn connection_rename_profile(id: String, label: String) -> Result<Connection
 pub fn connection_switch_profile(id: String) -> Result<SwitchOutcome, String> {
     android_tls::wait_ready();
     let snapshot = actions::connection_activate_profile_in_process(id)?;
+    crate::background_push::sync_android_policy("profile_switched");
     let label = snapshot
         .active_id
         .as_deref()
@@ -170,7 +176,9 @@ pub fn connection_pair_from_qr(
     profile_label: Option<String>,
 ) -> Result<ConnectionSnapshot, String> {
     android_tls::wait_ready();
-    actions::connection_pair_from_qr(qr_raw, device_name, profile_label)
+    let snapshot = actions::connection_pair_from_qr(qr_raw, device_name, profile_label)?;
+    crate::background_push::sync_android_policy("profile_paired");
+    Ok(snapshot)
 }
 
 /// 读取当前后端的零配置内网穿透运行状态。

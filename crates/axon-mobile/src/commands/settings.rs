@@ -27,7 +27,9 @@ pub fn config_validate(toml_content: String) -> ConfigValidateResponse {
 #[tauri::command(async)]
 pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
-    axon_client_core::config::config_write(toml_content)
+    let res = axon_client_core::config::config_write(toml_content)?;
+    crate::background_push::sync_android_policy("config_changed");
+    Ok(res)
 }
 
 /// 批量应用扁平配置键值并落盘。
@@ -38,7 +40,9 @@ pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String>
 #[tauri::command(async)]
 pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
-    axon_client_core::config::config_apply_values(values)
+    let res = axon_client_core::config::config_apply_values(values)?;
+    crate::background_push::sync_android_policy("config_changed");
+    Ok(res)
 }
 
 /// 把单个配置键恢复为内置默认值。
@@ -49,7 +53,9 @@ pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWrit
 #[tauri::command(async)]
 pub fn config_reset_key(key: String) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
-    axon_client_core::config::config_reset_key(key)
+    let res = axon_client_core::config::config_reset_key(key)?;
+    crate::background_push::sync_android_policy("config_changed");
+    Ok(res)
 }
 
 /// 纯内存试算校验一批待应用配置键值。

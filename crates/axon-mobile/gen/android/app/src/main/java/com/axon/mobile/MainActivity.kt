@@ -151,6 +151,12 @@ class MainActivity : TauriActivity() {
     dispatchNativeInsets()
   }
 
+  override fun onResume() {
+    super.onResume()
+    AxonPushNativeBridge.setForeground(true)
+    AxonPushController.onAppForegrounded(this)
+  }
+
   override fun onPause() {
     mainWebView?.evaluateJavascript(
       "(function(){ if (window.__axonOnAppBackground) { window.__axonOnAppBackground(); } })()",
@@ -171,6 +177,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    AxonPushNativeBridge.clearActivityContext()
     pendingPermissionRequest?.deny()
     pendingPermissionRequest = null
     super.onDestroy()
@@ -182,6 +189,12 @@ class MainActivity : TauriActivity() {
     grantResults: IntArray,
   ) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == NOTIFICATION_PERMISSION_REQ_CODE) {
+      if (AxonNotifier.hasPermission(this)) {
+        AxonPushController.onAppForegrounded(this)
+      }
+      return
+    }
     if (requestCode != MEDIA_PERMISSION_REQ_CODE) {
       return
     }

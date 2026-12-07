@@ -347,6 +347,7 @@ pub fn mobile_set_foreground(foreground: bool) {
     if foreground {
         // 回到前台顺手刷新推送偏好：用户在别处改过通知预览策略也能马上生效。
         std::thread::spawn(notifications::refresh_push_preferences);
+        crate::background_push::sync_android_policy("foreground_resume");
     } else {
         axon_client_core::voice::stop_active_session();
     }
@@ -373,7 +374,7 @@ fn android_notification_permission() -> &'static str {
             &handles.notifier_class,
             jni::jni_str!("hasPermission"),
             jni::jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(handles.context.as_ref())],
+            &[JValue::Object(handles.app_context.as_ref())],
         )?;
         res.z()
     })
@@ -411,7 +412,7 @@ pub fn mobile_open_app_settings() -> Result<(), String> {
             &handles.native_ui_class,
             jni::jni_str!("openAppSettings"),
             jni::jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(handles.context.as_ref())],
+            &[JValue::Object(handles.app_context.as_ref())],
         )?;
         res.z()
     })?;
@@ -502,12 +503,12 @@ pub fn mobile_push_deep_link(uri: String) -> Result<DeepLinkTargetDto, String> {
 fn call_native_system_bars(dark: bool) {
     use jni::objects::JValue;
 
-    let _ = android_tls::with_android_bridge(|env, handles| {
+    let _ = android_tls::with_android_activity(|env, handles, activity| {
         let res = env.call_static_method(
             &handles.native_ui_class,
             jni::jni_str!("setSystemBarsDark"),
             jni::jni_sig!("(Landroid/content/Context;Z)Z"),
-            &[JValue::Object(handles.context.as_ref()), JValue::Bool(dark)],
+            &[JValue::Object(activity), JValue::Bool(dark)],
         )?;
         res.z()
     });
@@ -520,16 +521,13 @@ fn call_native_system_bars(_dark: bool) {}
 fn call_native_haptic(kind: &str) {
     use jni::objects::JValue;
 
-    let _ = android_tls::with_android_bridge(|env, handles| {
+    let _ = android_tls::with_android_activity(|env, handles, activity| {
         let j_kind = env.new_string(kind)?;
         let res = env.call_static_method(
             &handles.native_ui_class,
             jni::jni_str!("haptic"),
             jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
-            &[
-                JValue::Object(handles.context.as_ref()),
-                JValue::Object(j_kind.as_ref()),
-            ],
+            &[JValue::Object(activity), JValue::Object(j_kind.as_ref())],
         )?;
         res.z()
     });
@@ -607,7 +605,7 @@ fn read_native_device_capabilities() -> MobileDeviceCapabilitiesDto {
             &handles.native_ui_class,
             jni::jni_str!("deviceCapabilities"),
             jni::jni_sig!("(Landroid/content/Context;)Ljava/lang/String;"),
-            &[JValue::Object(handles.context.as_ref())],
+            &[JValue::Object(handles.app_context.as_ref())],
         )?;
         let obj = value.l()?;
         if obj.is_null() {
