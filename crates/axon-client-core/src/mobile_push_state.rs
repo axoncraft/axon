@@ -7,9 +7,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 持久化文件名（落在客户端自有根目录 `client_root` 下）。
 pub const PUSH_STATE_FILE_NAME: &str = "mobile-push-state.json";
@@ -125,41 +128,36 @@ impl MobilePushCursorStore {
         }
         let notice = notice_id.trim();
 
-        let (snapshot, is_new) = {
-            let mut guard = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = guard.profiles.entry(key.to_owned()).or_default();
-            let mut changed = false;
+        let mut guard = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.profiles.entry(key.to_owned()).or_default();
+        let mut changed = false;
 
-            if let Some(next_seq) = seq
-                && next_seq > entry.last_acked_seq
-            {
-                entry.last_acked_seq = next_seq;
+        if let Some(next_seq) = seq
+            && next_seq > entry.last_acked_seq
+        {
+            entry.last_acked_seq = next_seq;
+            changed = true;
+        }
+
+        let is_new =
+            if notice.is_empty() || entry.delivered_notice_ids.iter().any(|id| id == notice) {
+                false
+            } else {
+                let mut ring: VecDeque<String> = entry.delivered_notice_ids.drain(..).collect();
+                while ring.len() >= MAX_DELIVERED_NOTICE_IDS_PER_PROFILE {
+                    let _ = ring.pop_front();
+                }
+                ring.push_back(notice.to_owned());
+                entry.delivered_notice_ids = ring.into_iter().collect();
                 changed = true;
-            }
+                true
+            };
 
-            let is_new =
-                if notice.is_empty() || entry.delivered_notice_ids.iter().any(|id| id == notice) {
-                    false
-                } else {
-                    let mut ring: VecDeque<String> = entry.delivered_notice_ids.drain(..).collect();
-                    while ring.len() >= MAX_DELIVERED_NOTICE_IDS_PER_PROFILE {
-                        let _ = ring.pop_front();
-                    }
-                    ring.push_back(notice.to_owned());
-                    entry.delivered_notice_ids = ring.into_iter().collect();
-                    changed = true;
-                    true
-                };
-
-            let snapshot = changed.then(|| guard.clone());
-            (snapshot, is_new)
-        };
-
-        if let Some(file) = snapshot {
-            persist_cursor_file(&self.path, &file);
+        if changed {
+            persist_cursor_file(&self.path, &guard);
         }
         is_new
     }
@@ -170,21 +168,21 @@ impl MobilePushCursorStore {
         if key.is_empty() || seq == 0 {
             return;
         }
-        let snapshot = {
-            let mut guard = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let should_persist = {
             let entry = guard.profiles.entry(key.to_owned()).or_default();
             if seq > entry.last_acked_seq {
                 entry.last_acked_seq = seq;
-                Some(guard.clone())
+                true
             } else {
-                None
+                false
             }
         };
-        if let Some(file) = snapshot {
-            persist_cursor_file(&self.path, &file);
+        if should_persist {
+            persist_cursor_file(&self.path, &guard);
         }
     }
 
@@ -194,15 +192,12 @@ impl MobilePushCursorStore {
         if key.is_empty() {
             return;
         }
-        let snapshot = {
-            let mut guard = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.profiles.remove(key).map(|_| guard.clone())
-        };
-        if let Some(file) = snapshot {
-            persist_cursor_file(&self.path, &file);
+        let mut guard = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.profiles.remove(key).is_some() {
+            persist_cursor_file(&self.path, &guard);
         }
     }
 }
@@ -259,9 +254,35 @@ fn persist_cursor_file(path: &Path, file: &MobilePushCursorFile) {
     let Ok(text) = serde_json::to_string_pretty(file) else {
         return;
     };
-    if let Err(error) = fs::write(path, text.as_bytes()) {
-        eprintln!("WARNING: 写入移动端推送游标失败：{error}");
-    } else {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(PUSH_STATE_FILE_NAME),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    if let Err(error) = fs::write(&tmp_path, text.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        eprintln!("WARNING: 写入移动端推送游标临时文件失败：{error}");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(rename_error) = fs::rename(&tmp_path, path) {
+        if let Err(fallback_error) = fs::write(path, text.as_bytes()) {
+            let _ = fs::remove_file(&tmp_path);
+            eprintln!(
+                "WARNING: 替换移动端推送游标失败：rename={rename_error}, fallback={fallback_error}"
+            );
+            return;
+        }
+        let _ = fs::remove_file(&tmp_path);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

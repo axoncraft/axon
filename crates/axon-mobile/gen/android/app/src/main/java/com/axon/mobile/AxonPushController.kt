@@ -23,7 +23,7 @@ object AxonPushController {
   @JvmStatic
   fun syncFromRust(context: Context, enabled: Boolean, hasProfile: Boolean, reason: String) {
     val appCtx = context.applicationContext ?: context
-    if (!enabled || !hasProfile) {
+    if (!enabled || !hasProfile || !AxonNotifier.hasPermission(appCtx)) {
       stopAll(appCtx)
       return
     }
@@ -37,7 +37,7 @@ object AxonPushController {
     if (!AxonPushNativeBridge.ensureInitialized(appCtx)) {
       return
     }
-    if (!AxonPushNativeBridge.shouldRunBackgroundPush()) {
+    if (!AxonPushNativeBridge.shouldRunBackgroundPush() || !AxonNotifier.hasPermission(appCtx)) {
       stopAll(appCtx)
       return
     }

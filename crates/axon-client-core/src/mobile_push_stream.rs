@@ -23,6 +23,12 @@ pub const PUSH_WS_PATH: &str = "/api/v1/mobile/push/ws";
 /// 单次 WebSocket 握手建连超时。
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// 应用层心跳写入超时（避免半开连接写缓冲区卡死）。
+const PING_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 主动关闭推送长连接的最大等待时长（超时后直接丢弃套接字）。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 默认应用层 Ping 心跳周期（50 秒）。
 pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(50);
 
@@ -160,6 +166,10 @@ impl TransportStream {
         }
     }
 
+    async fn close_with_timeout(&mut self) {
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.close()).await;
+    }
+
     async fn recv_next(&mut self) -> TransportRecv {
         match self {
             Self::Direct(ws) => match ws.next().await {
@@ -223,7 +233,7 @@ where
         tokio::select! {
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
-                    stream.close().await;
+                    stream.close_with_timeout().await;
                     return PushWsSessionOutcome::Cancelled;
                 }
             }
@@ -233,13 +243,18 @@ where
                     "atMs": now_unix_ms(),
                 })
                 .to_string();
-                if let Err(err) = stream.send_text(payload).await {
-                    return PushWsSessionOutcome::Disconnected(err);
+                match tokio::time::timeout(PING_WRITE_TIMEOUT, stream.send_text(payload)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return PushWsSessionOutcome::Disconnected(err),
+                    Err(_) => {
+                        stream.close_with_timeout().await;
+                        return PushWsSessionOutcome::Disconnected("发送推送保活帧超时".to_owned());
+                    }
                 }
             }
             _ = watchdog_ticker.tick() => {
                 if last_server_activity.elapsed() >= config.pong_deadline {
-                    stream.close().await;
+                    stream.close_with_timeout().await;
                     return PushWsSessionOutcome::Disconnected(format!(
                         "心跳超时（{} 秒未收到 pong）",
                         config.pong_deadline.as_secs()
@@ -251,7 +266,7 @@ where
                     TransportRecv::Text(text) => {
                         last_server_activity = Instant::now();
                         if let Some(outcome) = handle_server_frame(&text, &mut on_notice) {
-                            stream.close().await;
+                            stream.close_with_timeout().await;
                             return outcome;
                         }
                     }

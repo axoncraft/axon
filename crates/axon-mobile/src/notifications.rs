@@ -212,7 +212,9 @@ fn stable_notification_id(seed: &str) -> i32 {
         hash ^= u32::from(*byte);
         hash = hash.wrapping_mul(16_777_619);
     }
-    (hash & 0x7fff_ffff) as i32
+    let id = (hash & 0x7fff_ffff) as i32;
+    // 避开常驻前景服务通知 ID (10001) 与 0，防止业务通知覆盖服务常驻栏。
+    if id == 0 || id == 10_001 { 10_002 } else { id }
 }
 
 /// 通过 Android 原生通知渠道投递系统提醒（在线与后台推送共用）。

@@ -72,3 +72,14 @@ fn process_inbox_item_suppresses_foreground_dedups_and_isolates_profiles() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn network_switched_forces_reconnect_without_waking_push_disabled_quiet() {
+    assert!(is_force_reconnect_reason("network_switched"));
+    assert!(is_force_reconnect_reason("network_available"));
+    assert!(!is_wake_reason("network_switched"));
+    assert!(!is_wake_reason("network_available"));
+
+    assert!(is_wake_reason("app_foregrounded"));
+    assert!(!is_force_reconnect_reason("app_foregrounded"));
+}

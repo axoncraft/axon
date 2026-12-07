@@ -346,6 +346,9 @@ fn parse_inbox_query(query: Option<&str>) -> Result<(u64, usize), String> {
                     .trim()
                     .parse::<usize>()
                     .map_err(|_| "limit 必须为正整数".to_owned())?;
+                if parsed == 0 {
+                    return Err("limit 必须为正整数".to_owned());
+                }
                 limit = parsed.clamp(1, MAX_INBOX_ITEMS);
             }
             _ => {}

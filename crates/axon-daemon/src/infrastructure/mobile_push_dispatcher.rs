@@ -1,8 +1,9 @@
-//! 移动端后台离线系统推送分发器。
+//! 移动端后台离线系统推送分发器与全局通知信箱观测器。
 //!
-//! 实现 [`SessionEventObserver`] 挂载到 `EventStreamBridge`：当会话有活跃实时订阅者时
-//! 自动抑制系统推送；无活跃订阅者时，通过有界异步队列向已登记设备投递脱敏通知
-//! （APNs/FCM 经 `axon-push-relay`，UnifiedPush 与 HMAC-SHA256 Webhook 由本机直投）。
+//! 实现 [`SessionEventObserver`] 挂载到 `EventStreamBridge`：只要 `remote.push.enabled`
+//! 开启，无论是否存在活跃的桌面/TUI/移动端订阅者，均先按全局单调序号写入持久化通知信箱
+//! 并通过有界异步队列向已登记设备投递脱敏通知（APNs/FCM 经 `axon-push-relay`，
+//! UnifiedPush 与 HMAC-SHA256 Webhook 由本机直投）。
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,13 +88,9 @@ struct NoticeDedupRing {
 }
 
 impl NoticeDedupRing {
-    fn contains(&self, notice_id: &str) -> bool {
-        notice_id.is_empty() || self.seen.contains(notice_id)
-    }
-
-    fn record(&mut self, notice_id: &str) {
+    fn accept_if_new(&mut self, notice_id: &str) -> bool {
         if notice_id.is_empty() || self.seen.contains(notice_id) {
-            return;
+            return false;
         }
         if self.order.len() >= DEDUP_CAPACITY
             && let Some(oldest) = self.order.pop_front()
@@ -102,15 +99,13 @@ impl NoticeDedupRing {
         }
         self.seen.insert(notice_id.to_owned());
         self.order.push_back(notice_id.to_owned());
+        true
     }
 
-    #[cfg(test)]
-    fn accept_if_new(&mut self, notice_id: &str) -> bool {
-        if self.contains(notice_id) {
-            return false;
+    fn remove(&mut self, notice_id: &str) {
+        if self.seen.remove(notice_id) {
+            self.order.retain(|existing| existing != notice_id);
         }
-        self.record(notice_id);
-        true
     }
 }
 
@@ -299,17 +294,23 @@ impl MobilePushDispatcher {
             summary_raw: summary_text,
         };
         let config_snapshot = self.config_snapshot();
-        let inbox_seq = self.inbox.as_ref().and_then(|inbox| {
-            let privacy = config_snapshot.default_privacy_mode;
-            let draft = draft_from_candidate(&candidate, privacy);
-            match inbox.push(draft, actor_key_id.map(str::to_owned)) {
-                Ok(item) => Some(item.seq),
-                Err(error) => {
-                    axon_logger::warning(&format!("[mobile-push] 测试通知写入信箱失败：{error}"));
-                    None
+        let inbox_seq = if config_snapshot.enabled {
+            self.inbox.as_ref().and_then(|inbox| {
+                let privacy = config_snapshot.default_privacy_mode;
+                let draft = draft_from_candidate(&candidate, privacy);
+                match inbox.push(draft, actor_key_id.map(str::to_owned)) {
+                    Ok(item) => Some(item.seq),
+                    Err(error) => {
+                        axon_logger::warning(&format!(
+                            "[mobile-push] 测试通知写入信箱失败：{error}"
+                        ));
+                        None
+                    }
                 }
-            }
-        });
+            })
+        } else {
+            None
+        };
         let deadline = Instant::now() + TEST_PUSH_TOTAL_TIMEOUT;
         let outcomes = devices
             .iter()
@@ -383,11 +384,11 @@ impl SessionEventObserver for MobilePushDispatcher {
             return;
         }
         {
-            let dedup = self
+            let mut dedup = self
                 .dedup
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if dedup.contains(&notice_id) {
+            if !dedup.accept_if_new(&notice_id) {
                 return;
             }
         }
@@ -407,12 +408,12 @@ impl SessionEventObserver for MobilePushDispatcher {
             .lock()
             .ok()
             .is_some_and(|tx| tx.try_send(candidate).is_ok());
-        if wrote_inbox || sent {
+        if !wrote_inbox && !sent {
             let mut dedup = self
                 .dedup
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            dedup.record(&notice_id);
+            dedup.remove(&notice_id);
         }
     }
 }

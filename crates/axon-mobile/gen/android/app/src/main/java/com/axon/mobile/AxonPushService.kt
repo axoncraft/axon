@@ -13,6 +13,9 @@ import androidx.core.app.ServiceCompat
 class AxonPushService : Service() {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+  @Volatile
+  private var activeNetworkHandle: Long? = null
+
   override fun onCreate() {
     super.onCreate()
     if (!promoteToForeground()) {
@@ -83,12 +86,30 @@ class AxonPushService : Service() {
     val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
     val callback = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
-        AxonPushNativeBridge.onNetworkChanged(true)
+        val nextHandle = network.networkHandle
+        val prevHandle = activeNetworkHandle
+        activeNetworkHandle = nextHandle
+        if (prevHandle == null) {
+          AxonPushNativeBridge.onNetworkChanged(true)
+        } else if (prevHandle != nextHandle) {
+          AxonPushNativeBridge.onNetworkChanged(true)
+          AxonPushNativeBridge.startPushStream("network_switched")
+        }
       }
 
       override fun onLost(network: Network) {
-        val active = runCatching { cm.activeNetwork != null }.getOrDefault(false)
-        AxonPushNativeBridge.onNetworkChanged(active)
+        val current = runCatching { cm.activeNetwork }.getOrNull()
+        if (current == null) {
+          activeNetworkHandle = null
+          AxonPushNativeBridge.onNetworkChanged(false)
+        } else {
+          val currentHandle = current.networkHandle
+          if (activeNetworkHandle != currentHandle) {
+            activeNetworkHandle = currentHandle
+            AxonPushNativeBridge.onNetworkChanged(true)
+            AxonPushNativeBridge.startPushStream("network_switched")
+          }
+        }
       }
     }
     val registered = runCatching {
@@ -97,14 +118,16 @@ class AxonPushService : Service() {
       true
     }.getOrDefault(false)
     if (registered) {
-      val initialOnline = runCatching { cm.activeNetwork != null }.getOrDefault(true)
-      AxonPushNativeBridge.onNetworkChanged(initialOnline)
+      val initialHandle = runCatching { cm.activeNetwork?.networkHandle }.getOrNull()
+      activeNetworkHandle = initialHandle
+      AxonPushNativeBridge.onNetworkChanged(initialHandle != null)
     }
   }
 
   private fun unregisterNetworkObserver() {
     val callback = networkCallback ?: return
     networkCallback = null
+    activeNetworkHandle = null
     val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
     runCatching { cm.unregisterNetworkCallback(callback) }
   }

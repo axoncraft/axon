@@ -107,7 +107,7 @@ impl BackgroundPushController {
     }
 }
 
-fn is_wake_reason(reason: &str) -> bool {
+pub(crate) fn is_wake_reason(reason: &str) -> bool {
     matches!(
         reason,
         "notifications_enabled"
@@ -123,7 +123,7 @@ fn is_wake_reason(reason: &str) -> bool {
     )
 }
 
-fn is_force_reconnect_reason(reason: &str) -> bool {
+pub(crate) fn is_force_reconnect_reason(reason: &str) -> bool {
     matches!(
         reason,
         "profile_switched"
@@ -132,6 +132,7 @@ fn is_force_reconnect_reason(reason: &str) -> bool {
             | "config_changed"
             | "manual_reconnect"
             | "network_available"
+            | "network_switched"
     )
 }
 
@@ -262,7 +263,8 @@ pub fn on_network_changed(available: bool) {
                 .worker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none())
+                .as_ref()
+                .is_none_or(|worker| worker.task.is_finished()))
             && should_run_background_push()
             && !ctrl.push_disabled_quiet.load(Ordering::Acquire)
         {

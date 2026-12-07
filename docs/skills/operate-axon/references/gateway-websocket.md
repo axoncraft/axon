@@ -153,7 +153,7 @@ ws://<remote.gateway.http_bind>/api/v1/mobile/push/ws?afterSeq=<n>
 ```
 
 - 仅接收 `Authorization: Bearer <token>` 握手头（不支持 `?api_token=` 查询串），超管可收全量通知，普通 Key 仅收公共会话事件及自身发起的测试通知；`afterSeq` 缺省 `0`，非法整数返回 `400 invalid_query`。
-- `remote.push.enabled` 为 `false` 时握手直接返回 `409` JSON `{"error":"push_disabled","message":"..."}`；运行期间若配置被关闭，服务端主动下发 `{"type":"error","code":"push_disabled","error":"..."}` 后关闭连接。
+- `remote.push.enabled` 为 `false` 时握手直接返回 `409` JSON `{"error":"push_disabled","message":"..."}`；运行期间若配置被关闭，服务端主动下发 `{"type":"error","code":"push_disabled","error":"..."}` 后关闭连接；若所用普通 Key 在连接期间被吊销，服务端主动下发 `{"type":"error","code":"unauthorized","error":"..."}` 后关闭连接。
 - 建连后先按 `afterSeq` 顺序补发信箱中的未过期条目，随后实时推送：`{"type":"notice","notice":{"seq":...,"noticeId":"...","kind":"...","title":"...","body":"...","deepLink":"...","privacyMode":"...","sessionId":"...","createdAtMs":...}}`。
 - 客户端可发文本控制帧 `{"type":"ping","atMs":<可选毫秒>}`，服务端回 `{"type":"pong","latestSeq":<n>,"serverAtMs":<毫秒>,"echoAtMs":<原值或null>}`；非法控制帧回 `{"type":"error","code":"invalid_frame","error":"..."}` 并保持连接。
 

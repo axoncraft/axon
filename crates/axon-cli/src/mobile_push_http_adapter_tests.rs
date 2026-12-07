@@ -573,25 +573,41 @@ fn inbox_http_endpoint_enforces_disabled_status_pagination_and_key_isolation() {
         .unwrap();
     assert_eq!(disabled_resp.status, 409);
     assert!(String::from_utf8_lossy(&disabled_resp.body).contains("push_disabled"));
+    let disabled_test = adapter
+        .handle_request_as(
+            "POST",
+            "/api/v1/mobile/push/test",
+            None,
+            b"{}",
+            Some(&alice),
+            None,
+        )
+        .unwrap();
+    assert_eq!(disabled_test.status, 200);
+    let disabled_test_json: Value = serde_json::from_slice(&disabled_test.body).unwrap();
+    assert!(disabled_test_json.get("inboxSeq").is_none());
+    assert_eq!(inbox.latest_seq(), 0);
 
     dispatcher.reconfigure(MobilePushDispatcherConfig {
         enabled: true,
         ..MobilePushDispatcherConfig::default()
     });
-    assert_eq!(
-        adapter
-            .handle_request_as(
-                "GET",
-                "/api/v1/mobile/push/inbox",
-                Some("afterSeq=abc"),
-                &[],
-                Some(&alice),
-                None,
-            )
-            .unwrap()
-            .status,
-        400
-    );
+    for invalid_query in ["afterSeq=abc", "afterSeq=0&limit=0"] {
+        assert_eq!(
+            adapter
+                .handle_request_as(
+                    "GET",
+                    "/api/v1/mobile/push/inbox",
+                    Some(invalid_query),
+                    &[],
+                    Some(&alice),
+                    None
+                )
+                .unwrap()
+                .status,
+            400
+        );
+    }
 
     // 2) 通过 /test 向 Alice 信箱写入测试消息并带回 inboxSeq
     let test_resp = adapter

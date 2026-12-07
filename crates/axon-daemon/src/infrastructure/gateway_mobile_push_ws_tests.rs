@@ -307,3 +307,64 @@ fn push_ws_replays_after_seq_streams_live_replies_ping_and_closes_on_hot_disable
         assert_eq!(err_val["code"], "push_disabled");
     });
 }
+
+#[test]
+fn revoking_connected_key_closes_active_push_ws_with_unauthorized() {
+    let key_dir = tempfile::TempDir::new().unwrap();
+    let key_store = GatewayKeyStore::open(key_dir.path()).unwrap();
+    let alice = key_store.create("Alice Magic5").unwrap();
+
+    let server = PushWsTestServer::start(true, Some(Arc::clone(&key_store)));
+    let address = server.address;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let mut ws = connect_push_ws(
+            address,
+            "/api/v1/mobile/push/ws?afterSeq=0",
+            Some(&alice.plaintext),
+        )
+        .await
+        .expect("Alice 应连接成功");
+
+        key_store.revoke(&alice.id).unwrap();
+
+        let err_text = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        let err_val: Value = serde_json::from_str(&err_text).unwrap();
+        assert_eq!(err_val["type"], "error");
+        assert_eq!(err_val["code"], "unauthorized");
+
+        server.dispatcher.on_session_event(
+            &SessionEventRecord {
+                session_id: DaemonSessionId::new("sess-revoked-ws").unwrap(),
+                sequence: 1,
+                generation: "gen-1".to_owned(),
+                event_type: "turn_completed".to_owned(),
+                payload_json: json!({
+                    "interactionId": "int-revoked-ws",
+                    "status": "completed",
+                })
+                .to_string(),
+                emitted_at_ms: 30,
+            },
+            0,
+        );
+
+        let next_frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap();
+        match next_frame {
+            None | Some(Ok(WsMessage::Close(_))) | Some(Err(_)) => {}
+            Some(Ok(other)) => panic!("密钥吊销后不应继续收到帧：{other:?}"),
+        }
+    });
+}

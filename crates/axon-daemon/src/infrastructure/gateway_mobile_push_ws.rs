@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 use super::gateway_http_response::{from_extension, json_error};
 use super::gateway_http_routes::identify_header_async;
 use super::{GatewayHttpState, WsSessionGuard};
-use crate::infrastructure::gateway_auth::{GatewayIdentity, now_ms};
+use crate::infrastructure::gateway_auth::{GatewayIdentity, GatewayKeyStore, now_ms};
 use crate::infrastructure::gateway_http_handler::GatewayHttpResponse;
 use crate::infrastructure::gateway_websocket::{MAX_WS_FRAME_BYTES, MAX_WS_MESSAGE_BYTES};
 use crate::infrastructure::mobile_push_dispatcher::MobilePushDispatcher;
@@ -75,6 +75,7 @@ pub(super) async fn mobile_push_ws(
     let Some(inbox) = dispatcher.inbox().map(Arc::clone) else {
         return json_error(503, "push_inbox_unavailable");
     };
+    let key_store = state.context.key_store();
 
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
@@ -87,7 +88,10 @@ pub(super) async fn mobile_push_ws(
         .max_message_size(MAX_WS_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             let _session_guard = session_guard;
-            serve_mobile_push_ws(socket, dispatcher, inbox, identity, after_seq, stop).await;
+            serve_mobile_push_ws(
+                socket, dispatcher, inbox, key_store, identity, after_seq, stop,
+            )
+            .await;
         })
 }
 
@@ -110,6 +114,7 @@ async fn serve_mobile_push_ws(
     mut socket: WebSocket,
     dispatcher: Arc<MobilePushDispatcher>,
     inbox: Arc<MobilePushInbox>,
+    key_store: Option<Arc<GatewayKeyStore>>,
     identity: GatewayIdentity,
     after_seq: u64,
     stop: Arc<AtomicBool>,
@@ -118,6 +123,11 @@ async fn serve_mobile_push_ws(
         GatewayIdentity::SuperAdmin => None,
         GatewayIdentity::Key { id, .. } => Some(id.as_str()),
     };
+
+    if !is_identity_active(key_store.as_deref(), actor_key_id) {
+        send_unauthorized_and_close(&mut socket).await;
+        return;
+    }
 
     // 必须先订阅广播再读取历史快照，确保交接窗口内不漏任何通知帧。
     let mut rx = inbox.subscribe();
@@ -142,6 +152,10 @@ async fn serve_mobile_push_ws(
                     let _ = socket.send(Message::Close(None)).await;
                     break;
                 }
+                if !is_identity_active(key_store.as_deref(), actor_key_id) {
+                    send_unauthorized_and_close(&mut socket).await;
+                    break;
+                }
                 if !dispatcher.enabled() {
                     let err_payload = json!({
                         "type": "error",
@@ -157,6 +171,10 @@ async fn serve_mobile_push_ws(
             broadcast_msg = rx.recv() => {
                 match broadcast_msg {
                     Ok(record) => {
+                        if !is_identity_active(key_store.as_deref(), actor_key_id) {
+                            send_unauthorized_and_close(&mut socket).await;
+                            break;
+                        }
                         if MobilePushInbox::is_visible_to(&record, actor_key_id)
                             && record.item.seq > last_sent_seq
                         {
@@ -212,6 +230,24 @@ async fn serve_mobile_push_ws(
             }
         }
     }
+}
+
+fn is_identity_active(key_store: Option<&GatewayKeyStore>, actor_key_id: Option<&str>) -> bool {
+    match (key_store, actor_key_id) {
+        (Some(store), Some(key_id)) => store.is_key_active(key_id),
+        _ => true,
+    }
+}
+
+async fn send_unauthorized_and_close(socket: &mut WebSocket) {
+    let err_payload = json!({
+        "type": "error",
+        "code": "unauthorized",
+        "error": "当前网关密钥已失效或被吊销",
+    })
+    .to_string();
+    let _ = socket.send(Message::Text(err_payload.into())).await;
+    let _ = socket.send(Message::Close(None)).await;
 }
 
 async fn send_notice(socket: &mut WebSocket, item: &MobilePushInboxItem) -> bool {
