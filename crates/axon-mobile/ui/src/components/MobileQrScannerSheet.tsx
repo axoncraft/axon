@@ -4,28 +4,13 @@ import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, SearchIcon } from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileBottomSheet } from './MobileBottomSheet';
-
-interface DetectedBarcode {
-  rawValue?: string;
-}
-
-interface BarcodeDetectorLike {
-  detect(source: ImageBitmapSource): Promise<DetectedBarcode[]>;
-}
-
-interface BarcodeDetectorCtor {
-  new (options: { formats: string[] }): BarcodeDetectorLike;
-}
+import { createQrFrameDecoder } from './qrDecode';
+import { albumQrFailureMessage, cameraStallMessage } from './qrScanFeedback';
 
 export interface MobileQrScannerSheetProps {
   open: boolean;
   onClose: () => void;
   onDetected: (rawValue: string) => void;
-}
-
-function getBarcodeDetectorCtor(): BarcodeDetectorCtor | null {
-  const host = globalThis as { BarcodeDetector?: BarcodeDetectorCtor };
-  return typeof host.BarcodeDetector === 'function' ? host.BarcodeDetector : null;
 }
 
 /** 原生摄像头扫码配对与相册二维码识别底部表单（WBS 6.1.3）。 */
@@ -39,6 +24,16 @@ export const MobileQrScannerSheet: React.FC<MobileQrScannerSheetProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
 
+  // 回调走 ref：父组件传进来的是内联箭头函数，每次渲染都是新引用。若把它们放进 effect
+  // 依赖，父级任何一次重渲染都会停掉摄像头再重新 getUserMedia，取景框会一直停在刚打开
+  // 的那一帧，用户看到的就是「对着二维码毫无反应」。
+  const onDetectedRef = useRef(onDetected);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onDetectedRef.current = onDetected;
+    onCloseRef.current = onClose;
+  }, [onDetected, onClose]);
+
   useEffect(() => {
     if (!open) {
       return;
@@ -46,6 +41,7 @@ export const MobileQrScannerSheet: React.FC<MobileQrScannerSheetProps> = ({
     let active = true;
     let stream: MediaStream | null = null;
     let timerId: number | null = null;
+    let decodeFailures = 0;
     setError(null);
     setScanning(false);
 
@@ -81,30 +77,36 @@ export const MobileQrScannerSheet: React.FC<MobileQrScannerSheetProps> = ({
           video.srcObject = stream;
           await video.play().catch(() => {});
         }
-        const Detector = getBarcodeDetectorCtor();
-        if (Detector === null) {
-          setError('当前 WebView 未启用原生二维码引擎，可点击下方按钮从相册选择或粘贴配对链接');
-          return;
-        }
-        const detector = new Detector({ formats: ['qr_code'] });
+        const decoder = createQrFrameDecoder();
         setScanning(true);
         timerId = window.setInterval(() => {
           const el = videoRef.current;
           if (!active || el === null || el.readyState < 2) return;
-          void detector
-            .detect(el)
-            .then((hits) => {
-              const first = hits.find((item) => (item.rawValue ?? '').trim().length > 0);
-              const val = first?.rawValue?.trim();
-              if (val !== undefined && val.length > 0 && active) {
-                active = false;
-                stopAll();
-                triggerHaptic('confirm');
-                onDetected(val);
-                onClose();
-              }
-            })
-            .catch(() => {});
+          try {
+            const value = decoder.decode(el, el.videoWidth, el.videoHeight);
+            if (value === null || !active) {
+              return;
+            }
+            active = false;
+            stopAll();
+            triggerHaptic('confirm');
+            onDetectedRef.current(value);
+            onCloseRef.current();
+          } catch {
+            if (!active) {
+              return;
+            }
+            decodeFailures += 1;
+            const stalled = cameraStallMessage(decodeFailures);
+            if (stalled === null) {
+              return;
+            }
+            // 连续异常到阈值说明解码链路本身坏了，而不是没对准，必须显式说出来。
+            active = false;
+            stopAll();
+            setScanning(false);
+            setError(stalled);
+          }
         }, 220);
       } catch (caught: unknown) {
         const msg =
@@ -121,35 +123,39 @@ export const MobileQrScannerSheet: React.FC<MobileQrScannerSheetProps> = ({
       active = false;
       stopAll();
     };
-  }, [open, onClose, onDetected]);
+  }, [open]);
 
   const handleAlbumPick = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (file === undefined) return;
-    const Detector = getBarcodeDetectorCtor();
-    if (Detector === null || typeof createImageBitmap !== 'function') {
-      setError('当前运行环境不支持从图片解码二维码，请直接复制配对链接粘贴兑换');
+    if (typeof createImageBitmap !== 'function') {
+      setError(albumQrFailureMessage('decoder-unavailable'));
       return;
     }
+
+    let bitmap: ImageBitmap;
     try {
-      const bitmap = await createImageBitmap(file);
-      try {
-        const detector = new Detector({ formats: ['qr_code'] });
-        const hits = await detector.detect(bitmap);
-        const val = hits.find((item) => (item.rawValue ?? '').trim().length > 0)?.rawValue?.trim();
-        if (val === undefined || val.length === 0) {
-          setError('未在该图片中识别到有效的配对二维码');
-          return;
-        }
-        triggerHaptic('confirm');
-        onDetected(val);
-        onClose();
-      } finally {
-        bitmap.close();
-      }
+      bitmap = await createImageBitmap(file);
     } catch {
-      setError('解析二维码图片失败，请换一张清晰的截图再试');
+      // 文件本身不是可解码的图片，与应用无关。
+      setError(albumQrFailureMessage('decoder-failed'));
+      return;
+    }
+
+    try {
+      const value = createQrFrameDecoder().decode(bitmap, bitmap.width, bitmap.height);
+      if (value === null) {
+        setError(albumQrFailureMessage('no-code-found'));
+        return;
+      }
+      triggerHaptic('confirm');
+      onDetectedRef.current(value);
+      onCloseRef.current();
+    } catch {
+      setError(albumQrFailureMessage('decoder-failed'));
+    } finally {
+      bitmap.close();
     }
   };
 
