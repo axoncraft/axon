@@ -334,8 +334,20 @@ try {
         else {
             Push-Location (Join-Path $root "crates\axon-desktop\ui")
             try {
-                & npm ci
-                if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
+                # 锁文件没变且 node_modules 就绪时不重装：npm ci 会把整棵依赖树删掉再还原，
+                # 实测 30 到 90 秒，而锁文件未变时还原结果与现状完全一致。
+                $uiPath = (Get-Location).Path
+                $nm = Join-Path $uiPath 'node_modules'
+                $lock = Join-Path $uiPath 'package-lock.json'
+                $stale = (-not (Test-Path $nm)) -or
+                    ((Test-Path $lock) -and ((Get-Item $lock).LastWriteTime -gt (Get-Item $nm).LastWriteTime))
+                if ($stale) {
+                    & npm ci
+                    if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
+                }
+                else {
+                    Write-Host "[axon] package-lock 未变且 node_modules 就绪，跳过 npm ci。" -ForegroundColor DarkGray
+                }
                 & npm run build
                 if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
             } finally { Pop-Location }
@@ -345,6 +357,22 @@ try {
     if ($plan.InstallBackend) { $packages.Add("axon-cli") }
     if ($plan.InstallDesktop) { $packages.Add("axon-desktop") }
     $packages.Add("axon-launcher")
+
+    # 可选编译缓存：AXON_INSTALL_SCCACHE=1 时用 sccache 复用对象文件。
+    # 默认不开——改变 RUSTC_WRAPPER 会让 cargo 判定所有 crate 需重编，首次安装要多付一次全量代价；
+    # 它适合「反复重装同一版本树」或「多个 worktree 交叉安装」的场景，跨次能命中未改动的依赖。
+    # 用环境变量而非参数：提权重入只回传 ExpectedUserSid 与 Components，环境变量会自然继承。
+    if ($env:AXON_INSTALL_SCCACHE -eq "1") {
+        if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            & sccache --start-server 2>$null | Out-Null
+            $env:RUSTC_WRAPPER = "sccache"
+            Write-Host "[axon] 编译缓存：RUSTC_WRAPPER=sccache" -ForegroundColor Cyan
+        }
+        else {
+            Write-Host "[axon] 请求了 sccache 但未找到，按普通编译继续。" -ForegroundColor Yellow
+        }
+    }
+
     $buildArgs = [System.Collections.Generic.List[string]]::new()
     foreach ($argument in @("build", "--release", "--locked")) { $buildArgs.Add($argument) }
     foreach ($package in $packages) { $buildArgs.Add("-p"); $buildArgs.Add($package) }
@@ -504,7 +532,17 @@ try {
         & $launcherPath daemon install | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Daemon 安装失败，退出码：$LASTEXITCODE" }
         & $launcherPath daemon start | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "Daemon 启动失败，退出码：$LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) {
+            <#
+             * daemon start 走 Windows 计划任务：任务实例已存在、或刚被上一次安装拉起时，
+             * 这个命令会以非零码返回，而网关随后正常监听。
+             * 本次安装现场就是如此：daemon 18:45:38 已在跑并监听 3143，start 在 18:45:42
+             * 返回 1。若据此 throw，会把「装好了」判成「装失败」，还会连带跳过成功路径
+             * 末尾的桌面端拉起（Start-AxonDesktop），界面因此不会被唤醒。
+             * 因此这里只告警，判死交给下面的「网关端口是否真的监听」——那才是服务可用的硬事实。
+            #>
+            Write-Host "[axon] daemon start 返回 $LASTEXITCODE，继续以网关端口监听为判据。" -ForegroundColor Yellow
+        }
         $status = & $launcherPath daemon status | Out-String | ConvertFrom-Json
         if (-not $status.running) { throw "Daemon 未正常运行，请检查已注册服务和 data/logs 日志。" }
         <#

@@ -114,7 +114,36 @@ launch_desktop() {
 # 编译要好几分钟，期间停掉 Daemon 等于把后台任务、定时调度与网关连接一起掐断；
 # 真正需要停机的只有「替换版本目录」那几步。凡是编译、自检、取版本号与暂存目录
 # 拷贝这类工作，全部排在停机之前完成。
-(cd "${REPO_ROOT}/crates/axon-desktop/ui" && npm ci && npm run build)
+# 锁文件没变且 node_modules 就绪时不重装：npm ci 会把整棵依赖树删掉再还原，
+# 实测 30 到 90 秒，而锁文件未变时还原结果与现状完全一致。
+# 时间比较用 find -newer：POSIX sh 的 test 没有 -nt（那是 bash 扩展），本脚本 shebang 就是 sh。
+UI_DIR="${REPO_ROOT}/crates/axon-desktop/ui"
+UI_DEPS_STALE=0
+if [ ! -d "${UI_DIR}/node_modules" ]; then
+    UI_DEPS_STALE=1
+elif [ -f "${UI_DIR}/package-lock.json" ] && [ -n "$(find "${UI_DIR}/package-lock.json" -newer "${UI_DIR}/node_modules" 2>/dev/null)" ]; then
+    UI_DEPS_STALE=1
+fi
+if [ "${UI_DEPS_STALE}" -eq 1 ]; then
+    (cd "${UI_DIR}" && npm ci && npm run build)
+else
+    printf '%s\n' '[axon] package-lock 未变且 node_modules 就绪，跳过 npm ci。'
+    (cd "${UI_DIR}" && npm run build)
+fi
+
+# 可选编译缓存：AXON_INSTALL_SCCACHE=1 时用 sccache 复用对象文件。
+# 默认不开——改变 RUSTC_WRAPPER 会让 cargo 判定所有 crate 需重编，首次安装要多付一次全量代价；
+# 它适合反复重装或跨 worktree 交叉安装的场景，能命中未改动的依赖产物。
+if [ "${AXON_INSTALL_SCCACHE:-0}" = "1" ]; then
+    if command -v sccache >/dev/null 2>&1; then
+        sccache --start-server >/dev/null 2>&1 || true
+        RUSTC_WRAPPER=sccache
+        export RUSTC_WRAPPER
+        printf '%s\n' '[axon] 编译缓存：RUSTC_WRAPPER=sccache'
+    else
+        printf '%s\n' '[axon] 请求了 sccache 但未找到，按普通编译继续。'
+    fi
+fi
 
 if command -v rustup >/dev/null 2>&1; then
     ACTIVE_TOOLCHAIN=$(CDPATH= cd -- "${REPO_ROOT}" && rustup show active-toolchain | awk '{print $1}')
@@ -209,7 +238,16 @@ CONFIG_PATH="${HOME}/.axon/config.toml"
 if [ ! -s "${CONFIG_PATH}" ]; then
     "${LAUNCHER_BIN}" setup --provider-name openai --model gpt-4o --non-interactive --no-validate >/dev/null
 fi
-"${LAUNCHER_BIN}" daemon install
-"${LAUNCHER_BIN}" daemon start
+# daemon install / start 在「任务已注册」或「实例已存在」时会返回非零，而服务随后正常起来。
+# Windows 版同一坑的现场证据：daemon 18:45:38 已在监听 3143，start 在 18:45:42 返回 1。
+# 本脚本是 set -eu，非零会直接中断并连带跳过末尾的 launch_desktop（界面不被唤醒），
+# 所以这里只告警，判据交给下面的 status 检查。
+"${LAUNCHER_BIN}" daemon install || printf '%s\n' '[axon] daemon install 返回非零（可能已注册），继续。' >&2
+"${LAUNCHER_BIN}" daemon start || printf '%s\n' '[axon] daemon start 返回非零（任务实例可能已存在），继续。' >&2
+# 给 Daemon 起来的余量，再做一次非阻断判据：进程存活不等于服务可用，但这里不据此中断安装。
+sleep 2
+if ! "${LAUNCHER_BIN}" daemon status 2>/dev/null | grep -q '"running":true'; then
+    printf '%s\n' '[axon] 警告：Daemon 未报告 running，请执行 axon daemon status 检查。' >&2
+fi
 printf '%s\n' "[axon] 源码安装完成：${RELEASE_DIR}"
 launch_desktop

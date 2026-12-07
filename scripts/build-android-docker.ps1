@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 通过 Docker（含远程 Docker 上下文）构建 Axon 移动端 Android APK，不污染本机环境。
 
@@ -43,9 +43,17 @@ if ($RebuildImage -or [string]::IsNullOrWhiteSpace($existingImage)) {
 $mobileUiDir = Join-Path $RepoRoot 'crates\axon-mobile\ui'
 if (-not $SkipUiBuild -and -not $InitOnly) {
     Write-Host "==> 本地构建移动端前端产物（crates/axon-mobile/ui/dist）..."
-    if (-not (Test-Path (Join-Path $mobileUiDir 'node_modules'))) {
+    # 只有依赖缺失或锁文件比 node_modules 新时才重装：npm ci 会删掉整棵依赖树再还原。
+    $uiNodeModules = Join-Path $mobileUiDir 'node_modules'
+    $uiLock = Join-Path $mobileUiDir 'package-lock.json'
+    $depsStale = (-not (Test-Path $uiNodeModules)) -or
+        ((Test-Path $uiLock) -and ((Get-Item $uiLock).LastWriteTime -gt (Get-Item $uiNodeModules).LastWriteTime))
+    if ($depsStale) {
         & npm --prefix $mobileUiDir ci
         if ($LASTEXITCODE -ne 0) { throw 'crates/axon-mobile/ui npm ci 失败。' }
+    }
+    else {
+        Write-Host '    package-lock 未变且 node_modules 就绪，跳过 npm ci。'
     }
     & npm --prefix $mobileUiDir run build
     if ($LASTEXITCODE -ne 0) { throw 'crates/axon-mobile/ui npm run build 失败。' }

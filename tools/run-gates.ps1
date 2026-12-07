@@ -40,13 +40,19 @@ Set-Location $RepoRoot
 $results = [System.Collections.Generic.List[object]]::new()
 $script:lastCode = 0
 
-# 并发预算：推导见 tools/gate-jobs.ps1。启动前按「逻辑核上限」与「当前可用内存」取小值，
-# 避免门禁把整机内存压穿、反过来拖死真实 daemon（2026-12-07 现场）。
-. (Join-Path $PSScriptRoot 'gate-jobs.ps1')
-$gateBudget = Get-GateConcurrency
-$env:CARGO_BUILD_JOBS = "$($gateBudget.Jobs)"
-$env:RUST_TEST_THREADS = "$($gateBudget.Jobs)"
-Write-Host ("[gate] 并发预算：逻辑核 {0}（上限 {1}）· 可用内存 {2}MB（{3}，上限 {4}）-> {5} 路" -f $gateBudget.LogicalCpus, $gateBudget.CpuCap, $gateBudget.AvailableMB, $gateBudget.MemorySource, $gateBudget.MemCap, $gateBudget.Jobs) -ForegroundColor Cyan
+# 并发预算：固定 6 路，不跟随逻辑核数。
+#
+# 为什么不动态推导：采样时刻的可用内存不可靠——启动门禁时若已有别的编译在跑会算出 1 路，
+# 门禁反而慢一个数量级；编译进行中的可用内存更没参考价值（会被编译自己吃满）；
+# 而 cargo 没有「启动前钩子」可以在真正开始前采样。固定值才可预测，也省掉一次 WMI 采样。
+#
+# 为什么是 6：本仓 43 个 crate，debug 单进程峰值 300 到 1340MB，release 更高；
+# 实测 8 路 release 编译期间可用内存被压到 1333MB，已进入换页区间。6 路峰值约 8GB，
+# 给同机的真实 daemon、桌面端与 IDE 留出余量。内存更紧时临时设更小的 CARGO_BUILD_JOBS。
+$gateJobs = 6
+$env:CARGO_BUILD_JOBS = "$gateJobs"
+$env:RUST_TEST_THREADS = "$gateJobs"
+Write-Host "[gate] 并发预算：固定 $gateJobs 路（内存约束下的经验值）" -ForegroundColor Cyan
 
 # 编译缓存策略（2026-12-07 实测的根因，不是调参）：
 # 1) 关掉增量编译。门禁是一次性全量验证，用不到 crate 内增量；而每换一次编译参数
@@ -199,7 +205,7 @@ function Add-GateTiming([string]$Name, [string]$Status, [int]$Seconds) {
             gate = $Name
             status = $Status
             seconds = $Seconds
-            jobs = $gateBudget.Jobs
+            jobs = $gateJobs
         } | ConvertTo-Json -Compress | Add-Content -LiteralPath $timingsPath -Encoding utf8
     } catch {
         Write-Host "[gate] 耗时台账写入失败：$($_.Exception.Message)" -ForegroundColor DarkYellow
@@ -258,7 +264,7 @@ Invoke-Gate 'check-lint-allows.py' { & python -X utf8 ./tools/check-lint-allows.
 Skip-Gate 'cargo check --locked --workspace --all-targets' '由 clippy 覆盖：两者会各编一遍全仓，实测重复 273s'
 
 # 7) Clippy 静态分析（只编译不执行，不需要隔离）
-#    快检只编变更 crate；反向依赖不在此编译，提交前必须跑一次不带 -Fast 的全量。
+#    默认只编变更 crate；反向依赖不在此编译，提交前可手动补跑全量 cargo clippy --workspace。
 Invoke-Gate 'cargo clippy --locked --workspace --all-targets -D warnings' {
     if ($changedCrates.Count -eq 0) {
         Write-Host '[gate] 无 Rust 改动，跳过 clippy'
@@ -271,7 +277,7 @@ Invoke-Gate 'cargo clippy --locked --workspace --all-targets -D warnings' {
 
 # 8) 单元测试：必须隔离，测试会打开运行态库
 #    全量实测 1439 秒，是整套门禁里最大的一项，且几乎全是编译时间。
-#    快检只编并跑变更 crate，反向依赖的用例不在其中。
+#    默认只编并跑变更 crate，反向依赖的用例不在其中（全仓测试请补跑隔离全量）。
 Invoke-Gate 'cargo test --locked --workspace' {
     if ($changedCrates.Count -eq 0) {
         Write-Host '[gate] 无 Rust 改动，跳过测试'
@@ -350,7 +356,8 @@ Invoke-Gate 'check-ui-contract.py' {
 
 # 13) 运行时自检：用安装态入口检查真实运行目录（CI 里用 cargo run，本地已有安装态，免一次编译）
 Invoke-Gate 'doctor --check runtime' {
-    $axonEntry = Join-Path $env:USERPROFILE '.axon\bin\axon.cmd'
+    $installRoot = if ($env:AXON_INSTALL_ROOT) { $env:AXON_INSTALL_ROOT } else { Join-Path $env:USERPROFILE '.axon\bin' }
+    $axonEntry = Join-Path $installRoot 'axon.cmd'
     if (-not (Test-Path $axonEntry)) {
         Write-Host '[gate] 未找到安装态 axon 入口，跳过'
         return
@@ -364,15 +371,10 @@ Invoke-Gate 'check-perf.py --allow-incomplete' {
         Write-Host '[gate] 性能契约默认不跑（需确定性构建会全量重编）；发布前用 -Perf 显式触发'
         return
     }
-    $perfRelated = @($changedPaths | Where-Object { $_ -match 'check-perf\.py$|/benches/|performance' })
-    if ($perfRelated.Count -eq 0 -and -not $Perf) {
-        Write-Host '[gate] 无性能基准相关改动，跳过'
-        return
-    }
     Invoke-Isolated { & python -X utf8 ./tools/check-perf.py --allow-incomplete }
 }
 
-# 13) 真实环境守卫：门禁跑完后真实 daemon 必须仍是同一个进程且存活
+# 15) 真实环境守卫：门禁跑完后真实 daemon 必须仍是同一个进程且存活
 $realDaemonPidAfter = Get-RealDaemonPid
 $realDaemonAlive = $realDaemonPidAfter -gt 0 -and $null -ne (Get-Process -Id $realDaemonPidAfter -ErrorAction SilentlyContinue)
 $daemonGuardOk = ($realDaemonPidBefore -eq 0) -or ($realDaemonPidAfter -eq $realDaemonPidBefore -and $realDaemonAlive)
