@@ -532,17 +532,32 @@ jobs:
           cargo tauri android build --apk --target aarch64 \
             --config '{"build":{"beforeBuildCommand":""}}'
 
-      # 签名材料走仓库 Secrets。缺任何一项都退化为 unsigned：
-      # 宁可发布一个能装但需用户手动确认的包，也不要让整条发布流水线因为密钥缺失而卡死。
+      # 签名材料走仓库 Secrets。缺任何一项都让本 job 失败：
+      # 未签名的 APK 在 Android 上无法安装（INSTALL_PARSE_FAILED_NO_CERTIFICATES），
+      # 发布这种产物等于把缺陷交给用户，因此宁可让这次构建失败。
+      # 确实需要先发其它平台时，请显式跳过 android job，而不是发一个装不上的包。
       - name: 恢复签名密钥
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，将发布 unsigned 产物"
-            exit 0
+          missing=""
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then missing="${missing} ANDROID_KEYSTORE_BASE64"; fi
+          if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ]; then missing="${missing} ANDROID_KEYSTORE_PASSWORD"; fi
+          if [ -z "${ANDROID_KEY_ALIAS}" ]; then missing="${missing} ANDROID_KEY_ALIAS"; fi
+          if [ -z "${ANDROID_KEY_PASSWORD}" ]; then missing="${missing} ANDROID_KEY_PASSWORD"; fi
+          if [ -z "${ANDROID_CERT_SHA256}" ]; then missing="${missing} ANDROID_CERT_SHA256"; fi
+          if [ -n "${missing}" ]; then
+            echo "::error::缺少安卓签名材料:${missing}"
+            echo "未签名的 APK 无法在 Android 上安装（INSTALL_PARSE_FAILED_NO_CERTIFICATES）。"
+            echo "请先执行 scripts/android-signing-setup.ps1（或 .sh）生成密钥，"
+            echo "把输出的五个值写入仓库 Secrets 后重试。"
+            exit 1
           fi
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
 
@@ -563,20 +578,47 @@ jobs:
             exit 1
           fi
           TARGET="dist/axon-${VERSION}-aarch64.apk"
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
-            "${APKSIGNER}" sign \
-              --ks "${RUNNER_TEMP}/axon-release.jks" \
-              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
-              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
-              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
-              --out "${TARGET}" "${SOURCE}"
-            "${APKSIGNER}" verify --verbose "${TARGET}"
-          else
-            cp -f "${SOURCE}" "${TARGET}"
-          fi
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          "${APKSIGNER}" sign \
+            --ks "${RUNNER_TEMP}/axon-release.jks" \
+            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+            --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+            --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+            --out "${TARGET}" "${SOURCE}"
+          "${APKSIGNER}" verify --verbose "${TARGET}"
           sha256sum "${TARGET}" | awk '{print $1}' > "${TARGET}.sha256"
           ls -l dist
+
+      # 身份钉住：证书指纹必须与 ANDROID_CERT_SHA256 一致。
+      # 没有这一步，换一把密钥也能"成功发布"，而用户会因签名不同无法覆盖升级。
+      - name: 校验签名身份未被更换
+        shell: bash
+        env:
+          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          APK=$(find dist -name 'axon-*-aarch64.apk' | head -n 1)
+          if [ -z "${APK}" ]; then
+            echo "::error::dist 下没有找到 APK，无法校验签名身份"
+            exit 1
+          fi
+          ACTUAL=$("${APKSIGNER}" verify --print-certs "${APK}" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr -d ': ' | tr 'A-F' 'a-f')
+          EXPECT=$(printf '%s' "${ANDROID_CERT_SHA256}" | tr -d ': ' | tr 'A-F' 'a-f')
+          if [ -z "${ACTUAL}" ]; then
+            echo "::error::未能从 APK 读出签名证书指纹"
+            exit 1
+          fi
+          if [ "${ACTUAL}" != "${EXPECT}" ]; then
+            echo "::error::发行身份与 ANDROID_CERT_SHA256 不一致，拒绝发布"
+            echo "  actual=${ACTUAL}"
+            echo "  expect=${EXPECT}"
+            echo "若确实要更换身份，请同时更新 ANDROID_CERT_SHA256，并接受老用户需卸载重装。"
+            exit 1
+          fi
+          echo "签名身份校验通过：${ACTUAL}"
 
       - name: 上传 APK 产物
         uses: actions/upload-artifact@v4
