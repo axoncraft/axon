@@ -19,12 +19,15 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var mainWebView: WebView? = null
   private var pendingPermissionRequest: PermissionRequest? = null
+  /** 最近一次系统栏安全区的注入脚本；页面加载完成后需要重放一次。 */
+  private var safeAreaScript: String? = null
 
   companion object {
     private const val MEDIA_PERMISSION_REQ_CODE = 4201
@@ -41,9 +44,12 @@ class MainActivity : TauriActivity() {
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
         )
-        // 顶部安全区由前端 `--safe-top`（env(safe-area-inset-top)）独占承担：
-        // 原生这里再垫一层，状态栏与顶栏之间就会多出一条空白带。
-        view.setPadding(bars.left, 0, bars.right, bars.bottom)
+        // 安全区只由 Web 层消费：原生不占位，否则会和前端 `--safe-*` 叠加成双份空白。
+        // 但 WebView 不会把系统栏高度填进 env(safe-area-inset-*)，那个值在 WebView 里
+        // 恒为 0，所以这里把真实 insets 注入成 CSS 变量，由 tokens.css 的 --safe-* 使用。
+        view.setPadding(0, 0, 0, 0)
+        safeAreaScript = buildSafeAreaScript(bars)
+        applySafeAreaToWeb()
         insets
       }
     }
@@ -96,6 +102,29 @@ class MainActivity : TauriActivity() {
         NOTIFICATION_PERMISSION_REQ_CODE,
       )
     }
+  }
+
+  /**
+   * 把系统栏安全区转成 CSS 变量注入页面。
+   *
+   * 像素单位必须换算成 CSS px：`Insets` 给的是物理像素，而 CSS 里要的是逻辑像素，
+   * 直接用会在 2x / 3x 屏上放大两三倍。
+   */
+  private fun buildSafeAreaScript(bars: Insets): String {
+    val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+    fun css(value: Int): String = String.format(java.util.Locale.US, "%.2f", value / density)
+    return "(function(){var s=document.documentElement.style;" +
+      "s.setProperty('--safe-top','" + css(bars.top) + "px');" +
+      "s.setProperty('--safe-bottom','" + css(bars.bottom) + "px');" +
+      "s.setProperty('--safe-left','" + css(bars.left) + "px');" +
+      "s.setProperty('--safe-right','" + css(bars.right) + "px');" +
+      "})()"
+  }
+
+  /** WebView 就绪后应用最近一次安全区；页面尚未加载时静默跳过，等 onPageFinished 重放。 */
+  private fun applySafeAreaToWeb() {
+    val script = safeAreaScript ?: return
+    mainWebView?.evaluateJavascript(script, null)
   }
 
   override fun onPause() {
@@ -167,6 +196,9 @@ class MainActivity : TauriActivity() {
     webView.settings.textZoom = 100
     webView.settings.mediaPlaybackRequiresUserGesture = false
 
+    // WebView 刚创建时页面还是 about:blank，先注入一次；页面加载完由 onPageFinished 重放。
+    applySafeAreaToWeb()
+
     val baseClient = webView.webChromeClient
     webView.webChromeClient = object : WebChromeClient() {
       override fun onPermissionRequest(request: PermissionRequest?) {
@@ -230,6 +262,10 @@ class MainActivity : TauriActivity() {
 
       override fun onProgressChanged(view: WebView?, newProgress: Int) {
         baseClient?.onProgressChanged(view, newProgress)
+        // 页面每次加载或重载都会重置 inline style，进度到 100 时重放一次安全区注入。
+        if (newProgress >= 100) {
+          applySafeAreaToWeb()
+        }
       }
 
       override fun onReceivedTitle(view: WebView?, title: String?) {
