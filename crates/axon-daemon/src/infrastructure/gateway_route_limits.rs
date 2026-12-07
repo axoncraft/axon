@@ -74,6 +74,7 @@ const ROUTE_LIMITS: &[RouteLimit] = &[
     route("GET", "/api/v1/keys", NO_BODY_LIMIT),
     route("DELETE", "/api/v1/keys/{id}", NO_BODY_LIMIT),
     route("GET", "/api/v1/mobile/push/devices", NO_BODY_LIMIT),
+    route("GET", "/api/v1/mobile/push/inbox", NO_BODY_LIMIT),
     route("POST", "/api/v1/mobile/push/register", 8 * 1024),
     route("POST", "/api/v1/mobile/push/unregister", KEY_BODY_LIMIT),
     route("POST", "/api/v1/mobile/push/test", KEY_BODY_LIMIT),

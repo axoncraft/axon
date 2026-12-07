@@ -19,6 +19,7 @@ pub mod host_status;
 pub mod ipc;
 pub mod log_sink;
 pub mod mobile_push_dispatcher;
+pub mod mobile_push_inbox;
 mod mobile_push_ssrf;
 pub mod mobile_push_store;
 pub mod ownership;

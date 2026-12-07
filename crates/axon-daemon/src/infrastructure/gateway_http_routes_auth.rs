@@ -74,6 +74,30 @@ pub(super) async fn authorize_header_async(state: &GatewayHttpState, headers: &H
         .unwrap_or(false)
 }
 
+/// 异步识别 Authorization header 中的身份（不接受查询串凭据，多 Key 时卸载到阻塞池）。
+pub(in crate::infrastructure) async fn identify_header_async(
+    state: &GatewayHttpState,
+    headers: &HeaderMap,
+) -> Result<GatewayIdentity, Response> {
+    let Some(header_value) = bearer(headers).map(str::to_owned) else {
+        return Err(unauthorized());
+    };
+    if state.context.key_store().is_none() {
+        return state
+            .context
+            .identify_header(Some(&header_value))
+            .ok_or_else(unauthorized);
+    }
+    let context = state.context.clone();
+    tokio::task::spawn_blocking(move || {
+        context
+            .identify_header(Some(&header_value))
+            .ok_or_else(unauthorized)
+    })
+    .await
+    .unwrap_or_else(|_| Err(json_error(500, "gateway_error")))
+}
+
 /// 异步校验请求凭据（多 Key 时卸载到阻塞池）。
 pub(in crate::infrastructure) async fn authorize_request_async(
     state: &GatewayHttpState,

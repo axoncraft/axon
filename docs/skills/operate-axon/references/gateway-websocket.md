@@ -146,6 +146,17 @@ pwsh -File scripts/gateway-ws.ps1 -Action submit -SourceChannel jira -EventId AX
 
 判定口径：输出以 `OK:ws` 或 `ERR:ws` 开头，收帧逐行打印为 `FRAME <原始帧>`；退出码 0 表示握手成功且订阅时收到了 `subscribed`，1 表示其他情况。
 
+## 相关面：移动端全局通知流
+
+```text
+ws://<remote.gateway.http_bind>/api/v1/mobile/push/ws?afterSeq=<n>
+```
+
+- 仅接收 `Authorization: Bearer <token>` 握手头（不支持 `?api_token=` 查询串），超管可收全量通知，普通 Key 仅收公共会话事件及自身发起的测试通知；`afterSeq` 缺省 `0`，非法整数返回 `400 invalid_query`。
+- `remote.push.enabled` 为 `false` 时握手直接返回 `409` JSON `{"error":"push_disabled","message":"..."}`；运行期间若配置被关闭，服务端主动下发 `{"type":"error","code":"push_disabled","error":"..."}` 后关闭连接。
+- 建连后先按 `afterSeq` 顺序补发信箱中的未过期条目，随后实时推送：`{"type":"notice","notice":{"seq":...,"noticeId":"...","kind":"...","title":"...","body":"...","deepLink":"...","privacyMode":"...","sessionId":"...","createdAtMs":...}}`。
+- 客户端可发文本控制帧 `{"type":"ping","atMs":<可选毫秒>}`，服务端回 `{"type":"pong","latestSeq":<n>,"serverAtMs":<毫秒>,"echoAtMs":<原值或null>}`；非法控制帧回 `{"type":"error","code":"invalid_frame","error":"..."}` 并保持连接。
+
 ## 相关面：桌面调试桥
 
 桌面端在显式传入 `--serve` 时才监听 `127.0.0.1:<port>`（不传参不监听任何端口），只绑 loopback、无鉴权，用于在浏览器中验证与驱动界面：

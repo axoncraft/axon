@@ -17,6 +17,8 @@ mod gateway_http_notifications_http;
 mod gateway_http_response;
 #[path = "gateway_http_routes.rs"]
 mod gateway_http_routes;
+#[path = "gateway_mobile_push_ws.rs"]
+mod gateway_mobile_push_ws;
 #[path = "gateway_route_limits.rs"]
 mod gateway_route_limits;
 #[path = "gateway_voice.rs"]
@@ -290,6 +292,9 @@ pub(super) struct GatewayHttpState {
     pub(super) active_ws_sessions: Arc<AtomicUsize>,
     /// 活跃 WebSocket 会话归零通知。
     pub(super) ws_drained: Arc<Notify>,
+    /// 移动端后台推送分发器（为 `GET /api/v1/mobile/push/ws` 提供实时信箱流与启停状态）。
+    pub(super) mobile_push_dispatcher:
+        Option<Arc<crate::infrastructure::mobile_push_dispatcher::MobilePushDispatcher>>,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     pub(super) voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -334,6 +339,8 @@ pub struct HttpGatewayAdapter {
     voice_runtime: gateway_voice_provider::VoiceRuntimeHandle,
     voice_front_brain: Option<Arc<dyn VoiceFrontBrain>>,
     voice_session_control: Option<Arc<dyn VoiceSessionControl>>,
+    mobile_push_dispatcher:
+        Option<Arc<crate::infrastructure::mobile_push_dispatcher::MobilePushDispatcher>>,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -369,6 +376,7 @@ impl HttpGatewayAdapter {
             voice_runtime: gateway_voice_provider::VoiceRuntimeHandle::default(),
             voice_front_brain: None,
             voice_session_control: None,
+            mobile_push_dispatcher: None,
             #[cfg(test)]
             voice_host: None,
         }
@@ -440,6 +448,16 @@ impl HttpGatewayAdapter {
     #[must_use]
     pub fn with_voice_session_control(mut self, control: Arc<dyn VoiceSessionControl>) -> Self {
         self.voice_session_control = Some(control);
+        self
+    }
+
+    /// 注入移动端后台推送分发器，启用 `/api/v1/mobile/push/ws` 实时通知流。
+    #[must_use]
+    pub fn with_mobile_push_dispatcher(
+        mut self,
+        dispatcher: Arc<crate::infrastructure::mobile_push_dispatcher::MobilePushDispatcher>,
+    ) -> Self {
+        self.mobile_push_dispatcher = Some(dispatcher);
         self
     }
 
@@ -520,6 +538,7 @@ impl GatewayAdapter for HttpGatewayAdapter {
             pair_redeem_limiter: Arc::new(Mutex::new(PairRedeemLimiter::new())),
             active_ws_sessions: Arc::new(AtomicUsize::new(0)),
             ws_drained: Arc::new(Notify::new()),
+            mobile_push_dispatcher: self.mobile_push_dispatcher.clone(),
             #[cfg(test)]
             voice_host: self.voice_host.clone(),
         });
@@ -617,6 +636,9 @@ mod gateway_http_tests;
 #[cfg(test)]
 #[path = "gateway_http_ws_tests.rs"]
 mod gateway_http_ws_tests;
+#[cfg(test)]
+#[path = "gateway_mobile_push_ws_tests.rs"]
+mod gateway_mobile_push_ws_tests;
 #[cfg(test)]
 #[path = "gateway_voice_closed_loop_tests.rs"]
 mod gateway_voice_closed_loop_tests;

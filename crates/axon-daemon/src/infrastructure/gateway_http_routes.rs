@@ -49,8 +49,8 @@ mod session_endpoints;
 #[path = "gateway_http_routes_update.rs"]
 mod update_check;
 
-pub(in crate::infrastructure) use auth::authorize_request_async;
 use auth::{authorize_header_async, identify_route_async, peer_address};
+pub(in crate::infrastructure) use auth::{authorize_request_async, identify_header_async};
 
 /// 构造网关路由。
 pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Router {
@@ -67,6 +67,10 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
         .route("/gateway/v1/pair/redeem", any(pair_redeem))
         .route("/gateway/v1/ws", any(gateway_ws_upgrade))
         .route("/api/v1/voice", any(super::gateway_voice::voice_ws))
+        .route(
+            "/api/v1/mobile/push/ws",
+            any(super::gateway_mobile_push_ws::mobile_push_ws),
+        )
         .route(
             "/api/v1/voice/status",
             any(super::gateway_voice_tts::voice_status),

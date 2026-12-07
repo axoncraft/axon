@@ -7,8 +7,8 @@ use axon_config::{RemoteGatewayConfig, RemotePushConfig, RemoteTunnelConfig};
 use axon_daemon::{
     EventProviderRegistry, EventStreamBridge, GatewayHttpRouteHandler, GatewayKernel,
     GatewayNotificationService, HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher,
-    MobilePushDispatcherConfig, MobilePushStore, PushPrivacyMode, SessionEventObserver,
-    VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl,
+    MobilePushDispatcherConfig, MobilePushInbox, MobilePushStore, PushPrivacyMode,
+    SessionEventObserver, VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl,
     infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore},
     infrastructure::gateway_http::GatewayNotificationBackend,
 };
@@ -90,23 +90,26 @@ pub(super) struct PreparedTunnelResources {
     pub on_config_saved: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// 装配配对存储与内网穿透适配器，并组合配置热重载回调。
-///
-/// 推送适配器由调用方直接走 [`create_mobile_push_wiring`]：它与穿透资源之间没有共享状态，
-/// 并进同一个装配函数只会让双方都长出一张与自己无关的参数清单。
+/// 装配配对存储与内网穿透适配器，并组合配置热重载回调（同步热刷新移动端推送配置）。
 pub(super) fn prepare_tunnel_resources(
     axon_root: &Path,
     config_path: &Path,
     http_bind: &str,
     tunnel_config: &RemoteTunnelConfig,
     on_voice_changed: Arc<dyn Fn() + Send + Sync>,
+    mobile_push_dispatcher: Option<Arc<MobilePushDispatcher>>,
 ) -> PreparedTunnelResources {
     let pairing_store = open_gateway_pairing_store(axon_root);
     let tunnel_status = create_tunnel_status_handle(axon_root, tunnel_config);
     let tunnel_adapter =
         create_tunnel_adapter(axon_root, http_bind, tunnel_config, tunnel_status.clone());
-    let on_config_saved =
-        combine_config_reload_hook(config_path, on_voice_changed, Arc::clone(&tunnel_adapter));
+    let on_config_saved = combine_config_reload_hook(
+        axon_root,
+        config_path,
+        on_voice_changed,
+        Arc::clone(&tunnel_adapter),
+        mobile_push_dispatcher,
+    );
     PreparedTunnelResources {
         pairing_store,
         tunnel_status,
@@ -115,12 +118,41 @@ pub(super) fn prepare_tunnel_resources(
     }
 }
 
-/// 组合「配置/密钥保存后热刷新」回调：同步刷新语音运行态与内网穿透适配器。
+/// 构造移动端推送分发器运行配置。
+pub(super) fn build_mobile_push_dispatcher_config(
+    axon_root: &Path,
+    push_config: &RemotePushConfig,
+) -> MobilePushDispatcherConfig {
+    let relay_token = {
+        let env_name = axon_config::DEFAULT_PUSH_RELAY_TOKEN_ENV;
+        if axon_config::provider_credential(env_name).is_none() {
+            let env_path = axon_root.join(".env");
+            let _ = axon_config::load_provider_credentials_from_env_file(&env_path);
+        }
+        axon_config::provider_credential(env_name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let default_privacy_mode =
+        PushPrivacyMode::parse(&push_config.default_privacy_mode).unwrap_or_default();
+    MobilePushDispatcherConfig {
+        enabled: push_config.enabled,
+        relay_url: push_config.relay_url.trim().to_owned(),
+        relay_token,
+        default_privacy_mode,
+        allow_insecure_loopback: false,
+    }
+}
+
+/// 组合「配置/密钥保存后热刷新」回调：同步刷新语音、内网穿透与移动端推送配置。
 pub(super) fn combine_config_reload_hook(
+    axon_root: &Path,
     config_path: &Path,
     on_voice_changed: Arc<dyn Fn() + Send + Sync>,
     tunnel_adapter: Arc<TunnelHostAdapter>,
+    mobile_push_dispatcher: Option<Arc<MobilePushDispatcher>>,
 ) -> Arc<dyn Fn() + Send + Sync> {
+    let axon_root = axon_root.to_path_buf();
     let config_path = config_path.to_path_buf();
     Arc::new(move || {
         on_voice_changed();
@@ -131,15 +163,20 @@ pub(super) fn combine_config_reload_hook(
                 if let Err(error) = tunnel_adapter.reconfigure(tunnel.enabled, relays) {
                     axon_logger::warning(&format!("内网穿透配置热重载失败：{error}"));
                 }
+                if let Some(dispatcher) = mobile_push_dispatcher.as_ref() {
+                    let next =
+                        build_mobile_push_dispatcher_config(&axon_root, &loaded.config.remote.push);
+                    dispatcher.reconfigure(next);
+                }
             }
             Err(error) => {
-                axon_logger::warning(&format!("重载配置文件失败，跳过穿透热更新：{error:?}"));
+                axon_logger::warning(&format!("重载配置文件失败，跳过配置热更新：{error:?}"));
             }
         }
     })
 }
 
-/// 打开共享移动端推送设备存储，初始化分发器，并挂载到 `EventStreamBridge`。
+/// 打开共享移动端推送设备存储与通知信箱，初始化分发器，并挂载到 `EventStreamBridge`。
 pub(super) fn create_mobile_push_wiring(
     axon_root: &Path,
     push_config: &RemotePushConfig,
@@ -155,28 +192,20 @@ pub(super) fn create_mobile_push_wiring(
             return None;
         }
     };
-    let relay_token = {
-        let env_name = axon_config::DEFAULT_PUSH_RELAY_TOKEN_ENV;
-        if axon_config::provider_credential(env_name).is_none() {
-            let env_path = axon_root.join(".env");
-            let _ = axon_config::load_provider_credentials_from_env_file(&env_path);
+    let inbox = match MobilePushInbox::open(axon_root) {
+        Ok(inbox) => Some(Arc::new(inbox)),
+        Err(error) => {
+            axon_logger::warning(&format!(
+                "移动端通知信箱不可用，长连接信箱已局部降级不可用（{error}）"
+            ));
+            None
         }
-        axon_config::provider_credential(env_name)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
     };
-    let default_privacy_mode =
-        PushPrivacyMode::parse(&push_config.default_privacy_mode).unwrap_or_default();
-    let dispatcher = MobilePushDispatcher::new_with_key_store(
+    let dispatcher = MobilePushDispatcher::new_with_store_and_inbox(
         Arc::clone(&store),
-        MobilePushDispatcherConfig {
-            enabled: push_config.enabled,
-            relay_url: push_config.relay_url.trim().to_owned(),
-            relay_token,
-            default_privacy_mode,
-            allow_insecure_loopback: false,
-        },
+        build_mobile_push_dispatcher_config(axon_root, push_config),
         key_store,
+        inbox,
     );
     stream_bridge.add_observer(Arc::clone(&dispatcher) as Arc<dyn SessionEventObserver>);
     Some(Arc::new(
@@ -209,6 +238,7 @@ pub(super) struct GatewayAdapterWiring {
     pub route_handler: Arc<dyn GatewayHttpRouteHandler>,
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
     pub notification_backend: Option<Arc<dyn GatewayNotificationBackend>>,
+    pub mobile_push_dispatcher: Option<Arc<MobilePushDispatcher>>,
     pub voice_runtime_handle: VoiceRuntimeHandle,
     pub voice_front_brain: Arc<dyn VoiceFrontBrain>,
     pub voice_session_control: Arc<dyn VoiceSessionControl>,
@@ -225,6 +255,7 @@ pub(super) fn register_and_start_gateways(
         route_handler,
         pairing_store,
         notification_backend,
+        mobile_push_dispatcher,
         voice_runtime_handle,
         voice_front_brain,
         voice_session_control,
@@ -238,6 +269,9 @@ pub(super) fn register_and_start_gateways(
     .with_voice_runtime_handle(voice_runtime_handle)
     .with_voice_front_brain(voice_front_brain)
     .with_voice_session_control(voice_session_control);
+    if let Some(dispatcher) = mobile_push_dispatcher {
+        http_adapter = http_adapter.with_mobile_push_dispatcher(dispatcher);
+    }
     if let Some(pairing_store) = pairing_store {
         http_adapter = http_adapter.with_pairing_store(pairing_store);
     }
@@ -260,4 +294,48 @@ pub(super) fn register_and_start_gateways(
     gateway_kernel
         .start()
         .map_err(|error| format!("启动 Gateway Adapter 失败: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_config_reload_hook_hot_reloads_mobile_push_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "[remote.push]\nenabled = false\ndefault_privacy_mode = \"redacted\"\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(MobilePushStore::open(dir.path()).unwrap());
+        let dispatcher = MobilePushDispatcher::new(store, MobilePushDispatcherConfig::default());
+        let status = create_tunnel_status_handle(dir.path(), &RemoteTunnelConfig::default());
+        let tunnel_adapter = create_tunnel_adapter(
+            dir.path(),
+            "127.0.0.1:0",
+            &RemoteTunnelConfig::default(),
+            status,
+        );
+        let hook = combine_config_reload_hook(
+            dir.path(),
+            &cfg_path,
+            Arc::new(|| {}),
+            tunnel_adapter,
+            Some(Arc::clone(&dispatcher)),
+        );
+        assert!(!dispatcher.enabled());
+        assert_eq!(dispatcher.default_privacy_mode(), PushPrivacyMode::Redacted);
+
+        std::fs::write(
+            &cfg_path,
+            "[remote.push]\nenabled = true\ndefault_privacy_mode = \"summary\"\n",
+        )
+        .unwrap();
+        hook();
+        assert!(dispatcher.enabled());
+        assert_eq!(dispatcher.default_privacy_mode(), PushPrivacyMode::Summary);
+    }
 }

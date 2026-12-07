@@ -180,9 +180,10 @@ Authorization: Bearer <token>
 | 方法与路径 | 用途 |
 |---|---|
 | `GET /api/v1/mobile/push/devices` | 返回当前身份可见的脱敏推送设备摘要列表（`devices`、`pushEnabled`、`defaultPrivacyMode`），不含原始令牌与 Webhook 密钥 |
+| `GET /api/v1/mobile/push/inbox?afterSeq=<n>&limit=<n>` | 按单调序号游标增量拉取全局通知信箱（`afterSeq` 缺省 0、`limit` 缺省 20/上限 200；信箱最多保留最近 200 条/24 小时，严格按 Key 隔离）；`remote.push.enabled` 关闭时返回 409 `push_disabled`，开启时返回 `{"pushEnabled":true,"latestSeq":<n>,"items":[...]}` |
 | `POST /api/v1/mobile/push/register` | 登记或更新推送设备（`deviceId`、`deviceName`、`platform`、`provider`: `apns`/`fcm`/`unifiedpush`/`webhook`，后两者 `token` 须为公网 HTTPS URL、`webhookSecret` 与 `privacyMode` 可选），设备数量超限返回 409，正常返回脱敏 `device` |
 | `POST /api/v1/mobile/push/unregister` | 按 `deviceId` 注销已登记设备，返回 `{"removed":true,"deviceId":"..."}` |
-| `POST /api/v1/mobile/push/test` | 同步发送测试推送（可选 `deviceId`、`title`、`body`），返回 `{"noticeId":"...","results":[...]}` |
+| `POST /api/v1/mobile/push/test` | 同步发送测试推送并写入全局通知信箱（可选 `deviceId`、`title`、`body`），返回 `{"noticeId":"...","results":[...],"inboxSeq":<n>}` |
 
 工作区与会话：
 

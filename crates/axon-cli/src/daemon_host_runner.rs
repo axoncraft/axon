@@ -261,19 +261,22 @@ fn try_run_daemon_host(
         voice_question_store,
         questions.service.clone(),
     );
+    let mobile_push = gateway_adapters::create_mobile_push_wiring(
+        &axon_root,
+        &loaded_config.config.remote.push,
+        &host.stream_bridge(),
+        key_store.clone(),
+    );
+    let mobile_push_dispatcher = mobile_push
+        .as_ref()
+        .map(|item| Arc::clone(item.dispatcher()));
     let tunnel_resources = gateway_adapters::prepare_tunnel_resources(
         &axon_root,
         &command.config_path,
         &gateway_config.http_bind,
         &loaded_config.config.remote.tunnel,
         voice_wiring.on_voice_changed,
-    );
-    // 推送适配器与穿透资源之间没有共享状态，各自装配，避免一个函数同时长出两张参数清单。
-    let mobile_push = gateway_adapters::create_mobile_push_wiring(
-        &axon_root,
-        &loaded_config.config.remote.push,
-        &host.stream_bridge(),
-        key_store.clone(),
+        mobile_push_dispatcher.clone(),
     );
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {
@@ -303,6 +306,7 @@ fn try_run_daemon_host(
             route_handler,
             pairing_store: tunnel_resources.pairing_store,
             notification_backend: Some(notification_backend),
+            mobile_push_dispatcher,
             voice_runtime_handle,
             voice_front_brain: voice_wiring.front_brain,
             voice_session_control: voice_wiring.session_control,

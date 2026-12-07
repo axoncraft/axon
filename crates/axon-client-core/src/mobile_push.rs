@@ -105,6 +105,63 @@ pub struct MobilePushTestResponse {
     pub notice_id: String,
     /// 各设备投递明细。
     pub results: Vec<MobilePushTestResult>,
+    /// 若服务端启用全局信箱，则为写入信箱后的单调序号。
+    #[serde(default)]
+    pub inbox_seq: Option<u64>,
+}
+
+/// 移动端全局通知信箱条目（与 `/api/v1/mobile/push/inbox` 及 `/ws` 一致）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobilePushInboxItem {
+    /// 全局单调递增序号。
+    pub seq: u64,
+    /// 全局幂等通知 ID。
+    pub notice_id: String,
+    /// 通知事件类别。
+    pub kind: String,
+    /// 通知标题。
+    pub title: String,
+    /// 裁剪后的通知正文。
+    pub body: String,
+    /// 客户端直达深链。
+    pub deep_link: String,
+    /// 隐私模式标识。
+    pub privacy_mode: String,
+    /// 关联会话标识。
+    pub session_id: String,
+    /// 入箱时间（Unix 毫秒）。
+    pub created_at_ms: u64,
+}
+
+/// `GET /api/v1/mobile/push/inbox` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobilePushInboxResponse {
+    /// 服务端全局推送开关状态。
+    pub push_enabled: bool,
+    /// 服务端当前最新通知序号。
+    pub latest_seq: u64,
+    /// 序号大于 `afterSeq` 的未过期可见通知列表。
+    pub items: Vec<MobilePushInboxItem>,
+}
+
+/// 拉取移动端通知信箱时可能出现的分类错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushInboxError {
+    /// 服务端 `remote.push.enabled` 关闭（HTTP 409 `push_disabled`）。
+    PushDisabled,
+    /// Gateway 凭据无效或已吊销（HTTP 401 / 403）。
+    Unauthorized,
+    /// 网络传输失败。
+    Transport(String),
+    /// 其他非 2xx HTTP 错误。
+    Http {
+        /// HTTP 状态码。
+        status: u16,
+        /// 响应正文。
+        body: String,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +287,30 @@ pub fn send_test_push(
     decode_ok_json(status, &body)
 }
 
+/// 从指定网关地址按游标增量拉取移动端全局通知信箱。
+///
+/// # Errors
+///
+/// 服务端未开启推送（409）、鉴权失败（401/403）、网络异常或响应 JSON 无效时返回 [`PushInboxError`]。
+pub fn fetch_push_inbox(
+    base_url: &str,
+    token: Option<&str>,
+    after_seq: u64,
+    limit: usize,
+) -> Result<MobilePushInboxResponse, PushInboxError> {
+    let clamped_limit = limit.clamp(1, 200);
+    let path = format!("/api/v1/mobile/push/inbox?afterSeq={after_seq}&limit={clamped_limit}");
+    let (status, body) = send_push_request(false, base_url, &path, token, None)
+        .map_err(PushInboxError::Transport)?;
+    match status {
+        200..=299 => serde_json::from_str(&body)
+            .map_err(|error| PushInboxError::Transport(format!("解析通知信箱响应失败：{error}"))),
+        401 | 403 => Err(PushInboxError::Unauthorized),
+        409 if body.contains("push_disabled") => Err(PushInboxError::PushDisabled),
+        _ => Err(PushInboxError::Http { status, body }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +423,71 @@ mod tests {
 
         let listed = list_push_devices(&base, Some("test-key-secret")).unwrap();
         assert!(listed.push_enabled);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_push_inbox_handles_items_and_disabled_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                assert!(req.starts_with("GET /api/v1/mobile/push/inbox?afterSeq=5&limit=20 "));
+                let (status_line, body) = if idx == 0 {
+                    (
+                        "200 OK",
+                        json!({
+                            "pushEnabled": true,
+                            "latestSeq": 7,
+                            "items": [{
+                                "seq": 6,
+                                "noticeId": "turn:s1:i6:completed",
+                                "kind": "turn_completed",
+                                "title": "Axon 任务完成",
+                                "body": "本轮任务已有结果，点击回到会话查看。",
+                                "deepLink": "axon://session/s1?interactionId=i6",
+                                "privacyMode": "redacted",
+                                "sessionId": "s1",
+                                "createdAtMs": 1234
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        "409 Conflict",
+                        json!({
+                            "error": {
+                                "code": "push_disabled",
+                                "message": "服务端移动端离线推送未开启",
+                                "details": null
+                            }
+                        })
+                        .to_string(),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let ok = fetch_push_inbox(&base, Some("k"), 5, 20).unwrap();
+        assert!(ok.push_enabled);
+        assert_eq!(ok.latest_seq, 7);
+        assert_eq!(ok.items.len(), 1);
+        assert_eq!(ok.items[0].seq, 6);
+
+        let err = fetch_push_inbox(&base, Some("k"), 5, 20).unwrap_err();
+        assert_eq!(err, PushInboxError::PushDisabled);
         handle.join().unwrap();
     }
 }

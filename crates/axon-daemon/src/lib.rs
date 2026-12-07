@@ -52,6 +52,10 @@ pub use infrastructure::mobile_push_dispatcher::{
     MobilePushDeliveryOutcome, MobilePushDispatcher, MobilePushDispatcherConfig,
     compute_hmac_sha256_header,
 };
+pub use infrastructure::mobile_push_inbox::{
+    DEFAULT_MOBILE_PUSH_INBOX_RELATIVE_PATH, INBOX_ITEM_TTL_MS, MAX_INBOX_ITEMS, MobilePushInbox,
+    MobilePushInboxDraft, MobilePushInboxItem, StoredMobilePushInboxRecord,
+};
 pub use infrastructure::mobile_push_store::{
     DEFAULT_MOBILE_PUSH_STORE_RELATIVE_PATH, MAX_PUSH_DEVICES, MobilePushDeviceRecord,
     MobilePushDeviceSummary, MobilePushStore, MobilePushStoreError, PushPrivacyMode, PushProvider,
