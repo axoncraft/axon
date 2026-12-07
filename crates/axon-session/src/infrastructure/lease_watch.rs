@@ -14,7 +14,7 @@
 //! - 不加锁、不分配、不碰文件系统、不发 SQL。
 //!
 //! 判定三分支，任何一支都不引入新的阻塞点：
-//! - [`FenceDecision::Allow`]：本进程领取的这一代仍在有效期内（或处在续租重试宽限期）；
+//! - [`FenceDecision::Allow`]：本进程领取的这一代仍在有效期内，或落在常驻宽限（TTL/2）内；
 //! - [`FenceDecision::Deny`]：已确证代际失效或超出宽限期，终态、不可重试；
 //! - [`FenceDecision::Unknown`]：本进程没有这一代的快照（例如测试里手工构造的记录、
 //!   或宿主处于 `upgrade_requested` 等非运行态），调用方回落到控制面库的**既有**只读
@@ -195,14 +195,31 @@ fn decide_snapshot(snapshot: Option<Snapshot>, identity: u64, now_ms: u64) -> Fe
 
 /// 发布「这一代刚刚领取/续租成功」。
 ///
-/// 宽限期在这一步归零：只要续租成功，就没有任何理由继续放宽判定。
-pub(crate) fn publish_running(host: &DaemonHostRecord, expires_at_ms: u64) {
-    SNAPSHOT.write(Snapshot {
-        identity: identity_of(host),
+/// 宽限**不**在续租成功时归零：续租线程自己也会被整机资源压制（全仓编译、内存回收）
+/// 连续两拍拿不到 CPU。那种情况下它既没有成功也没有报错，[`open_renew_grace`] 根本
+/// 没有调用点；若把宽限钉死在到期时刻，一次 30 秒的调度饥饿就会在到期瞬间判死整个
+/// Supervisor（2026-12-07 16:29:16 现场：租约到期 16:29:16.401，停摆 16:29:16.517）。
+/// 因此宽限从发布起就常驻 TTL/2，续租成功只负责刷新起点；终态仍由 [`publish_fenced`]
+/// 与越过宽限期给出。
+pub(crate) fn publish_running(host: &DaemonHostRecord, expires_at_ms: u64, lease_duration_ms: u64) {
+    SNAPSHOT.write(running_snapshot(
+        identity_of(host),
         expires_at_ms,
-        grace_deadline_ms: expires_at_ms,
+        lease_duration_ms,
+    ));
+}
+
+/// 构造「运行中且带常驻宽限」的快照。
+///
+/// 纯函数：全局快照在同一测试进程里被并行用例共享，只有把发布逻辑抽出来才能按边界
+/// 逐条验证，而不会读到别的用例写进去的身份。
+fn running_snapshot(identity: u64, expires_at_ms: u64, lease_duration_ms: u64) -> Snapshot {
+    Snapshot {
+        identity,
+        expires_at_ms,
+        grace_deadline_ms: grace_deadline(expires_at_ms, lease_duration_ms),
         state: STATE_RUNNING,
-    });
+    }
 }
 
 /// 发布「这一代已进入非运行态」（升级排空等）。
@@ -231,6 +248,9 @@ pub(crate) fn publish_fenced(host: &DaemonHostRecord) {
 ///
 /// 调用方只在**续租重试中**调用它（见 `renew_host`）：它表达的是「续租线程还活着，
 /// 只是这一拍照写不进去」。上限由 `到期时刻 + TTL/2` 钉死，重复调用不会叠加放宽。
+///
+/// 宽限自 2026-12-07 起已在 [`publish_running`] 常驻，这里是幂等兜底：续租失败至少
+/// 说明线程确实在跑，理应保住这次窗口。
 pub(crate) fn open_renew_grace(host: &DaemonHostRecord, lease_duration_ms: u64) {
     let Some(snapshot) = SNAPSHOT.read() else {
         return;
@@ -292,9 +312,10 @@ mod fence_decision_tests {
         );
     }
 
-    /// 到期即失效：没有续租重试时不存在宽限。
+    /// 手工构造的快照把宽限设成到期时刻，用来验证内核「越过宽限即 Deny」的语义；
+    /// 正常发布的快照带常驻宽限，见 `a_published_running_snapshot_keeps_half_the_ttl_as_grace`。
     #[test]
-    fn an_expired_lease_without_a_renew_retry_denies_immediately() {
+    fn an_expired_snapshot_without_grace_denies_immediately() {
         assert_eq!(
             decide_snapshot(Some(running(1_000, 1_000)), IDENTITY, 1_001),
             FenceDecision::Deny
@@ -341,6 +362,30 @@ mod fence_decision_tests {
         assert_eq!(
             decide_snapshot(Some(not_running), IDENTITY, 1),
             FenceDecision::Unknown
+        );
+    }
+
+    /// 续租成功只刷新起点，不把宽限归零：续租线程即使被整机压制到期，也要留够 TTL/2
+    /// 让它在下一次调度里恢复，而不是到期立刻判死（2026-12-07 两次停摆的成因）。
+    #[test]
+    fn a_published_running_snapshot_keeps_half_the_ttl_as_grace() {
+        let snapshot = running_snapshot(IDENTITY, 1_000, LEASE_DURATION_MS);
+        let grace = 1_000 + LEASE_DURATION_MS / 2;
+
+        assert_eq!(snapshot.grace_deadline_ms, grace);
+        assert_eq!(
+            decide_snapshot(Some(snapshot), IDENTITY, 1_001),
+            FenceDecision::Allow,
+            "到期之后仍在常驻宽限内，必须放行存量工作"
+        );
+        assert_eq!(
+            decide_snapshot(Some(snapshot), IDENTITY, grace),
+            FenceDecision::Allow
+        );
+        assert_eq!(
+            decide_snapshot(Some(snapshot), IDENTITY, grace + 1),
+            FenceDecision::Deny,
+            "常驻宽限不是永久延期"
         );
     }
 }

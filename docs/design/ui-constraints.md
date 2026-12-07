@@ -242,12 +242,12 @@
 - [ ] `npm run build`
 - [ ] `npm run lint`
 - [ ] `npm test`
-- [ ] `pwsh -File ../../../tools/verify-ui-contract.ps1`
-- [ ] `pwsh -File tools/verify-architecture.ps1`
-- [ ] `pwsh -File tools/verify-docs.ps1`
+- [ ] `python tools/check-ui-contract.py`
+- [ ] `python tools/check-architecture.py`
+- [ ] `python tools/check-docs.py`
 - [ ] `git diff --check`
 
-界面契约门禁的增补项（由 `tools/verify-ui-contract.ps1` 强制）：
+界面契约门禁的增补项（由 `tools/check-ui-contract.py` 强制）：
 
 - [ ] 零 en / em 破折号。
 - [ ] 无 `window.addEventListener('scroll')`。

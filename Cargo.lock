@@ -5553,14 +5553,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "output-filter-acceptance"
-version = "0.0.7"
-dependencies = [
- "axon-display",
- "axon-output-filter",
-]
-
-[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

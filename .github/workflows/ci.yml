@@ -96,7 +96,7 @@ jobs:
 
   docs:
     name: Docs & Architecture
-    runs-on: windows-2022
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v5
@@ -106,13 +106,10 @@ jobs:
           python-version: "3.12"
 
       - name: 文档链接与术语门禁
-        shell: pwsh
-        run: ./tools/verify-docs.ps1
+        run: python3 tools/check-docs.py
 
-      - name: 架构与文档一致性门禁
-        shell: pwsh
-        run: ./tools/verify-architecture.ps1
-
+      - name: 架构与代码边界门禁
+        run: python3 tools/check-architecture.py
   # 轻量门禁：master 直推时唯一的编译侧检查，不跑三端矩阵（约 2-3 分钟）。
   quick:
     name: Quick Gate
@@ -140,8 +137,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: 编译期 lint 豁免检查
-        shell: bash
-        run: bash tools/check-no-lint-allows.sh
+        run: python3 tools/check-lint-allows.py
 
   frontend:
     name: Frontend
@@ -171,11 +167,11 @@ jobs:
           npm --prefix crates/axon-mobile/ui run build
 
       - name: 校验 UI 契约门禁
-        run: python3 tools/verify_ui_contract.py
+        run: python3 tools/check-ui-contract.py
 
       # 版本三处同源：Cargo workspace / 移动端 Tauri 配置 / Android versionCode。
       - name: 校验版本一致性
-        run: python3 tools/verify-versions.py
+        run: python3 tools/check-versions.py
 
       # 风格检查与前端单测必须在这里真跑：只构建不检查等于把 lint 与断言留给本地。
       - name: 前端风格检查与单测
@@ -199,14 +195,26 @@ jobs:
             runner: ubuntu-24.04
             python: python3
             timeout: 60
+            # Linux 腿跑全量；另外两条腿只跑含平台条件编译的 crate（见下方单元测试注释）。
+            test_scope: --workspace
           - os: windows-latest
             runner: windows-2022
             python: python
             timeout: 90
+            test_scope: >-
+              -p axon-cli -p axon-agent-runtime -p axon-process -p axon-desktop
+              -p axon-tui-runtime -p axon-daemon -p axon-mobile -p axon-shell-assoc
+              -p axon-launcher -p axon-session -p axon-apply -p axon-config
+              -p axon-output-filter -p axon-tunnel-host -p axon-webview2-failure
           - os: macos-latest
             runner: macos-15-intel
             python: python3
             timeout: 90
+            test_scope: >-
+              -p axon-cli -p axon-agent-runtime -p axon-process -p axon-desktop
+              -p axon-tui-runtime -p axon-daemon -p axon-mobile -p axon-shell-assoc
+              -p axon-launcher -p axon-session -p axon-apply -p axon-config
+              -p axon-output-filter -p axon-tunnel-host -p axon-webview2-failure
     runs-on: ${{ matrix.runner }}
     # 单腿墙钟上限：卡死的用例或交互式进程不该长期占用 runner。
     # 数值来自实测：ubuntu 41 分钟通过；windows/macos 无缓存时 45 分钟不够，
@@ -265,7 +273,7 @@ jobs:
       # 性能契约：与基线比较，回退即失败；尚未人工测量的项在 CI 里放行并逐项列出。
       - name: 性能契约门禁
         if: needs.changes.outputs.code == 'true'
-        run: ${{ matrix.python }} tools/verify_performance.py --allow-incomplete
+        run: ${{ matrix.python }} tools/check-perf.py --allow-incomplete
 
       - name: 格式检查
         if: needs.changes.outputs.code == 'true'
@@ -283,51 +291,44 @@ jobs:
 
       - name: 编译期 lint 豁免检查
         if: needs.changes.outputs.code == 'true'
-        shell: bash
-        run: bash tools/check-no-lint-allows.sh
+        run: ${{ matrix.python }} tools/check-lint-allows.py
 
       # 依赖解析锁在 Cargo.lock：CI 不做实时重新解析，避免上游新版本发布
       # 在无代码改动时把已绿的 master 变成红。升级依赖走 dependabot/显式 PR。
       #
-      # `cargo check` 与 clippy 的分工：clippy 是严格超集，但两者失败信息不同，
-      # 门禁矩阵要求两条都在，缺少 check 时「只有 clippy 报了才有人管」。
-      - name: 编译检查
-        if: needs.changes.outputs.code == 'true'
-        shell: bash
-        run: |
-          set -o pipefail
-          # --all-targets 与 clippy 对齐 target 集合：否则本仓 43 个 crate 要编两遍，
-          # clippy 阶段几乎全部无法复用 check 的元数据。
-          if cargo check --locked --workspace --all-targets --all-features 2>&1 | tee cargo-check.log; then
-            exit 0
-          fi
-          detail=$(grep -A6 -m1 -E '^error' cargo-check.log | tr '\n' ' ')
-          echo "::error title=cargo-check::${detail:0:900}"
-          exit 1
-
+      # 不单跑 `cargo check`：clippy 内部就是「用 clippy-driver 跑一遍 check + 叠加 lint」。
+      # 两者产物因编译器不同无法复用——实测 check 花 137s 跑完后，紧接着 clippy 仍要完整
+      # 131s，说明 check 那一轮完全没有被后续复用。删掉它是纯收益（本机 137s，CI 单腿
+      # 约 5-10 分钟），且检查覆盖不减少（clippy 是严格超集）。
+      #
       # clippy 的 lint 结论与 OS 关系很小，真正平台相关的是 cfg 分支；ubuntu 与 windows
-      # 已覆盖 cfg(unix) 与 cfg(windows) 两侧。macOS 腿只跑 check + test，省下最贵那腿的 lint 时间。
+      # 已覆盖 cfg(unix) 与 cfg(windows) 两侧。macOS 腿不跑 clippy，省下最贵那腿的 lint 时间；
+      # 它仍靠 test 的编译阶段获得类型检查，且 Linux 腿的全量 clippy 已覆盖全部 crate。
       - name: Clippy 静态分析
         if: needs.changes.outputs.code == 'true' && runner.os != 'macOS'
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # Windows / macOS 只跑「含平台条件编译」的 crate（见上方 test_scope）。
+      # 依据：这 15 个 crate 的源码里出现 cfg(windows)/cfg(unix)/cfg(target_os)；
+      # 其余 28 个没有平台分支，在 Linux 腿已完整覆盖，重复跑不产生额外信息。
+      # 依赖的 lib 仍会因 doctor / smoke 被编译，省下的是这些 crate 测试目标的编译与执行。
       - name: 单元测试
         if: needs.changes.outputs.code == 'true'
-        run: cargo test --locked --workspace --all-features
+        run: cargo test --locked ${{ matrix.test_scope }}
 
       # release 全量编译（43 crate + tauri）是整条腿最贵的一步。发行包结构在各平台一致，
       # 没必要在 3 条腿各跑一次 release；Windows/macOS 只用 debug 产物验证运行时。
       - name: CLI release smoke
         if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
-        run: ${{ matrix.python }} tools/verify_cli_release_smoke.py
+        run: ${{ matrix.python }} tools/smoke-cli-package.py
 
       - name: Daemon 与 doctor smoke
         if: needs.changes.outputs.code == 'true'
-        run: cargo run -p axon-cli --all-features -- doctor --check runtime
+        run: cargo run -p axon-cli -- doctor --check runtime
 
       - name: TUI three-region smoke
         if: needs.changes.outputs.code == 'true'
-        run: ${{ matrix.python }} tools/verify_tui_smoke.py
+        run: ${{ matrix.python }} tools/smoke-tui.py
 
   mobile:
     name: Mobile Android Check

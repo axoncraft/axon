@@ -215,7 +215,7 @@ type NotificationCell = {
 3. 同 `correlationKey` 连发 10 条，渲染折叠为 1 条，历史可查。
 4. `wake=true` 触发一轮 turn，且能识别为系统通知。
 5. 桌面、TUI 均出现通知 cell，字段与 §6 一致。
-6. `cargo fmt --all --check`、`clippy`、`cargo test`、`tools/verify-architecture.ps1` 全绿。
+6. `cargo fmt --all --check`、`clippy`、`cargo test`、`python tools/check-architecture.py` 全绿。
 
 ## 9. 实现补充（会话级投递，2026-12-05）
 

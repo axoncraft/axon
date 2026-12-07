@@ -169,15 +169,11 @@ impl MemoryPhysicalConsistencyRepairRuntime {
             .copied()
             .map(text_document)
             .collect::<Vec<_>>();
-        let text_index_rebuilt = if cfg!(feature = "memory-text-index") {
-            input
-                .orchestrator
-                .text_index()?
-                .upsert_documents(text_documents.iter())?;
-            text_documents.len()
-        } else {
-            0
-        };
+        input
+            .orchestrator
+            .text_index()?
+            .upsert_documents(text_documents.iter())?;
+        let text_index_rebuilt = text_documents.len();
 
         let vector_repair = repair_vector_index(input.orchestrator, &repair_targets)?;
         let orphan_repair = prune_orphan_projections(input.orchestrator, repair_limit)?;
@@ -226,19 +222,17 @@ fn prune_orphan_projections(
 
     let store = orchestrator.sqlite_store()?;
     let mut text_documents_pruned = 0usize;
-    if cfg!(feature = "memory-text-index") {
-        let mut stale_ids = orphan_ids.clone();
-        if let Ok(indexed) = orchestrator.text_index()?.indexed_memory_ids(limit) {
-            for memory_id in indexed {
-                if store.get_record(memory_id)?.is_none() && !stale_ids.contains(&memory_id) {
-                    stale_ids.push(memory_id);
-                }
+    let mut stale_ids = orphan_ids.clone();
+    if let Ok(indexed) = orchestrator.text_index()?.indexed_memory_ids(limit) {
+        for memory_id in indexed {
+            if store.get_record(memory_id)?.is_none() && !stale_ids.contains(&memory_id) {
+                stale_ids.push(memory_id);
             }
         }
-        if !stale_ids.is_empty() {
-            text_documents_pruned = stale_ids.len();
-            orchestrator.text_index()?.delete_documents(&stale_ids)?;
-        }
+    }
+    if !stale_ids.is_empty() {
+        text_documents_pruned = stale_ids.len();
+        orchestrator.text_index()?.delete_documents(&stale_ids)?;
     }
 
     rebuild_vector_index_from_projections(orchestrator, limit)?;
@@ -256,9 +250,6 @@ fn rebuild_vector_index_from_projections(
     orchestrator: &MemoryOrchestrator,
     limit: usize,
 ) -> AxonResult<usize> {
-    if !cfg!(feature = "memory-vector-index") {
-        return Ok(0);
-    }
     let projections = orchestrator
         .vector_projection_store()?
         .all_projections(limit)?;
@@ -286,9 +277,6 @@ fn repair_vector_index(
     orchestrator: &MemoryOrchestrator,
     records: &[&axon_memory::MemorySqliteRecord],
 ) -> AxonResult<VectorRepairReport> {
-    if !cfg!(feature = "memory-vector-index") {
-        return Ok(VectorRepairReport::default());
-    }
     let vector_ids = records
         .iter()
         .filter_map(|record| record.vector_id)

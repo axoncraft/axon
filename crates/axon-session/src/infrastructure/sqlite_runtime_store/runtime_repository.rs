@@ -223,7 +223,7 @@ pub(super) fn claim_host(
     // 租约真值落独立库，并把内存投影刷新到这一代。领取失败必须上抛：没有租约行就没有
     // 可信的 fence 判据，宁可启动失败也不要带着无法判定的身份进业务。
     lease_db(store).claim(&record, now_ms)?;
-    lease_watch::publish_running(&record, expires);
+    lease_watch::publish_running(&record, expires, lease_duration_ms);
     Ok(record)
 }
 
@@ -239,7 +239,7 @@ pub(super) fn renew_host(
     match lease_db(store).renew(host, expires_at_ms, now_ms) {
         Ok(RenewOutcome::Renewed) => {
             // 先刷内存，再写镜像：镜像只记 DEBUG 且不上抛，跨库失败不能反过来影响 fence 判据。
-            lease_watch::publish_running(host, expires_at_ms);
+            lease_watch::publish_running(host, expires_at_ms, lease_duration_ms);
             mirror_lease_expiry(store, host, expires_at_ms, now_ms);
             Ok(())
         }
@@ -419,7 +419,7 @@ pub(super) fn claim_upgrade_replacement(
     };
     // 换代：新代际在独立租约库里领取，老代际那一行同时被停掉，它的下一次续租必然落空。
     lease_db(store).claim(&record, now_ms)?;
-    lease_watch::publish_running(&record, expires);
+    lease_watch::publish_running(&record, expires, lease_duration_ms);
     Ok(record)
 }
 

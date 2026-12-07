@@ -12,23 +12,23 @@ use super::*;
 #[test]
 fn write_pipeline_status_tracks_required_projection_failures() {
     assert_eq!(
-        write_pipeline_status(true, false, false, true, true, true),
+        write_pipeline_status(false, false, true, true, true),
         MemoryPipelineJobStatus::NeedsRepair
     );
     assert_eq!(
-        write_pipeline_status(false, false, true, false, true, true),
+        write_pipeline_status(true, true, false, true, true),
         MemoryPipelineJobStatus::NeedsRepair
     );
     assert_eq!(
-        write_pipeline_status(false, false, true, true, false, true),
+        write_pipeline_status(true, true, true, false, true),
         MemoryPipelineJobStatus::NeedsRepair
     );
     assert_eq!(
-        write_pipeline_status(false, false, false, true, true, false),
+        write_pipeline_status(true, false, true, true, false),
         MemoryPipelineJobStatus::NeedsRepair
     );
     assert_eq!(
-        write_pipeline_status(true, true, true, true, true, true),
+        write_pipeline_status(true, true, true, true, true),
         MemoryPipelineJobStatus::Succeeded
     );
 }
@@ -67,20 +67,14 @@ fn write_trigger_persists_embedding_projection_before_vector_index() {
         .get_job(MemoryPipelineJobKind::ExplicitWrite, "memory:10")
         .unwrap()
         .expect("写入 job 应存在");
-    if cfg!(feature = "memory-vector-index") {
-        assert_eq!(job.status, MemoryPipelineJobStatus::Succeeded);
-        assert_eq!(report.pipeline_status, MemoryPipelineJobStatus::Succeeded);
-        assert!(!report.needs_repair);
-        let reopened = orchestrator
-            .vector_index()
-            .unwrap()
-            .expect("embedding 已启用");
-        assert!(reopened.contains_vector_id(10).unwrap());
-    } else {
-        assert_eq!(job.status, MemoryPipelineJobStatus::NeedsRepair);
-        assert_eq!(report.pipeline_status, MemoryPipelineJobStatus::NeedsRepair);
-        assert!(report.needs_repair);
-    }
+    assert_eq!(job.status, MemoryPipelineJobStatus::Succeeded);
+    assert_eq!(report.pipeline_status, MemoryPipelineJobStatus::Succeeded);
+    assert!(!report.needs_repair);
+    let reopened = orchestrator
+        .vector_index()
+        .unwrap()
+        .expect("embedding 已启用");
+    assert!(reopened.contains_vector_id(10).unwrap());
 }
 
 #[test]
@@ -105,7 +99,6 @@ fn write_trigger_rejects_embedding_without_model_ref() {
     assert!(format!("{error:?}").contains("embedding 必须携带模型引用"));
 }
 
-#[cfg(feature = "memory-vector-index")]
 #[test]
 fn write_trigger_returns_needs_repair_when_vector_index_is_unavailable() {
     let temp = axon_test_support::test_temp_dir();
@@ -330,11 +323,7 @@ fn merged_duplicate_writes_derived_projections_and_reports_their_status() {
 
     assert!(merged.merged_existing, "同内容引用必须走合并");
     assert_eq!(merged.duplicate_memory_id, Some(MemoryId(70)));
-    assert_eq!(
-        merged.text_index_written,
-        cfg!(feature = "memory-text-index"),
-        "合并必须真的重写文本投影"
-    );
+    assert!(merged.text_index_written, "合并必须真的重写文本投影");
     assert!(
         merged.vector_projection_written,
         "合并必须真的重写向量投影，而不是硬编码 false"
@@ -347,13 +336,8 @@ fn merged_duplicate_writes_derived_projections_and_reports_their_status() {
         .expect("合并记录的向量投影必须存在");
     assert_eq!(projection.memory_id, MemoryId(70));
     assert_eq!(projection.embedding_hash, memory_embedding_hash(&embedding));
-    if cfg!(feature = "memory-vector-index") {
-        assert_eq!(merged.pipeline_status, MemoryPipelineJobStatus::Succeeded);
-        assert!(!merged.needs_repair);
-    } else {
-        assert_eq!(merged.pipeline_status, MemoryPipelineJobStatus::NeedsRepair);
-        assert!(merged.needs_repair, "缺向量索引时必须如实标成待修复");
-    }
+    assert_eq!(merged.pipeline_status, MemoryPipelineJobStatus::Succeeded);
+    assert!(!merged.needs_repair);
     let job = MemoryPipelineStateStore::open(orchestrator.config())
         .unwrap()
         .get_job(MemoryPipelineJobKind::ExplicitWrite, "memory:71")

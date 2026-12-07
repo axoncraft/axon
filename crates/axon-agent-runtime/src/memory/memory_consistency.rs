@@ -168,9 +168,6 @@ fn text_index_drift(
     recallable: &[crate::MemorySqliteRecord],
     checked_records: usize,
 ) -> (usize, bool) {
-    if !cfg!(feature = "memory-text-index") {
-        return (0, false);
-    }
     match text_index_missing_count(input, recallable, checked_records) {
         Ok(missing_records) => (missing_records, false),
         Err(_) => (0, true),
@@ -191,9 +188,6 @@ fn orphan_text_document_count(
     input: &MemoryPhysicalConsistencyCheckInput<'_>,
     limit: usize,
 ) -> usize {
-    if !cfg!(feature = "memory-text-index") {
-        return 0;
-    }
     let Ok(index) = input.orchestrator.text_index() else {
         return 0;
     };
@@ -226,9 +220,6 @@ fn vector_index_drift(
     recallable: &[crate::MemorySqliteRecord],
     checked_records: usize,
 ) -> VectorIndexDrift {
-    if !cfg!(feature = "memory-vector-index") {
-        return VectorIndexDrift::default();
-    }
     let vector_ids = recallable
         .iter()
         .take(checked_records)

@@ -61,7 +61,7 @@
 | 行内代码 | `--color-code-inline` | `#F1F1F3` | | `#1E2430` | |
 | 成功浅底 | `--color-ok-soft` | `rgba(34, 197, 94, 0.14)` | | `rgba(34, 197, 94, 0.18)` | |
 
-全表承载文字的最低值均大于 4.5，满足正文 AA。`--color-text-caption`、`--color-text-link`、`--color-ok-ink`、`--color-gold-ink`、`--color-skill-ink` 全部纳入 `tools/verify-ui-contract.ps1` 的 AA 校验清单。
+全表承载文字的最低值均大于 4.5，满足正文 AA。`--color-text-caption`、`--color-text-link`、`--color-ok-ink`、`--color-gold-ink`、`--color-skill-ink` 全部纳入 `tools/check-ui-contract.py` 的 AA 校验清单。
 
 ### 0.3 排版阶梯
 
@@ -152,7 +152,7 @@
 
 **门禁。**
 
-对比度按主题逐套校验：每个主题都必须声明画布与卡片两档底色，每个承载文字的令牌都要在两档底色上过正文 AA。新增主题时，`tools/verify-ui-contract.ps1` 会自动把它纳入校验，不需要改脚本。
+对比度按主题逐套校验：每个主题都必须声明画布与卡片两档底色，每个承载文字的令牌都要在两档底色上过正文 AA。新增主题时，`tools/check-ui-contract.py` 会自动把它纳入校验，不需要改脚本。
 
 ### 0.8 系统材质与窗口光学
 
@@ -386,7 +386,7 @@
 | `--color-skill-ink` 对 `surface`（技能指令高亮） | 6.39 | | | |
 | `--color-skill-ink` 对 `--color-bubble`（用户气泡里的技能指令） | 5.73 | | | |
 
-全表承载文字的最低值 4.5，满足正文 AA 的 4.5。任何新增前景与底色的组合都必须补入本表并实算达标；`--color-gold-ink` 与 `--color-skill-ink` 都已纳入 `tools/verify-ui-contract.ps1` 的对比度校验清单（后者按白底与用户气泡底各校一次）。
+全表承载文字的最低值 4.5，满足正文 AA 的 4.5。任何新增前景与底色的组合都必须补入本表并实算达标；`--color-gold-ink` 与 `--color-skill-ink` 都已纳入 `tools/check-ui-contract.py` 的对比度校验清单（后者按白底与用户气泡底各校一次）。
 
 ---
 

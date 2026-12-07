@@ -2,7 +2,7 @@
 """编译期 lint 豁免检查。
 
 扫描 Rust 源码中的 `#![allow(...)]` 与 `#[allow(...)]`，只放行在
-`tools/lint-allow-allowlist.txt` 中显式登记且带理由的条目。
+`tools/lint-allowlist.txt` 中显式登记且带理由的条目。
 
 设计约束：
 - fail-closed：未登记的豁免一律失败，不返回模糊的「未发现问题」。
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCAN_ROOTS = ("crates", "apps", "tools")
 SKIP_SEGMENTS = ("/target/", "/node_modules/", "/.git/")
 ALLOW_PATTERN = re.compile(r"^\s*#!?\[\s*allow\s*\(([^)]*)\)")
-ALLOWLIST_PATH = Path(__file__).resolve().parent / "lint-allow-allowlist.txt"
+ALLOWLIST_PATH = Path(__file__).resolve().parent / "lint-allowlist.txt"
 
 # Windows runner 的 stdout 默认使用 cp1252，直接打印中文会抛 UnicodeEncodeError。
 # 显式切到 UTF-8，使三平台输出一致，且不因 runner 的 locale 设置而失败。
@@ -105,7 +105,7 @@ def main() -> int:
         print("发现未登记的编译期 lint 豁免：", file=sys.stderr)
         print("\n".join(unregistered), file=sys.stderr)
         print(
-            "处理方式：消除豁免；确属必要时在 tools/lint-allow-allowlist.txt 登记并写明理由。",
+            "处理方式：消除豁免；确属必要时在 tools/lint-allowlist.txt 登记并写明理由。",
             file=sys.stderr,
         )
         return 1
@@ -113,7 +113,7 @@ def main() -> int:
     if stale:
         print("白名单存在过期条目（源码中已无对应豁免）：", file=sys.stderr)
         print("\n".join(stale), file=sys.stderr)
-        print("处理方式：从 tools/lint-allow-allowlist.txt 删除这些条目。", file=sys.stderr)
+        print("处理方式：从 tools/lint-allowlist.txt 删除这些条目。", file=sys.stderr)
         return 1
 
     print(

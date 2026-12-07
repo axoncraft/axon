@@ -15,12 +15,6 @@ axon-process = { path = "../axon-process" }
 axon-test-support = { path = "../axon-test-support" }
 tempfile.workspace = true
 
-[features]
-default = []
-memory-text-index = ["axon-memory/memory-text-index"]
-memory-vector-index = ["axon-memory/memory-vector-index"]
-memory-indexes = ["memory-text-index", "memory-vector-index"]
-
 [lib]
 path = "src/lib.rs"
 doctest = false

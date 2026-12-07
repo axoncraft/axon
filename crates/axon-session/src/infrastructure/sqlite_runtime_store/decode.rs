@@ -5,7 +5,7 @@
 //! 用户看不懂，排查也只能靠猜。
 //!
 //! 统一走这里：**对外只给一句人话**，字段名与原始取值写日志并留在 `Debug` 里。
-//! `tools/verify-architecture.py` 有一条门禁禁止运行态库里再出现 `InvalidQuery`。
+//! `tools/check-architecture.py` 有一条门禁禁止运行态库里再出现 `InvalidQuery`。
 
 use std::fmt;
 

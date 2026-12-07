@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""桌面端 UI 契约门禁的跨平台实现。
+"""桌面端与移动端 UI 契约门禁的跨平台实现。
 
-Windows 由 verify-ui-contract.ps1 薄壳调用，Linux 直接以 python3 运行，
-两端共用同一份判定逻辑，避免双实现漂移。
+直接以 python3 / python 运行（tools/check-ui-contract.py）。
 """
 
 from __future__ import annotations

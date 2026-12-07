@@ -263,9 +263,18 @@ impl LeaseStore {
         transaction.commit().map_err(storage)
     }
 
-    /// 续租：只有「同一代际 + 仍持有租约 + 尚未过期」的行才会被推进。
+    /// 续租：同一代际的行会被推进；行仍属本代际时，过期也允许重新领取。
     ///
     /// `upgrade_requested` 必须放行：排空中的 Host 仍在跑存量工作，租约断了就没人能收口。
+    ///
+    /// 过期要分两种，必须区别对待（2026-12-07 现场：租约到期 16:29:16.401，停摆
+    /// 16:29:16.517）：
+    /// - 行还在、`generation` 也没变：这是**本代际只是晚了一拍**（续租线程被整机资源
+    ///   压制，或它在过期之后才被调度）。重新领取即可自愈，不能升级成终态。
+    /// - 行不存在或 `generation` 已被覆盖：真的被另一个 Host 接管，`Rejected` 是唯一终态。
+    ///
+    /// 第二跳因此只按 `host_id + generation` 定位，不再要求未过期；被接管的老代际
+    /// `generation` 不匹配，或者已被 `claim` 改成 `stopped`，仍然拿不到 `Renewed`。
     pub(super) fn renew(
         &self,
         host: &DaemonHostRecord,
@@ -274,7 +283,7 @@ impl LeaseStore {
     ) -> Result<RenewOutcome, RuntimeStoreError> {
         let connection = self.connection()?;
         Self::ensure_schema_on(&connection)?;
-        let changed = connection
+        let advanced = connection
             .execute(
                 "UPDATE host_lease SET lease_expires_at_ms=?1,updated_at_ms=?2 \
                  WHERE host_id=?3 AND generation=?4 AND state IN (?5,?6) \
@@ -289,7 +298,25 @@ impl LeaseStore {
                 ],
             )
             .map_err(storage)?;
-        Ok(if changed == 0 {
+        if advanced > 0 {
+            return Ok(RenewOutcome::Renewed);
+        }
+        // 只放过「本代际 + 仍活跃」的过期行：被接管的一代 generation 已变或 state 已改。
+        let revived = connection
+            .execute(
+                "UPDATE host_lease SET lease_expires_at_ms=?1,updated_at_ms=?2 \
+                 WHERE host_id=?3 AND generation=?4 AND state IN (?5,?6)",
+                params![
+                    i64_value(expires_at_ms)?,
+                    i64_value(now_ms)?,
+                    host.host_id.as_str(),
+                    host.generation,
+                    HOST_STATE_RUNNING,
+                    HOST_STATE_UPGRADE_REQUESTED,
+                ],
+            )
+            .map_err(storage)?;
+        Ok(if revived == 0 {
             RenewOutcome::Rejected
         } else {
             RenewOutcome::Renewed
@@ -523,20 +550,34 @@ mod lease_store_tests {
         );
     }
 
-    /// 已经过期的行不能靠续租复活：条件里要求 `lease_expires_at_ms > 本次续租时刻`。
+    /// 过期行只对**同代际**复活：同样的过期状态，被接管的一代必须仍然是 `Rejected`。
+    ///
+    /// 「晚了一拍」与「被接管」在旧实现里被合并成同一个终态，导致一次调度饥饿就能让
+    /// 整机自我退出（2026-12-07 现场）。
     #[test]
-    fn an_expired_row_cannot_be_revived_by_renewing() {
+    fn an_expired_row_revives_only_for_the_same_generation() {
         let store = store();
         let host = lease_host("host-a", "gen-1");
         store.claim(&host, 0).expect("领取");
 
         assert_eq!(
             store.renew(&host, 2_000, 1_000).expect("刚好到期"),
-            RenewOutcome::Rejected
+            RenewOutcome::Renewed,
+            "本代际只是晚了一拍，必须自愈而不是终态"
         );
         assert_eq!(
             store.renew(&host, 2_000, 999).expect("到期前一毫秒"),
             RenewOutcome::Renewed
+        );
+
+        let stale = DaemonHostRecord {
+            generation: "gen-0".to_owned(),
+            ..host
+        };
+        assert_eq!(
+            store.renew(&stale, 3_000, 2_500).expect("被换代的代际"),
+            RenewOutcome::Rejected,
+            "被接管的一代不得靠过期复活"
         );
     }
 

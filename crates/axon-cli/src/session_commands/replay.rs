@@ -1,6 +1,5 @@
 use std::{fmt::Write as _, path::Path};
 
-#[cfg(feature = "tui")]
 use axon_tui_runtime::AgentPaneTurnEventStoreRuntime;
 use serde::Serialize;
 
@@ -166,21 +165,13 @@ fn render_turns(stdout: &mut String, report: &SessionReplayReport) {
 }
 
 fn read_optional_ui_turn_events(config_path: &Path) -> usize {
-    #[cfg(not(feature = "tui"))]
-    {
-        let _ = config_path;
-        0
-    }
-    #[cfg(feature = "tui")]
-    {
-        let Ok(axon_root) = crate::runtime_paths::runtime_axon_root_path(config_path) else {
-            return 0;
-        };
-        AgentPaneTurnEventStoreRuntime::read_records(
-            AgentPaneTurnEventStoreRuntime::resolve_store_path(axon_root),
-        )
-        .map_or(0, |records| {
-            records.iter().map(|record| record.turn_events.len()).sum()
-        })
-    }
+    let Ok(axon_root) = crate::runtime_paths::runtime_axon_root_path(config_path) else {
+        return 0;
+    };
+    AgentPaneTurnEventStoreRuntime::read_records(
+        AgentPaneTurnEventStoreRuntime::resolve_store_path(axon_root),
+    )
+    .map_or(0, |records| {
+        records.iter().map(|record| record.turn_events.len()).sum()
+    })
 }

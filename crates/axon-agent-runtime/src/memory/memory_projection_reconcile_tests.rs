@@ -124,17 +124,9 @@ fn orphan_projection_and_text_residue_are_detected_and_pruned() {
         })
         .unwrap();
     assert_eq!(repair.orphan_projections_pruned, 1, "孤儿投影必须被清理");
-    // 文本文档的孤儿清理只在启用文本索引特性时存在：默认特性下这条路径不运行，
-    // 断言必须跟着特性走，否则单跑本 crate 会稳定失败（--workspace 因特性统一而通过）。
-    #[cfg(feature = "memory-text-index")]
     assert!(
         repair.orphan_text_documents_pruned >= 1,
         "孤儿文本文档必须被清理"
-    );
-    #[cfg(not(feature = "memory-text-index"))]
-    assert_eq!(
-        repair.orphan_text_documents_pruned, 0,
-        "未启用文本索引时不存在文本文档清理路径"
     );
 
     // 修复窗口只有 1 条记录，但物理向量索引是全量替换语义：

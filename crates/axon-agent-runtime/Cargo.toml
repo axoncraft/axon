@@ -118,12 +118,6 @@ tree-sitter-xml.workspace = true
 tree-sitter-yaml.workspace = true
 tree-sitter-zig.workspace = true
 
-[features]
-default = []
-memory-text-index = ["axon-memory/memory-text-index", "axon-memory-write/memory-text-index"]
-memory-vector-index = ["axon-memory/memory-vector-index", "axon-memory-write/memory-vector-index"]
-memory-indexes = ["memory-text-index", "memory-vector-index"]
-
 [lib]
 path = "src/lib.rs"
 doctest = false

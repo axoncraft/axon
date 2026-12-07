@@ -1,7 +1,7 @@
 /*
  * 语音配置 DTO 与写入入参：与 `[voice]` 段一一对应，安全边界对齐供应商档案。
  *
- * 单独成册的原因有两条：`types.ts` 受 700 行上限约束（tools/verify-architecture.ps1），
+ * 单独成册的原因有两条：`types.ts` 受 700 行上限约束（tools/check-architecture.py），
  * 而语音配置与模型管理同构，独立成篇更便于对照维护。
  */
 

@@ -17,10 +17,9 @@ mod daemon_commands;
 mod daemon_health_snapshot;
 mod daemon_host_runner_voice;
 mod display_units;
-#[cfg(all(test, feature = "tui"))]
+#[cfg(test)]
 #[path = "tests/doctor_cli_tests.rs"]
 mod doctor_cli_tests;
-#[cfg(feature = "tui")]
 #[path = "runtime/doctor_receipts.rs"]
 mod doctor_receipts;
 pub mod documents_http_adapter;
@@ -205,11 +204,7 @@ pub use gateway_key_commands::{
     GatewayCommand, GatewayKeyCommand, GatewayKeyCreateCommand, GatewayKeyRevokeCommand,
     GatewayKeySubcommand, GatewaySubcommand,
 };
-#[cfg(feature = "tui")]
 use interactive_tui::run_doctor;
-#[cfg(not(feature = "tui"))]
-use interactive_tui::run_doctor_without_terminal;
-#[cfg(feature = "tui")]
 pub use interactive_tui::{DoctorCheck, DoctorReport, DoctorStatus};
 use lsp_commands::run_lsp;
 pub use management_args::{
@@ -323,12 +318,7 @@ fn run_parsed_cli_internal(
             cli.global.config.as_deref(),
             cli.global.cwd.as_deref(),
         ),
-        #[cfg(feature = "tui")]
         Some(AxonCommand::Doctor(command)) => run_doctor(command, cli.global.format),
-        #[cfg(not(feature = "tui"))]
-        Some(AxonCommand::Doctor(command)) => {
-            run_doctor_without_terminal(command, cli.global.format)
-        }
         Some(AxonCommand::Completion(command)) => run_completion(command),
         Some(AxonCommand::Upgrade(command)) => {
             run_upgrade(command, command.format.unwrap_or(cli.global.format))

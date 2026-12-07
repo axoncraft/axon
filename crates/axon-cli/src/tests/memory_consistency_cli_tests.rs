@@ -7,9 +7,7 @@ use axon_agent_runtime::{
     MemoryConfig as AxonMemoryConfig, MemoryOrchestrator, MemorySqliteRecord, MemoryTextDocument,
     MemoryVectorDocument, MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION,
 };
-use axon_config::{AxonConfig, ConfigLoader};
-#[cfg(feature = "memory-vector-index")]
-use axon_config::{ModelConfig, ProviderConfig};
+use axon_config::{AxonConfig, ConfigLoader, ModelConfig, ProviderConfig};
 use axon_domain::{
     CellId, MemoryCandidateId, MemoryId, MemoryKind, MemoryRecord, MemorySourceOrigin,
     MemorySourceTrace, MemoryState, SessionId,
@@ -37,18 +35,12 @@ fn memory_consistency_checks_and_repairs_physical_projection_drift() {
     assert_eq!(check_body["check"]["sqliteRecallableRecords"], 2);
     assert_eq!(check_body["check"]["checkedRecords"], 2);
     assert_eq!(check_body["check"]["probeBudgetRecords"], 8);
-    assert_eq!(
-        check_body["check"]["textIndexMissingRecords"],
-        expected_text_index_missing_records(1)
-    );
+    assert_eq!(check_body["check"]["textIndexMissingRecords"], 1);
     assert_eq!(check_body["check"]["textIndexUnreadable"], false);
-    assert_eq!(
-        check_body["check"]["repairRecommended"],
-        cfg!(feature = "memory-text-index")
-    );
+    assert_eq!(check_body["check"]["repairRecommended"], true);
     assert_eq!(
         check_body["check"]["operatorAction"],
-        expected_consistency_action()
+        "run_memory_consistency_repair"
     );
     assert_eq!(check_body["repair"], Value::Null);
     assert!(!check_result.stdout.contains("secret-source-summary"));
@@ -58,27 +50,19 @@ fn memory_consistency_checks_and_repairs_physical_projection_drift() {
     let repair_body: Value =
         serde_json::from_str(&repair_result.stdout).expect("memory consistency repair 应输出 JSON");
 
-    assert_eq!(
-        repair_body["status"],
-        expected_consistency_status_after_repair()
-    );
+    assert_eq!(repair_body["status"], "memory_consistency_repaired");
     assert_eq!(repair_body["check"]["textIndexMissingRecords"], 0);
     assert_eq!(repair_body["check"]["textIndexUnreadable"], false);
     assert_eq!(repair_body["check"]["repairRecommended"], false);
     assert_eq!(repair_body["check"]["operatorAction"], "none");
-    if cfg!(feature = "memory-text-index") {
-        assert_eq!(repair_body["repair"]["textIndexRebuilt"], 2);
-        assert_eq!(repair_body["repair"]["refOnly"], true);
-        assert_eq!(repair_body["repair"]["remoteWriteAllowed"], false);
-    } else {
-        assert_eq!(repair_body["repair"], Value::Null);
-    }
+    assert_eq!(repair_body["repair"]["textIndexRebuilt"], 2);
+    assert_eq!(repair_body["repair"]["refOnly"], true);
+    assert_eq!(repair_body["repair"]["remoteWriteAllowed"], false);
     assert!(!repair_result.stdout.contains("secret-source-summary"));
     let _ = fs::remove_dir_all(root);
 }
 
 #[test]
-#[cfg(feature = "memory-vector-index")]
 fn memory_consistency_repairs_vector_index_from_embedding_projection() {
     let root = test_root("consistency-corrupt-hnsw");
     let config_path = write_embedding_config(&root);
@@ -120,7 +104,6 @@ fn memory_consistency_repairs_vector_index_from_embedding_projection() {
 }
 
 #[test]
-#[cfg(feature = "memory-text-index")]
 fn memory_consistency_repairs_unreadable_text_index_from_sqlite_authority() {
     let root = test_root("consistency-corrupt-text");
     let config_path = write_config(&root);
@@ -179,30 +162,6 @@ fn consistency_cli(config_path: &Path, repair: bool) -> AxonCli {
     AxonCli::parse_from_args(args)
 }
 
-const fn expected_text_index_missing_records(indexed_expected: usize) -> usize {
-    if cfg!(feature = "memory-text-index") {
-        indexed_expected
-    } else {
-        0
-    }
-}
-
-const fn expected_consistency_action() -> &'static str {
-    if cfg!(feature = "memory-text-index") {
-        "run_memory_consistency_repair"
-    } else {
-        "none"
-    }
-}
-
-const fn expected_consistency_status_after_repair() -> &'static str {
-    if cfg!(feature = "memory-text-index") {
-        "memory_consistency_repaired"
-    } else {
-        "memory_consistency_ready"
-    }
-}
-
 fn seed_sqlite_only_and_partial_text_records(root: &Path) {
     let config =
         AxonMemoryConfig::from_config_dir(root, false, MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION)
@@ -233,7 +192,6 @@ fn seed_sqlite_only_and_partial_text_records(root: &Path) {
         .expect("indexed memory 文本索引应可写入");
 }
 
-#[cfg(feature = "memory-vector-index")]
 fn seed_vector_projection_records(root: &Path) {
     let config =
         AxonMemoryConfig::from_config_dir(root, true, MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION)
@@ -271,7 +229,6 @@ fn seed_vector_projection_records(root: &Path) {
         .expect("HNSW 初始向量应可写入");
 }
 
-#[cfg(feature = "memory-vector-index")]
 fn projection_embedding() -> Vec<f32> {
     let mut embedding = vec![0.0; MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION];
     embedding[0] = 1.0;
@@ -312,7 +269,6 @@ fn sqlite_record(id: MemoryId, content_ref: &str) -> MemorySqliteRecord {
     }
 }
 
-#[cfg(feature = "memory-vector-index")]
 fn write_embedding_config(root: &Path) -> PathBuf {
     fs::create_dir_all(root).expect("测试配置目录应可创建");
     let mut config = AxonConfig::default();

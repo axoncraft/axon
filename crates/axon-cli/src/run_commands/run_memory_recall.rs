@@ -176,13 +176,10 @@ fn memory_recall_status(mode: MemoryRetrievalMode, embedding_status: &'static st
         MemoryRetrievalMode::Hybrid if embedding_status == MEMORY_QUERY_EMBEDDING_GENERATED => {
             MEMORY_RECALL_STATUS_HYBRID
         }
-        MemoryRetrievalMode::Hybrid if cfg!(feature = "memory-text-index") => {
+        MemoryRetrievalMode::Hybrid | MemoryRetrievalMode::TextFallback => {
             MEMORY_RECALL_STATUS_TEXT_FALLBACK
         }
-        MemoryRetrievalMode::Hybrid | MemoryRetrievalMode::CoreFallback => {
-            MEMORY_RECALL_STATUS_CORE_FALLBACK
-        }
-        MemoryRetrievalMode::TextFallback => MEMORY_RECALL_STATUS_TEXT_FALLBACK,
+        MemoryRetrievalMode::CoreFallback => MEMORY_RECALL_STATUS_CORE_FALLBACK,
     }
 }
 

@@ -39,7 +39,7 @@ axon-rustls-provider = { path = "../axon-rustls-provider" }
 axon-session = { path = "../axon-session" }
 axon-session-runtime = { path = "../axon-session-runtime" }
 axon-time = { path = "../axon-time" }
-axon-tui-runtime = { path = "../axon-tui-runtime", optional = true }
+axon-tui-runtime = { path = "../axon-tui-runtime" }
 axon-tunnel-host = { path = "../axon-tunnel-host" }
 axon-tunnel-protocol.workspace = true
 async-trait = "0.1"
@@ -69,15 +69,6 @@ unicode-width.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-
-[features]
-default = ["tui", "memory-indexes"]
-memory-text-index = ["axon-agent-runtime/memory-text-index", "axon-memory-read/memory-text-index"]
-memory-vector-index = ["axon-agent-runtime/memory-vector-index", "axon-memory-read/memory-vector-index"]
-memory-indexes = ["memory-text-index", "memory-vector-index"]
-tui = [
-    "dep:axon-tui-runtime",
-]
 
 [lib]
 path = "src/lib.rs"

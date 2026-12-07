@@ -1,6 +1,7 @@
+//! 输出过滤语言覆盖、Token 节省区间与耗时验收。
+
 use std::time::{Duration, Instant};
 
-use axon_display::format_duration_millis_compact;
 use axon_output_filter::{
     OutputFilter, lsp_symbol_filter::LspFilterLevel, regex_fallback::Language,
 };
@@ -10,60 +11,42 @@ const MIN_LSP_SUPPORT_PERCENT: usize = 80;
 const LSP_FILTER_MAX: Duration = Duration::from_millis(100);
 const REGEX_FILTER_MAX: Duration = Duration::from_millis(5);
 
-fn main() {
-    let report = AcceptanceReport {
-        lsp_support_percent: lsp_support_percent(),
-        regex_language_count: regex_language_count(),
-        aggressive_read_savings: aggressive_read_savings(),
-        lsp_filter_elapsed: timed(|| {
-            let _ = OutputFilter
-                .filter_code(
-                    rust_large_sample(),
-                    Language::Rust,
-                    LspFilterLevel::Aggressive,
-                )
-                .expect("aggressive 过滤应成功");
-        }),
-        regex_filter_elapsed: timed(|| {
-            let _ = axon_output_filter::regex_fallback::RegexFallbackFilter
-                .filter_minimal(rust_large_sample(), Language::Rust);
-        }),
-    };
-    report.assert_passed();
-    println!("{}", report.summary());
-}
+#[test]
+fn output_filter_acceptance_meets_language_savings_and_latency_contract() {
+    let lsp_support_percent = lsp_support_percent();
+    let regex_language_count = regex_language_count();
+    let aggressive_read_savings = aggressive_read_savings();
+    let lsp_filter_elapsed = timed(|| {
+        let _ = OutputFilter
+            .filter_code(
+                rust_large_sample(),
+                Language::Rust,
+                LspFilterLevel::Aggressive,
+            )
+            .expect("aggressive 过滤应成功");
+    });
+    let regex_filter_elapsed = timed(|| {
+        let _ = axon_output_filter::regex_fallback::RegexFallbackFilter
+            .filter_minimal(rust_large_sample(), Language::Rust);
+    });
 
-struct AcceptanceReport {
-    lsp_support_percent: usize,
-    regex_language_count: usize,
-    aggressive_read_savings: u8,
-    lsp_filter_elapsed: Duration,
-    regex_filter_elapsed: Duration,
-}
-
-impl AcceptanceReport {
-    fn assert_passed(&self) {
-        assert!(self.lsp_support_percent > MIN_LSP_SUPPORT_PERCENT);
-        assert!(self.regex_language_count >= COMMON_LANGUAGE_COUNT);
-        assert!((60..=90).contains(&self.aggressive_read_savings));
-        assert!(self.lsp_filter_elapsed < LSP_FILTER_MAX);
-        assert!(self.regex_filter_elapsed < REGEX_FILTER_MAX);
-    }
-
-    fn summary(&self) -> String {
-        format!(
-            "output-filter acceptance OK: lsp_support={}%, regex_languages={}, read_savings={}%, lsp={}, regex={}",
-            self.lsp_support_percent,
-            self.regex_language_count,
-            self.aggressive_read_savings,
-            format_elapsed(self.lsp_filter_elapsed),
-            format_elapsed(self.regex_filter_elapsed)
-        )
-    }
-}
-
-fn format_elapsed(duration: Duration) -> String {
-    format_duration_millis_compact(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+    assert!(
+        lsp_support_percent > MIN_LSP_SUPPORT_PERCENT,
+        "lsp_support_percent={lsp_support_percent}"
+    );
+    assert_eq!(regex_language_count, COMMON_LANGUAGE_COUNT);
+    assert!(
+        (60..=90).contains(&aggressive_read_savings),
+        "aggressive_read_savings={aggressive_read_savings}"
+    );
+    assert!(
+        lsp_filter_elapsed < LSP_FILTER_MAX,
+        "lsp_filter_elapsed={lsp_filter_elapsed:?}"
+    );
+    assert!(
+        regex_filter_elapsed < REGEX_FILTER_MAX,
+        "regex_filter_elapsed={regex_filter_elapsed:?}"
+    );
 }
 
 fn lsp_support_percent() -> usize {

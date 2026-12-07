@@ -47,7 +47,6 @@ members = [
     "crates/axon-desktop",
     "crates/axon-mobile",
     "crates/axon-webview2-failure",
-    "tools/output-filter-acceptance",
 ]
 resolver = "2"
 

@@ -225,7 +225,6 @@ fn merge_duplicate_record(
         write_vector_projection(orchestrator, merged_memory_id, input, vector_id);
     let vector_index_written = write_vector_index(orchestrator, input.embedding.clone(), vector_id);
     let pipeline_status = write_pipeline_status(
-        cfg!(feature = "memory-text-index"),
         text_index_written,
         vector_write_required(input),
         vector_projection_written,
@@ -273,7 +272,6 @@ fn write_new_record(
         write_vector_projection(orchestrator, input.memory_id, input, vector_id);
     let vector_index_written = write_vector_index(orchestrator, input.embedding.clone(), vector_id);
     let pipeline_status = write_pipeline_status(
-        cfg!(feature = "memory-text-index"),
         text_index_written,
         vector_write_required(input),
         vector_projection_written,
@@ -328,22 +326,20 @@ fn sqlite_record(
 }
 
 fn write_text_index(orchestrator: &MemoryOrchestrator, record: &MemoryRecord) -> bool {
-    cfg!(feature = "memory-text-index")
-        && orchestrator
-            .text_index()
-            .and_then(|index| index.upsert_document(&text_document(record)))
-            .is_ok()
+    orchestrator
+        .text_index()
+        .and_then(|index| index.upsert_document(&text_document(record)))
+        .is_ok()
 }
 
 const fn write_pipeline_status(
-    text_write_required: bool,
     text_index_written: bool,
     vector_write_required: bool,
     vector_projection_written: bool,
     vector_index_written: bool,
     supersession_projection_ready: bool,
 ) -> MemoryPipelineJobStatus {
-    if (text_write_required && !text_index_written)
+    if !text_index_written
         || (vector_write_required && (!vector_projection_written || !vector_index_written))
         || !supersession_projection_ready
     {
@@ -362,9 +358,6 @@ fn write_vector_index(
     embedding: Option<Vec<f32>>,
     vector_id: Option<i64>,
 ) -> bool {
-    if !cfg!(feature = "memory-vector-index") {
-        return false;
-    }
     let (Some(embedding), Some(vector_id)) = (embedding, vector_id) else {
         return false;
     };
@@ -501,17 +494,15 @@ fn persist_record(
         .iter()
         .filter_map(|predecessor| predecessor.vector_id)
         .collect::<Vec<_>>();
-    let text_index_pruned = !cfg!(feature = "memory-text-index")
-        || orchestrator
-            .text_index()
-            .and_then(|index| index.delete_documents(&memory_ids))
-            .is_ok();
+    let text_index_pruned = orchestrator
+        .text_index()
+        .and_then(|index| index.delete_documents(&memory_ids))
+        .is_ok();
     let vector_projection_pruned = orchestrator
         .vector_projection_store()
         .and_then(|store| store.delete_projections_by_memory_ids(&memory_ids))
         .is_ok();
-    let vector_index_pruned = !cfg!(feature = "memory-vector-index")
-        || vector_ids.is_empty()
+    let vector_index_pruned = vector_ids.is_empty()
         || orchestrator
             .vector_index()
             .and_then(|index| {

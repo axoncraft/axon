@@ -6,7 +6,7 @@
 
 ## 1. 项目架构与 Crate 布局
 
-Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon-*` crate 与 1 个独立验收工具，共 42 个 workspace member。系统严格遵循**洋葱架构（Onion Architecture）**设计范式；核心领域层 `axon-domain` 不依赖 CLI、TUI、Provider、数据库、异步 Runtime 或文件系统等基础设施实现，边界由 Cargo manifest 与架构守卫共同约束。
+Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon-*` crate。系统严格遵循**洋葱架构（Onion Architecture）**设计范式；核心领域层 `axon-domain` 不依赖 CLI、TUI、Provider、数据库、异步 Runtime 或文件系统等基础设施实现，边界由 Cargo manifest 与架构守卫共同约束。
 
 按依赖方向由外向内分层，完整清单以根 `Cargo.toml` 的 `[workspace].members` 为准：
 
@@ -62,9 +62,6 @@ Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon
 测试支持
   axon-fixtures            测试 Fixture 与确定性样例
   axon-test-support        测试临时产物隔离设施（仅 dev-dependencies）
-
-独立验收工具
-  tools/output-filter-acceptance   输出过滤率回归
 ```
 
 ---
@@ -86,14 +83,14 @@ Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon
 | 校验项 | 命令 | 说明 |
 |---|---|---|
 | **代码格式** | `cargo fmt --all --check` | 验证 Rust 源码风格 |
-| **编译检查** | `cargo check --workspace --all-targets` | 全平台源码及测试目标编译通过 |
-| **静态分析** | `cargo clippy --workspace --all-targets -- -D warnings` | 全工作区零警告 |
-| **单元与集成测试** | `cargo test --workspace` | 全模块自动化功能测试 |
-| **架构合规性** | `pwsh -File tools/verify-architecture.ps1` | 校验洋葱分层、命名一致性、单文件 ≤ 700 行 |
-| **文档与链接** | `pwsh -File tools/verify-docs.ps1` | 校验全仓 Markdown 零坏链、UTF-8 without BOM |
-| **桌面 UI 契约** | `pwsh -File tools/verify-ui-contract.ps1` | 校验无破折号、无全局滚动监听、动效与令牌合规 |
-| **编译期 lint 豁免** | `python tools/check_no_lint_allows.py` | 未登记的 `#[allow(...)]` 与 `#![allow(...)]` 一律失败，白名单见 `tools/lint-allow-allowlist.txt` |
-| **门禁隔离运行** | `pwsh -File tools/run-full-gates.ps1` | 在临时 `USERPROFILE`/`HOME` 与临时运行态根里执行测试与性能测量，并校验真实 daemon 存活；凡是会执行代码的门禁一律走这个入口，直接裸跑 `cargo test` 会与运行中的 daemon 抢租约 |
+| **静态分析（含类型检查）** | `cargo clippy --workspace --all-targets -- -D warnings` | 全工作区零警告。不再单跑 `cargo check`：clippy 内部就是用 clippy-driver 跑一遍 check 再叠加 lint，两者产物因编译器不同无法复用，单跑 check 只会多编一遍 |
+| **单元与集成测试** | `cargo test --workspace` | 全模块自动化功能测试。本地门禁只跑变更 crate；CI 的 Linux 腿跑全量，Windows / macOS 腿只跑含平台条件编译的 15 个 crate |
+| **架构合规性** | `python tools/check-architecture.py` | 校验洋葱分层、命名一致性、单文件 ≤ 700 行 |
+| **文档与链接** | `python tools/check-docs.py` | 校验全仓 Markdown 零坏链、UTF-8 without BOM 与产品文档清洁度 |
+| **版本一致性** | `python tools/check-versions.py` | 各 crate 版本与 Android versionCode 同源 |
+| **桌面 UI 契约** | `python tools/check-ui-contract.py` | 校验无破折号、无全局滚动监听、动效与令牌合规 |
+| **编译期 lint 豁免** | `python tools/check-lint-allows.py` | 未登记的 `#[allow(...)]` 与 `#![allow(...)]` 一律失败，白名单见 `tools/lint-allowlist.txt` |
+| **门禁隔离运行** | `pwsh -File tools/run-gates.ps1` | 在临时 `USERPROFILE`/`HOME` 与临时运行态根里执行测试与性能测量，并校验真实 daemon 存活；凡是会执行代码的门禁一律走这个入口，直接裸跑 `cargo test` 会与运行中的 daemon 抢租约。脚本启动前按逻辑核与当前可用内存算出编译与测试的并发预算（推导与参数见 `tools/gate-jobs.ps1`），取两者中更小的一档，避免把整机内存压穿反而拖停真实 daemon。性能契约默认不跑（需确定性构建，用 `-Perf` 显式触发） |
 
 ### 桌面端开发与构建（`crates/axon-desktop/ui`）
 

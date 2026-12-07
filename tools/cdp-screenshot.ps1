@@ -1,6 +1,6 @@
 # CDP 截图辅助：连接 WebView2 调试端口，截取当前可见视口并存成 PNG。
 #
-# 与 cdp-eval 同一套建连方式：每次调用独立建连、带超时，失败时输出 ERR: 行而不是抛异常。
+# 与 cdp-eval.ps1 同一套建连方式：每次调用独立建连、带超时，失败时输出 ERR: 行而不是抛异常。
 # 需要整页时传 -FullPage，脚本会先量 documentElement 的尺寸再截。
 param(
   [Parameter(Mandatory = $true)][string]$OutPath,

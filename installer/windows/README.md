@@ -42,7 +42,7 @@ wix build installer/windows/axon.wxs `
 前置二进制由以下命令产出：
 
 ```powershell
-cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target x86_64-pc-windows-msvc --all-features
+cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target x86_64-pc-windows-msvc
 ```
 
 本地构建未传版本参数时，脚本应从仓库根 `Cargo.toml` 的 `[workspace.package].version` 读取；发布构建使用 Git tag，并要求与该版本一致。

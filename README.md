@@ -214,8 +214,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # 5. 架构与文档门禁验证
-pwsh -File tools/verify-architecture.ps1
-pwsh -File tools/verify-docs.ps1
+python tools/check-architecture.py
+python tools/check-docs.py
 ```
 
 改动桌面端界面时，需在 `crates/axon-desktop/ui` 目录下追加前端门禁：
@@ -227,7 +227,7 @@ npm run lint
 npm test
 ```
 
-并在仓库根执行 `pwsh -File tools/verify-ui-contract.ps1`。桌面端二进制内嵌前端产物，必须先构建前端再构建 Rust。详细规范请参阅 [贡献指南](./CONTRIBUTING.md)。
+并在仓库根执行 `python tools/check-ui-contract.py`。桌面端二进制内嵌前端产物，必须先构建前端再构建 Rust。详细规范请参阅 [贡献指南](./CONTRIBUTING.md)。
 
 ## 参与贡献
 

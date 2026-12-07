@@ -68,7 +68,6 @@ fn coding_commands_are_top_level_and_planned() {
     assert_eq!(work.prompt.as_deref(), Some("work"));
 }
 
-#[cfg(feature = "tui")]
 #[test]
 fn no_subcommand_without_prompt_starts_agent_tui_entry() {
     let cli = AxonCli::parse_from_args(["axon", "--format", "json"]);
@@ -82,7 +81,6 @@ fn no_subcommand_without_prompt_starts_agent_tui_entry() {
     assert!(report["submittedPrompt"].is_null());
 }
 
-#[cfg(feature = "tui")]
 #[test]
 fn no_subcommand_with_prompt_prefills_agent_tui_entry() {
     let cli = AxonCli::parse_from_args(["axon", "--format", "json", "总结仓库"]);

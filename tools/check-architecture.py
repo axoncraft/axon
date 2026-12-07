@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-platform architecture, naming, and documentation verification."""
+"""Cross-platform architecture, naming, and runtime boundary verification."""
 
 from __future__ import annotations
 
@@ -10,8 +10,11 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_PARTS = {
@@ -34,6 +37,111 @@ SOURCE_DIRS = ("crates", "packages", "apps", "tools")
 STRING_LITERAL = re.compile(r'r#*".*?"#*|b?"(?:[^"\\]|\\.)*"', re.DOTALL)
 DASH = re.compile(r"[\u2013\u2014]")
 
+# 只允许 axon-config 与流式供应商解析白名单构造 config_invalid。
+CONFIG_INVALID_SYMBOL = "AxonError::config_invalid"
+CONFIG_INVALID_APPROVED = {
+    re.compile(r"^crates/axon-config/.*\.rs$"),
+    re.compile(r"^crates/axon-agent-runtime/src/provider/provider_stream_runner\.rs$"),
+}
+
+# 洋葱架构禁止依赖边界清单：各 crate 绝不允许引入越层依赖。
+FORBIDDEN_CRATE_DEPENDENCIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("axon-domain", ("axon-session", "axon-session-runtime", "axon-daemon", "axon-cli", "rusqlite", "tokio")),
+    ("axon-session-runtime", ("axon-cli",)),
+    ("axon-daemon", ("axon-cli",)),
+    ("axon-apply", ("axon-agent-runtime",)),
+    (
+        "axon-desktop",
+        (
+            "axon-cli",
+            "axon-daemon",
+            # 表现层必须经网关协议访问运行态，禁止直连会话子系统或运行态数据库。
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "rusqlite",
+            # 人格状态一律经网关读取，桌面端不得直接依赖人格 crate。
+            "axon-persona",
+        ),
+    ),
+    (
+        "axon-client-core",
+        (
+            "tauri",
+            "tauri-build",
+            "axon-cli",
+            "axon-daemon",
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "rusqlite",
+            "axon-persona",
+            "portable-pty",
+            "window-vibrancy",
+            "arboard",
+            "keyring",
+            "axon-tunnel-host",
+            "axon-relay",
+        ),
+    ),
+    (
+        "axon-tunnel-protocol",
+        (
+            "axon-daemon",
+            "axon-cli",
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "axon-client-core",
+            "tauri",
+            "tokio",
+            "axum",
+            "rusqlite",
+        ),
+    ),
+    (
+        "axon-relay",
+        (
+            "axon-daemon",
+            "axon-cli",
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "axon-client-core",
+            "tauri",
+            "rusqlite",
+        ),
+    ),
+    (
+        "axon-push-relay",
+        (
+            "axon-daemon",
+            "axon-cli",
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "axon-client-core",
+            "tauri",
+            "rusqlite",
+        ),
+    ),
+    (
+        "axon-mobile",
+        (
+            "axon-cli",
+            "axon-daemon",
+            "axon-session",
+            "axon-session-runtime",
+            "axon-domain",
+            "rusqlite",
+            "axon-persona",
+            "portable-pty",
+            "window-vibrancy",
+            "arboard",
+        ),
+    ),
+)
+
 
 def fail(message: str) -> None:
     print(message, file=sys.stderr)
@@ -44,8 +152,22 @@ def rel(root: Path, path: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
 
+# 增量模式：非空时只检查集合内的文件（由 --changed-files 填充）。全量规则的入口仍走
+# 各自的清单遍历（Cargo.toml 依赖边界、配置范围），它们读的是几十份清单而不是两千个
+# 源文件，因此不受这个过滤影响，语义保持全量。
+CHANGED_ONLY: set[Path] | None = None
+
+
 def is_excluded(root: Path, path: Path) -> bool:
-    return bool(set(path.resolve().relative_to(root.resolve()).parts) & EXCLUDED_PARTS)
+    """排除目录黑名单；增量模式下再排除本次未改动的文件。
+
+    2000 多个源文件被 12 条规则各扫一遍是架构门禁的主要开销（实测 75.1 秒）。
+    把「未改动」并入同一个排除入口，是让全部逐文件规则一次生效的最小改动点。
+    """
+    resolved = path.resolve()
+    if CHANGED_ONLY is not None and resolved not in CHANGED_ONLY:
+        return True
+    return bool(set(resolved.relative_to(root.resolve()).parts) & EXCLUDED_PARTS)
 
 
 def files(root: Path, relative_dir: str, suffix: str = ".rs") -> list[Path]:
@@ -55,12 +177,41 @@ def files(root: Path, relative_dir: str, suffix: str = ".rs") -> list[Path]:
     return [path for path in directory.rglob(f"*{suffix}") if path.is_file() and not is_excluded(root, path)]
 
 
-def verify_file_size(root: Path) -> None:
-    """单文件行数硬限：超过 700 行必须按职责拆分。
+def verify_config_invalid_scope(root: Path) -> None:
+    """确保 config_invalid 只在配置校验与允许的解析位置构造。"""
+    hits: list[str] = []
+    for path in sorted((root / "crates").rglob("*.rs")):
+        if not path.is_file() or is_excluded(root, path):
+            continue
+        relative = rel(root, path)
+        if any(pattern.match(relative) for pattern in CONFIG_INVALID_APPROVED):
+            continue
+        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if CONFIG_INVALID_SYMBOL in line:
+                hits.append(f"{relative}:{line_number}: {line.strip()}")
+    if hits:
+        fail("config_invalid is only allowed for axon-config validation:\n" + "\n".join(hits))
 
-    这条规则以前只写在文档里，因而漂移到十几个文件超限；现在由本函数执行，
-    任何新增的超限文件都会直接失败。
-    """
+
+def verify_crate_dependency_boundaries(root: Path) -> None:
+    """校验各 crate 的 Cargo.toml 禁止依赖列表。"""
+    violations: list[str] = []
+    for crate_name, forbidden in FORBIDDEN_CRATE_DEPENDENCIES:
+        manifest = root / "crates" / crate_name / "Cargo.toml"
+        if not manifest.is_file():
+            fail(f"Missing crate manifest: {manifest}")
+        content = manifest.read_text(encoding="utf-8")
+        for dep in forbidden:
+            if re.search(rf"(?m)^\s*{re.escape(dep)}\s*=", content):
+                violations.append(
+                    f"{crate_name} must not depend on {dep}; onion architecture boundary violation."
+                )
+    if violations:
+        fail("\n".join(violations))
+
+
+def verify_file_size(root: Path) -> None:
+    """单文件行数硬限：超过 700 行必须按职责拆分。"""
     violations: list[str] = []
     for relative_dir in SOURCE_DIRS:
         directory = root / relative_dir
@@ -77,12 +228,7 @@ def verify_file_size(root: Path) -> None:
 
 
 def verify_comment_dashes(root: Path) -> None:
-    """注释里不使用 en/em 破折号：与 UI 契约同一口径。
-
-    判定前先抠掉字符串字面量（含 raw string）：像 `["src/**/*.rs"]` 这类正文里
-    本来就带 `/*` 与 `*/`，不先剥离就会把块注释状态算错。字符串正文不在此列,
-    它们是给模型或用户看的文本，改动会改变行为。
-    """
+    """注释里不使用 en/em 破折号：与 UI 契约同一口径。"""
     hits: list[str] = []
     for relative_dir in SOURCE_DIRS:
         directory = root / relative_dir
@@ -269,77 +415,6 @@ def verify_naming(root: Path) -> None:
         fail("TUI temporary naming drift detected:\n" + "\n".join(hits))
 
 
-def quality_files(root: Path) -> list[Path]:
-    paths = [root / name for name in ("README.md", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")]
-    for directory in (root / "crates", root / "packages", root / "docs", root / "tools"):
-        if directory.exists():
-            for path in directory.rglob("*"):
-                if path.is_file() and path.suffix in {".md", ".rs", ".toml", ".json", ".ps1", ".py"}:
-                    paths.append(path)
-    return [path for path in paths if path.exists() and not is_excluded(root, path)]
-
-
-def resolve_markdown_link(source: Path, target: str) -> Path | None | str:
-    normalized = target.strip()
-    angle_wrapped = normalized.startswith("<") and normalized.endswith(">")
-    if angle_wrapped:
-        normalized = normalized[1:-1]
-    candidates = [normalized]
-    if not angle_wrapped and re.match(r"^\S+\s+.*$", normalized):
-        candidates.append(normalized.split(None, 1)[0])
-    for candidate in candidates:
-        without_anchor = candidate.split("#", 1)[0]
-        if not without_anchor:
-            continue
-        if urlparse(without_anchor).scheme:
-            return None
-        try:
-            resolved = (source.parent / unquote(without_anchor)).resolve()
-        except (OSError, ValueError):
-            return f"__invalid_path__::{without_anchor}"
-        if resolved.exists():
-            return resolved
-    fallback = candidates[0].split("#", 1)[0]
-    if not fallback:
-        return None
-    try:
-        return (source.parent / unquote(fallback)).resolve()
-    except (OSError, ValueError):
-        return f"__invalid_path__::{fallback}"
-
-
-def verify_docs(root: Path) -> None:
-    paths = quality_files(root)
-    bom_hits = [str(path) for path in paths if path.read_bytes().startswith(b"\xef\xbb\xbf")]
-    if bom_hits:
-        fail("UTF-8 BOM file detected:\n" + "\n".join(bom_hits))
-
-    markdown_files = [path for path in paths if path.suffix == ".md" and (path == root / "README.md" or root / "docs" in path.parents)]
-    link_pattern = re.compile(r"(?<!\!)\[[^\]]+\]\(([^)]+)\)")
-    broken_links = []
-    for path in markdown_files:
-        content = path.read_text(encoding="utf-8")
-        for match in link_pattern.finditer(content):
-            target = match.group(1).strip()
-            resolved = resolve_markdown_link(path, target)
-            if resolved is not None and (isinstance(resolved, str) or not resolved.exists()):
-                broken_links.append(f"{rel(root, path)} -> {target}")
-    if broken_links:
-        fail("broken local Markdown link detected:\n" + "\n".join(broken_links))
-
-    term_rules = [(re.compile(r"(?<!\.)\bmcp\.json\b"), "MCP config file should be written as .mcp.json"), (re.compile(r"UTF-8 with BOM"), "encoding baseline should be UTF-8 without BOM"), (re.compile(r"GitNexus"), "Axon must not depend on GitNexus")]
-    term_hits = []
-    for path in markdown_files:
-        if rel(root, path) == "AGENTS.md":
-            continue
-        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            for pattern, message in term_rules:
-                if pattern.search(line):
-                    term_hits.append(f"{rel(root, path)}:{line_number}: {message}")
-    if term_hits:
-        fail("terminology consistency issue detected:\n" + "\n".join(term_hits))
-
-
 def verify_target_state_forbidden_symbols(root: Path) -> None:
     """Ensure legacy Goal Brain and Target symbols/tables do not regress (R0-01)."""
     forbidden_pattern = re.compile(
@@ -464,7 +539,7 @@ def verify_row_decode_errors(root: Path) -> None:
         return
     hits: list[str] = []
     for path in sorted(directory.rglob("*.rs")):
-        if not path.is_file():
+        if not path.is_file() or is_excluded(root, path):
             continue
         relative = rel(root, path)
         if any(relative.endswith(exempt) for exempt in ROW_DECODE_EXEMPT):
@@ -491,8 +566,10 @@ def verify_legacy_external_entries(root: Path) -> None:
     )
     hits = []
     for path in (root / "crates").rglob("*.rs"):
-        if path.is_file() and LEGACY_EXTERNAL_ENTRY_PATTERN.search(
-            path.read_text(encoding="utf-8")
+        if (
+            path.is_file()
+            and not is_excluded(root, path)
+            and LEGACY_EXTERNAL_ENTRY_PATTERN.search(path.read_text(encoding="utf-8"))
         ):
             hits.append(rel(root, path))
     if hits:
@@ -503,27 +580,40 @@ def verify_legacy_external_entries(root: Path) -> None:
 
 
 def main() -> int:
+    global CHANGED_ONLY
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace-root", type=Path, default=ROOT)
+    parser.add_argument(
+        "--changed-files",
+        nargs="*",
+        default=None,
+        metavar="PATH",
+        help="增量模式：只检查这些文件（相对仓库根）；省略则全量检查",
+    )
     args = parser.parse_args()
     root = args.workspace_root.resolve()
+    if args.changed_files is not None:
+        CHANGED_ONLY = {(root / item).resolve() for item in args.changed_files}
+        print(f"增量模式：{len(CHANGED_ONLY)} 个变更文件")
+    verify_config_invalid_scope(root)
+    verify_crate_dependency_boundaries(root)
     verify_workspace(root)
     verify_file_size(root)
     verify_comment_dashes(root)
     verify_layers(root)
     verify_naming(root)
     verify_target_state_forbidden_symbols(root)
-    verify_docs(root)
     verify_legacy_external_entries(root)
     verify_session_id_concatenation(root)
     verify_session_numeric_digest(root)
     verify_row_decode_errors(root)
+    print("Config validation scope verification OK")
+    print("Crate dependency boundary verification OK")
     print("TUI architecture layer verification OK")
     print("File size verification OK")
     print("Comment dash verification OK")
     print("TUI naming verification OK")
     print("Target-state forbidden symbols verification OK")
-    print("Documentation verification OK")
     print("Session identity concatenation verification OK")
     print("Session identity numeric digest verification OK")
     print("Row decode error verification OK")

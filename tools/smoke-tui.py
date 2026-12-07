@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Agent TUI 真机冒烟的跨平台校验器。
+"""Agent TUI 冒烟测试的跨平台校验器。
 
-断言清单在 tools/tui_smoke_contract.json，Windows 的 verify-tui-smoke.ps1
-与 Linux 的 python3 直跑共用同一份数据，避免清单漂移。
+断言清单在 tools/tui-smoke-contract.json。
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT_PATH = Path(__file__).resolve().parent / "tui_smoke_contract.json"
+CONTRACT_PATH = Path(__file__).resolve().parent / "tui-smoke-contract.json"
 
 MANAGED_ENV_KEYS = (
     "TERM",

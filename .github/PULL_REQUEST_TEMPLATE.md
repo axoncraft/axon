@@ -34,9 +34,9 @@ scope 取 crate 名或 ci / docs / deps
 - [ ] `cargo check --workspace`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --workspace`
-- [ ] `pwsh -File tools/verify-architecture.ps1`
-- [ ] `pwsh -File tools/verify-docs.ps1`
-- [ ] 触及 `crates/axon-desktop/ui` 时已执行 `npm ci`、`npm run build`、`npm run lint`、`npm test` 与 `pwsh -File tools/verify-ui-contract.ps1`
+- [ ] `python tools/check-architecture.py`
+- [ ] `python tools/check-docs.py`
+- [ ] 触及 `crates/axon-desktop/ui` 时已执行 `npm ci`、`npm run build`、`npm run lint`、`npm test` 与 `python tools/check-ui-contract.py`
 
 ## 文档与 Skill 同步
 

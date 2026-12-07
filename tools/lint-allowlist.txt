@@ -4,4 +4,4 @@
 # 路径统一使用 / 分隔；lint 名称与源码中 #![allow(...)] / #[allow(...)] 的写法一致。
 # 新增条目必须写明无法在本轮消除的原因，脚本会拒绝没有理由的登记。
 #
-# 校验：python tools/check_no_lint_allows.py
+# 校验：python tools/check-lint-allows.py

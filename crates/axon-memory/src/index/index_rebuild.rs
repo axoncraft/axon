@@ -31,16 +31,14 @@ impl MemoryIndexRebuildRuntime {
             text_index_records: 0,
             vector_missing_records: 0,
         };
-        if cfg!(feature = "memory-text-index") {
-            let documents = records
-                .iter()
-                .map(text_document)
-                .collect::<AxonResult<Vec<_>>>()?;
-            orchestrator
-                .text_index()?
-                .upsert_documents(documents.iter())?;
-            report.text_index_records = documents.len();
-        }
+        let documents = records
+            .iter()
+            .map(text_document)
+            .collect::<AxonResult<Vec<_>>>()?;
+        orchestrator
+            .text_index()?
+            .upsert_documents(documents.iter())?;
+        report.text_index_records = documents.len();
         report.vector_missing_records = records
             .iter()
             .filter(|record| record.vector_id.is_some())

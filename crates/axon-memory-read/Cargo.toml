@@ -15,12 +15,6 @@ ureq.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
 
-[features]
-default = []
-memory-text-index = ["axon-memory/memory-text-index"]
-memory-vector-index = ["axon-memory/memory-vector-index"]
-memory-indexes = ["memory-text-index", "memory-vector-index"]
-
 [lib]
 path = "src/lib.rs"
 doctest = false

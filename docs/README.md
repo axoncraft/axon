@@ -86,4 +86,4 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 
 ---
 
-详细命令参数请随时运行 `axon --help` 或 `axon <COMMAND> --help` 查看。文档改动需通过 `pwsh -File tools/verify-docs.ps1` 的链接、术语与产品文档清洁度门禁。
+详细命令参数请随时运行 `axon --help` 或 `axon <COMMAND> --help` 查看。文档改动需通过 `python tools/check-docs.py` 的链接、术语与产品文档清洁度门禁。

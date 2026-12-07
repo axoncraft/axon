@@ -168,7 +168,7 @@ pub enum MemoryRetrievalMode {
     Hybrid,
     /// 未启用 embedding 时走 Tantivy/文本降级路径。
     TextFallback,
-    /// 未编译文本/向量索引时走 SQLite 有界召回。
+    /// 降级为 SQLite 有界召回。
     CoreFallback,
 }
 
@@ -230,12 +230,10 @@ impl MemoryConfig {
     /// 当前检索运行模式。
     #[must_use]
     pub fn retrieval_mode(&self) -> MemoryRetrievalMode {
-        if self.embedding_enabled && cfg!(feature = "memory-vector-index") {
+        if self.embedding_enabled {
             MemoryRetrievalMode::Hybrid
-        } else if cfg!(feature = "memory-text-index") {
-            MemoryRetrievalMode::TextFallback
         } else {
-            MemoryRetrievalMode::CoreFallback
+            MemoryRetrievalMode::TextFallback
         }
     }
 }
@@ -336,14 +334,12 @@ impl MemoryOrchestrator {
         MemoryUsageStore::open(&config)?.initialize_schema()?;
         MemoryRuntimeQualityStore::open(&config)?.initialize_schema()?;
         MemoryArtifactsWorkspace::new(&config).ensure_layout()?;
-        if cfg!(feature = "memory-text-index") {
-            let _ = MemoryTextIndex::open(&config);
-        }
+        let _ = MemoryTextIndex::open(&config);
         let orchestrator = Self {
             config,
             vector_index: Arc::new(Mutex::new(None)),
         };
-        if orchestrator.config.embedding_enabled && cfg!(feature = "memory-vector-index") {
+        if orchestrator.config.embedding_enabled {
             let _ = orchestrator.vector_index();
         }
         Ok(orchestrator)
@@ -364,12 +360,9 @@ impl MemoryOrchestrator {
     /// 探测本机索引健康状态，用于 CLI/TUI 显示降级。
     #[must_use]
     pub fn index_health(&self) -> MemoryIndexHealth {
-        let text_expected = cfg!(feature = "memory-text-index");
-        let vector_expected =
-            self.config.embedding_enabled && cfg!(feature = "memory-vector-index");
-        let text_index_available = !text_expected || self.text_index().is_ok();
-        let vector_index_available =
-            !vector_expected || self.vector_index().is_ok_and(|index| index.is_some());
+        let text_index_available = self.text_index().is_ok();
+        let vector_index_available = !self.config.embedding_enabled
+            || self.vector_index().is_ok_and(|index| index.is_some());
         MemoryIndexHealth {
             text_index_available,
             vector_index_available,
@@ -389,7 +382,7 @@ impl MemoryOrchestrator {
 
     /// 打开 HNSW 向量索引；未启用 embedding 时返回 None。
     pub fn vector_index(&self) -> AxonResult<Option<SharedMemoryVectorIndex>> {
-        if !self.config.embedding_enabled || !cfg!(feature = "memory-vector-index") {
+        if !self.config.embedding_enabled {
             return Ok(None);
         }
         let mut cached = self

@@ -194,9 +194,9 @@ jobs:
         run: |
           # musl 腿只出后端：webkit2gtk 没有 musl 构建，GUI 无法静态链接。
           if [ "${{ matrix.desktop }}" = "true" ]; then
-            cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target ${{ matrix.target }} --all-features
+            cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target ${{ matrix.target }}
           else
-            cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }} --all-features
+            cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }}
           fi
 
       - name: CLI doctor smoke
@@ -359,7 +359,7 @@ jobs:
           cache-targets: true
 
       - name: 编译 macOS release 二进制
-        run: cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }} --all-features
+        run: cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }}
 
       - name: 构建 .pkg
         shell: bash
@@ -434,7 +434,7 @@ jobs:
           cache-targets: true
 
       - name: 编译 Linux release 二进制
-        run: cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }} --all-features
+        run: cargo build -p axon-cli -p axon-launcher --release --target ${{ matrix.target }}
 
       - name: 构建 .deb
         shell: bash
@@ -620,7 +620,7 @@ jobs:
           npm --prefix crates/axon-desktop/ui run build
 
       - name: 编译 Windows release 二进制
-        run: cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target x86_64-pc-windows-msvc --all-features
+        run: cargo build -p axon-cli -p axon-launcher -p axon-desktop --release --target x86_64-pc-windows-msvc
 
       - name: 安装 WiX Toolset v5 与 UI 扩展
         run: |

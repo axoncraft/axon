@@ -7,7 +7,7 @@
 - **read_file 代码过滤**：支持 `none`、`minimal`、`aggressive` 三档过滤级别；`aggressive` 优先使用 LSP 符号，失败时回退正则。
 - **LSP Symbol 投影**：解析 `textDocument/documentSymbol`，输出符号名称、类型、签名、范围和子符号。
 - **正则回退**：在 LSP 不可用时覆盖 JavaScript、TypeScript、Python、Rust、Java、C#、Go 七种常见语言。
-- **性能守卫**：通过 `tools/verify-output-filter.ps1` 校验语言覆盖、代码 token 节省区间和过滤耗时。
+- **性能守卫**：通过 `crates/axon-output-filter/tests/acceptance.rs` 集成测试校验语言覆盖、代码 token 节省区间和过滤耗时。
 
 ## 代码过滤
 
@@ -37,7 +37,7 @@ assert!(result.savings_pct > 0);
 ## 验收命令
 
 ```powershell
-pwsh -NoLogo -NoProfile -File tools\verify-output-filter.ps1
+cargo test -p axon-output-filter --test acceptance
 ```
 
 该命令会输出类似：
@@ -45,5 +45,3 @@ pwsh -NoLogo -NoProfile -File tools\verify-output-filter.ps1
 ```text
 output-filter acceptance OK: lsp_support=85%, regex_languages=7, read_savings=63%, lsp=0ms, regex=0ms
 ```
-
-`tools/verify-workspace.ps1` 已包含该验收守卫，workspace 级验证会同步检查输出过滤能力。

@@ -15,7 +15,6 @@ mod daemon_interaction_source_guard_tests;
 mod daemon_interaction_submission;
 mod daemon_subscription_recovery;
 mod interaction_adapter;
-#[cfg(feature = "tui")]
 mod interactive_tui;
 #[cfg(test)]
 #[path = "question_answer_wake_tests.rs"]
@@ -142,7 +141,6 @@ pub(crate) use interaction_adapter::{
     PreparedInteraction, interaction_store, prepare_background_interaction,
     prepare_interaction_from_prompt_as, register_workspace, register_workspace_record,
 };
-#[cfg(feature = "tui")]
 pub(crate) use interactive_tui::run_agent_tui_entry;
 pub(crate) use run_agent_identity::RunAgentIdentity;
 use run_execution::{RunJsonEvent, now_ms};
@@ -297,42 +295,7 @@ pub(crate) fn run_planned_invocation(cli: &AxonCli) -> CliRunResult {
 }
 
 fn run_default_entry(cli: &AxonCli, prompt: Option<&str>) -> CliRunResult {
-    #[cfg(feature = "tui")]
-    {
-        run_agent_tui_entry(cli, prompt)
-    }
-    #[cfg(not(feature = "tui"))]
-    {
-        if let Some(prompt) = prompt.filter(|value| !value.trim().is_empty()) {
-            let command = RunCommand {
-                prompt: prompt.to_owned(),
-                model: None,
-                reasoning_effort: None,
-                format: Some(cli.global.format),
-                continue_last: false,
-                session: None,
-                file: Vec::new(),
-                timeout: None,
-                tool: Vec::new(),
-            };
-            return run_cli_daemon_interaction(cli, &command, None);
-        }
-        no_command_result()
-    }
-}
-
-#[cfg(not(feature = "tui"))]
-fn no_command_result() -> CliRunResult {
-    let mut command = AxonCli::command();
-    let mut buffer = Vec::new();
-    let _ = command.write_long_help(&mut buffer);
-    let mut stdout = String::from_utf8(buffer).unwrap_or_default();
-    stdout.push_str("\n\n当前构建未启用 tui。请使用 `axon run \"<prompt>\"`。\n");
-    CliRunResult {
-        exit_code: 0,
-        stdout,
-        stderr: String::new(),
-    }
+    run_agent_tui_entry(cli, prompt)
 }
 
 pub(crate) fn load_run_env_file(path: &Path) -> Result<(), String> {
