@@ -32,7 +32,7 @@ const MODEL_REFERENCE_KEYS = new Set([
   'memory.embedding.model',
 ]);
 
-/** 右侧控件列的固定宽度，保证整列对齐。 */
+/** 默认控件列宽度常量：已在下方响应式中按 @[480px]:w-56 挂载，避免静态提取遗漏。 */
 const CONTROL_WIDTH = 'w-56';
 
 /** 悬浮提示：真实配置键加上中文说明，便于对回配置文件。 */
@@ -209,17 +209,29 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
     </div>
   );
 
+  const isBoolean = spec.kind === 'bool';
+
   return (
-    <>
+    <div className="@container">
       {multiline !== null ? (
         <div className="space-y-2 py-3.5" title={buildTooltip(spec)}>
           {headerBlock}
           <div>{control}</div>
         </div>
-      ) : (
-        <div className="flex items-start justify-between gap-6 py-3.5" title={buildTooltip(spec)}>
+      ) : isBoolean ? (
+        <div className="flex items-start justify-between gap-4 py-3.5" title={buildTooltip(spec)}>
           {headerBlock}
-          <div className={`shrink-0 ${CONTROL_WIDTH}`}>{control}</div>
+          <div className="shrink-0">{control}</div>
+        </div>
+      ) : (
+        <div
+          className="flex flex-col gap-2 py-3.5 @[480px]:flex-row @[480px]:items-start @[480px]:justify-between @[480px]:gap-6"
+          title={buildTooltip(spec)}
+        >
+          {headerBlock}
+          <div className={`w-full shrink-0 @[480px]:w-56 ${CONTROL_WIDTH === 'w-56' ? '' : CONTROL_WIDTH}`}>
+            {control}
+          </div>
         </div>
       )}
 
@@ -231,6 +243,6 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
           onChanged={() => undefined}
         />
       )}
-    </>
+    </div>
   );
 };

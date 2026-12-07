@@ -101,7 +101,11 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <ModalDepthContext.Provider value={depth + 1}>
       <div
-        className={`fixed inset-0 z-[1000] flex ${positionClasses} ${
+        style={{
+          height: 'var(--app-viewport-height, 100dvh)',
+          paddingBottom: 'max(16px, var(--effective-safe-bottom, 0px))',
+        }}
+        className={`fixed inset-x-0 top-0 z-[1000] flex ${positionClasses} ${
           state === 'closed' ? 'pointer-events-none' : ''
         }`}
       >

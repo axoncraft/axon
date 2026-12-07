@@ -26,3 +26,28 @@ export const mobileNotificationPrefs = (): Promise<MobileNotificationPrefs> =>
 
 /** 打开系统应用设置页，用于恢复被拒绝的通知权限。 */
 export const mobileOpenAppSettings = (): Promise<void> => call('mobile_open_app_settings');
+
+/** 原生安全区与输入法边界（逻辑像素）。 */
+export interface NativeInsetsPayload {
+  safeTop: number;
+  safeRight: number;
+  safeBottom: number;
+  safeLeft: number;
+  imeBottom: number;
+  gestureLeft: number;
+  gestureRight: number;
+  navMode: 'gesture' | 'buttons' | 'unknown';
+  rootWidth: number;
+  rootHeight: number;
+}
+
+/** 移动宿主设备能力探测结果。 */
+export interface MobileDeviceCapabilities {
+  hasHardwareKeyboard: boolean;
+  navMode: 'gesture' | 'buttons' | 'unknown';
+  insets: NativeInsetsPayload | null;
+}
+
+/** 主动拉取移动宿主设备能力与最新缓存安全区。 */
+export const mobileDeviceCapabilities = (): Promise<MobileDeviceCapabilities> =>
+  call('mobile_device_capabilities');

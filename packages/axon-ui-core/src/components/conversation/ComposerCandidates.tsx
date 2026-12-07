@@ -77,6 +77,7 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
 }) => {
   const menuRef = React.useRef<HTMLDivElement>(null);
   const viewportRef = React.useRef<HTMLDivElement>(null);
+  const touchTapRef = React.useRef<{ index: number; x: number; y: number } | null>(null);
   const [geometry, setGeometry] = React.useState<MenuGeometry | null>(null);
 
   /*
@@ -88,11 +89,13 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
     if (anchor === null) return undefined;
     const measure = () => {
       const rect = anchor.getBoundingClientRect();
-      const available = rect.top - MENU_ANCHOR_GAP - VIEWPORT_MARGIN;
+      const vv = window.visualViewport;
+      const vpHeight = vv ? vv.height : window.innerHeight;
+      const available = Math.min(vpHeight, rect.top) - MENU_ANCHOR_GAP - VIEWPORT_MARGIN;
       setGeometry({
         left: rect.left,
         width: rect.width,
-        bottom: window.innerHeight - rect.top + MENU_ANCHOR_GAP,
+        bottom: Math.max(8, vpHeight - rect.top + MENU_ANCHOR_GAP),
         maxHeight: Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, available)),
       });
     };
@@ -100,9 +103,11 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
     const observer = new ResizeObserver(measure);
     observer.observe(anchor.parentElement ?? anchor);
     window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
     };
   }, [anchor]);
 
@@ -172,10 +177,29 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
             active={index === activeIndex}
             label={item.label}
             hint={item.hint}
-            // 指针按下即采纳：不等到 click，输入框也不会在这一下里失焦。
+            // 鼠标指针按下即采纳且不失焦；触屏需比对抬起位移 <= 8px，避免滑动列表误选。
             onMouseDown={(event) => {
               event.preventDefault();
-              onAccept(index);
+            }}
+            onPointerDown={(event) => {
+              if (event.pointerType === 'mouse') {
+                event.preventDefault();
+                touchTapRef.current = null;
+                onAccept(index);
+                return;
+              }
+              touchTapRef.current = { index, x: event.clientX, y: event.clientY };
+            }}
+            onPointerUp={(event) => {
+              const tap = touchTapRef.current;
+              touchTapRef.current = null;
+              if (event.pointerType === 'mouse' || tap === null || tap.index !== index) return;
+              if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 8) {
+                onAccept(index);
+              }
+            }}
+            onPointerCancel={() => {
+              touchTapRef.current = null;
             }}
             // 用 mousemove 而不是 mouseenter：真的动了指针才换高亮，
             // 键盘滚动时停在原地的指针不会把选中项抢回去。

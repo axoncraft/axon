@@ -52,6 +52,7 @@
 | 主操作 | `--color-primary` | `#18181B` | 白字 17.7 | `#2F5FD0` | 白字 5.7 |
 | 聚焦环 | `--color-focus` | `#2563EB` | 4.9（>= 3:1） | `#528BFF` | 6.1（>= 3:1） |
 | 危险 | `--color-danger` | `#B91C1C` | 6.4 | `#F87171` | 6.1 |
+| 通话挂断键 | `--color-call-hangup` | `#DC2626` | 白字 4.8 | `#DC2626` | 白字 4.8 |
 | 成功标记 | `--color-ok` | `#22C55E` | 标记专用 | 同纸白 | 标记专用 |
 | 成功文字 | `--color-ok-ink` | `#0F6A31` | 6.5 | `#4ADE80` | 9.8 |
 | 琥珀标记 | `--color-gold` | `#F59E0B` | 标记专用 | `#F59E0B` | 标记专用 |
@@ -1789,18 +1790,21 @@
 
 ### 16.1 窗口尺寸分级与横屏防误判
 
-采用三档自适应断点，并增加**高度兜底规则**（逻辑像素 `height < 480px` 时强制判定为 `Compact`），防止手机横屏（例如 `915 x 412`）误入平板多栏导致正文被软键盘压扁：
+采用三档主断点，并在 `Compact` 内细分子态（`Ultra-Compact` 与 `Compact-Landscape`），同时保留**高度兜底规则**（逻辑像素 `height < 480px` 时强制判定为 `Compact`），防止手机横屏（例如 `915 x 412`）误入平板多栏导致正文被软键盘压扁：
 
 | 分级 | 触发条件（逻辑像素） | 导航与会话列表 | 主对话与详情面板 |
 | :--- | :--- | :--- | :--- |
-| `Compact` | `width < 600px` 或 `height < 480px` | 顶部导航栏 + 左侧覆盖式抽屉 | 单列全宽对话流；二级页与设置以推入页或底部 Sheet 呈现；输入坞贴底 |
-| `Medium` | `600px <= width < 840px` 且 `height >= 480px` | 左侧 56px 图标轨（点击展开 280px 浮层抽屉） | 居中对话流；子代理、作业与文件预览以宽底部 Sheet 弹出 |
-| `Expanded` | `width >= 840px` 且 `height >= 480px` | 左侧 280px 常驻侧栏（可收为 56px 轨） | 居中对话流（上限 840px）+ 可选右侧停靠面板（不足安全阈值退回 Sheet） |
+| `Compact`（`Ultra-Compact` 子态） | `width < 380px` 且 `height >= 480px` | 52px 极简顶栏 + 左侧覆盖式抽屉 | 单列全宽对话流；模型选择器与分页紧凑降级；次级页推入或底部 Sheet |
+| `Compact`（标准竖屏） | `380px <= width < 600px` 且 `height >= 480px` | 顶部导航栏（52px）+ 左侧覆盖式抽屉 | 单列全宽对话流；二级页与设置以推入页或底部 Sheet 呈现；输入坞贴底 |
+| `Compact`（`Compact-Landscape` 矮屏横屏） | `height < 480px` | 压缩顶栏（44px）+ 左侧覆盖式抽屉 | 默认折叠指标条（顶栏触发查看）；通话挂断页切换左右双栏；键盘弹起优先保输入与最新正文 |
+| `Medium` | `600px <= width < 840px` 且 `height >= 480px` | 左侧 56px 全功能图标轨（点击展开 280px 浮层抽屉） | 居中对话流（上限 720px）；子代理、作业与文件预览以宽底部 Sheet 弹出 |
+| `Expanded` | `width >= 840px` 且 `height >= 480px` | 默认展开左侧 280px 常驻侧栏（可收为 56px 轨并持久化偏好） | 居中对话流（上限 840px）；主区宽度 `>= 760px` 时右侧停靠检视器（占 42% ~ 45%，不足阈值自动退回 Sheet）；设置页启用 Master-Detail 双栏；自动化页基于 `@[780px]` 容器断点左右分栏 |
 
 ### 16.2 安全区、触控热区与输入法防抖
 
-- **安全区令牌**：在 `tokens.css` 的 `:root` 声明 `--safe-top`、`--safe-bottom`、`--safe-left`、`--safe-right`（默认 `0px`，移动宿主注入或回落 `env(safe-area-inset-*)`），确保灵动岛、刘海、挖孔与底部手势条不遮挡顶栏与输入坞。
-- **触控热区令牌**：声明 `--touch-target-min: 44px`。移动端可交互按钮与Icon 按钮视觉尺寸保持紧凑高密度，点击热区通过外扩内边距确保不小于 `44px x 44px`。
-- **软键盘与中文 IME 防抖**：软键盘弹出时输入坞平滑锚定在键盘上方，正文锚定最新消息；输入法组合态（`compositionstart` 至 `compositionend`）期间禁止重新计算输入坞高度，避免折行抖动。
-- **手势隔离与取消 Hover 依赖**：代码块、Diff 视图与宽表格启用独立横向滚动（`touch-action: pan-x`），避免与左滑呼出抽屉手势冲突；桌面端鼠标悬浮触发的操作按钮，在移动端统一转为常驻次级图标或长按动作菜单。
-- **iPad 生产态适配**：支持 Split View / Slide Over 动态尺寸切换、Stage Manager 窗口变化及外接键盘（检测到物理键盘时恢复 `Cmd + K`、`Cmd + N`、`Cmd + B`、`Enter` 发送等快捷操作）。
+- **安全区单一数据源**：在 `tokens.css` 的 `:root` 声明 `--safe-top`、`--safe-bottom`、`--safe-left`、`--safe-right`（取 `max(env(safe-area-inset-*), var(--native-safe-*, 0px))`），以及 `--app-viewport-height`、`--effective-safe-bottom`。移动端宿主仅透传 Insets 数据而不额外在原生根视图叠加三边内边距，防止与前端安全区双垫；软键盘弹起时 `--effective-safe-bottom` 自动归零，避免输入坞下方出现空白带。
+- **全面屏返回手势隔离**：Android 手势导航下读取左侧系统返回手势区宽度（`--native-gesture-left`），禁止在系统返回热区内拦截右滑触摸，仅在非横向滚动内容区由明确的水平右滑手势或顶栏按钮触发抽屉。
+- **触控热区令牌**：声明 `--touch-target-min: 44px`。在粗指针环境（`pointer: coarse` / `html[data-pointer='coarse']`）下，可交互按钮、图标按钮、分段控件、开关与列表行通过外扩透明命中区域或最小尺寸确保真实点击热区不小于 `44px x 44px`；细指针桌面或外接鼠标态恢复紧凑密度。
+- **软键盘与中文 IME 防抖**：软键盘弹出时输入坞平滑锚定在视觉视口（`visualViewport`）上方，模态弹窗与候选浮层同步以 `--app-viewport-height` 约束最大高度；输入法组合态（`compositionstart` 至 `compositionend`）期间禁止重新计算输入坞高度，避免折行抖动。
+- **手势隔离与取消 Hover 依赖**：代码块、Diff 视图与宽表格启用独立横向滚动（`touch-action: pan-x`），避免与左滑呼出抽屉手势冲突；悬停样式抑制仅作用于 `@media (hover: none) and (pointer: coarse)`，连接鼠标或触控板时恢复悬停反馈；触屏候选列表通过按压位移阈值区分滑动与点击，时间轮在矮屏横屏（`height < 480px`）与减弱动效下自动降级为纵向滚动列表，竖屏手机保留触控时间轮并在首尾边界放行父级滚动。
+- **平板 / iPad 生产态与外设适配**：支持折叠屏开合、Android 分屏 / 自由窗口、iPad Split View / Slide Over 与 Stage Manager 动态尺寸切换；检测到外接物理键盘或开启外接键盘回车发送偏好时，恢复 `Cmd/Ctrl + K`（打开全局会话搜索）、`Cmd/Ctrl + N`、`Cmd/Ctrl + B`、`Esc` 与 `Enter` 发送等快捷操作。

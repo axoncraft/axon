@@ -366,7 +366,7 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
                  * 定宽而不是随文案伸缩：加载中的文案与静止时不同，按钮在时间线中央
                  * 忽宽忽窄会把上下两段内容一起推走，读起来是一次没必要的抖动。
                  */
-                className="btn-tactile h-7 min-w-32 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-full text-meta text-text-tertiary hover:text-text-primary hover:bg-hover disabled:cursor-wait disabled:opacity-60"
+                className="axon-touch-target btn-tactile h-7 min-w-32 px-3 inline-flex items-center justify-center gap-1.5 rounded-full text-meta text-text-tertiary hover:text-text-primary hover:bg-hover disabled:cursor-wait disabled:opacity-60"
               >
                 {loadingOlder ? <SpinnerIcon size={13} /> : <ArrowUpIcon size={13} />}
                 {loadingOlder ? '正在加载更早' : '加载更早'}
@@ -443,8 +443,8 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
                 setAtBottom(true);
                 scrollToBottom();
               }}
-              className={`popover-up-in pointer-events-auto inline-flex items-center gap-1 rounded-full hairline border-border-strong bg-surface/92 backdrop-blur-xs shadow-lift text-meta font-medium text-text-secondary transition-transform duration-100 active:scale-95 hover:bg-surface hover:text-text-primary ${
-                mobile ? 'min-h-[36px] px-3.5' : 'h-7 px-3'
+              className={`axon-touch-target popover-up-in pointer-events-auto inline-flex items-center gap-1 rounded-full hairline border-border-strong bg-surface/92 backdrop-blur-xs shadow-lift text-meta font-medium text-text-secondary transition-transform duration-100 active:scale-95 hover:bg-surface hover:text-text-primary ${
+                mobile ? 'min-h-[44px] px-4' : 'h-7 px-3'
               }`}
             >
               <ChevronDownIcon size={13} />

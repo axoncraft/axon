@@ -3,6 +3,8 @@ import { useEffect, useRef } from 'react';
 export type MobileShortcutAction =
   | 'new-draft'
   | 'toggle-nav'
+  | 'open-search'
+  | 'escape'
   | 'section-chat'
   | 'section-goals'
   | 'section-memory'
@@ -28,6 +30,9 @@ export function matchMobileShortcut(input: ShortcutKeyInput): MobileShortcutActi
   if (input.isComposing === true || input.altKey || input.shiftKey) {
     return null;
   }
+  if (!input.metaKey && !input.ctrlKey && input.key === 'Escape') {
+    return 'escape';
+  }
   const mod = input.metaKey || input.ctrlKey;
   if (!mod) {
     return null;
@@ -36,8 +41,9 @@ export function matchMobileShortcut(input: ShortcutKeyInput): MobileShortcutActi
     case 'n':
       return 'new-draft';
     case 'b':
-    case 'k':
       return 'toggle-nav';
+    case 'k':
+      return 'open-search';
     case '1':
       return 'section-chat';
     case '2':

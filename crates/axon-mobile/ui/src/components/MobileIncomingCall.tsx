@@ -15,6 +15,8 @@ export const PhoneHandsetIcon: React.FC<{ size?: number }> = ({ size = 22 }) => 
 
 export interface MobileIncomingCallProps {
   open: boolean;
+  /** 矮屏横屏态：左右分栏避免字幕被压缩。 */
+  shortViewport?: boolean;
   /** 知微的形象照 data URL；为空时退回文字占位。 */
   portraitUrl: string | null;
   /** 先生自己的头像 data URL（identity 目录）；为空时画默认头像。 */
@@ -105,6 +107,7 @@ const CallCaptions: React.FC<{
  */
 export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
   open,
+  shortViewport = false,
   portraitUrl,
   userAvatarUrl,
   onHangup,
@@ -122,10 +125,11 @@ export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-canvas"
+      className="fixed inset-x-0 top-0 z-50 flex flex-col overflow-hidden bg-canvas"
       style={{
+        height: 'var(--app-viewport-height, 100dvh)',
         paddingTop: 'var(--safe-top)',
-        paddingBottom: 'var(--safe-bottom)',
+        paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
         paddingLeft: 'var(--safe-left)',
         paddingRight: 'var(--safe-right)',
       }}
@@ -141,38 +145,69 @@ export const MobileIncomingCall: React.FC<MobileIncomingCallProps> = ({
       />
       <div aria-hidden="true" className="call-glow call-glow-a" />
       <div aria-hidden="true" className="call-glow call-glow-b" />
-      <div className="relative z-10 flex flex-1 flex-col px-5 pb-8 pt-6">
-        <div className="flex flex-col items-center gap-1 text-text-secondary">
-          <Text size="micro" className="text-text-secondary">
-            正在与 知微 通话中
-          </Text>
-          <Text size="micro" className="text-text-tertiary tabular-nums">
-            {callClock(seconds)}
-          </Text>
+      {shortViewport ? (
+        <div className="relative z-10 flex flex-1 min-h-0 flex-row items-stretch gap-6 px-5 py-4">
+          <div className="shrink-0 w-44 flex flex-col items-center justify-center gap-4">
+            <div className="flex flex-col items-center gap-1 text-text-secondary">
+              <Text size="micro" className="text-text-secondary">
+                正在与 知微 通话中
+              </Text>
+              <Text size="micro" className="text-text-tertiary tabular-nums">
+                {callClock(seconds)}
+              </Text>
+            </div>
+            <button
+              type="button"
+              aria-label="挂断"
+              className="mobile-pressable flex h-14 w-14 items-center justify-center rounded-full bg-call-hangup text-white shadow-lg"
+              onClick={() => {
+                triggerHaptic('selection');
+                onHangup();
+              }}
+            >
+              <span className="rotate-[135deg]">
+                <PhoneHandsetIcon size={24} />
+              </span>
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+            <CallCaptions portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
+          </div>
         </div>
+      ) : (
+        <div className="relative z-10 flex flex-1 flex-col px-5 pb-8 pt-6">
+          <div className="flex flex-col items-center gap-1 text-text-secondary">
+            <Text size="micro" className="text-text-secondary">
+              正在与 知微 通话中
+            </Text>
+            <Text size="micro" className="text-text-tertiary tabular-nums">
+              {callClock(seconds)}
+            </Text>
+          </div>
 
-        {/* 字幕区吃掉顶部信息与挂断键之间的全部高度：内容再多也只在本区内滚动裁切，
-        挂断键永远留在屏内。 */}
-        <div className="flex min-h-0 w-full flex-1 flex-col justify-end overflow-hidden">
-          <CallCaptions portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
-        </div>
+          {/* 字幕区吃掉顶部信息与挂断键之间的全部高度：内容再多也只在本区内滚动裁切，
+          挂断键永远留在屏内。 */}
+          <div className="flex min-h-0 w-full flex-1 flex-col justify-end overflow-hidden">
+            <CallCaptions portraitUrl={portraitUrl} userAvatarUrl={userAvatarUrl} />
+          </div>
 
-        <div className="mt-6 flex w-full items-center justify-center">
-          <button
-            type="button"
-            aria-label="挂断"
-            className="mobile-pressable flex h-16 w-16 items-center justify-center rounded-full bg-[#e5484d] text-white shadow-lg"
-            onClick={() => {
-              triggerHaptic('selection');
-              onHangup();
-            }}
-          >
-            <span className="rotate-[135deg]">
-              <PhoneHandsetIcon size={26} />
-            </span>
-          </button>
+          <div className="mt-6 flex w-full items-center justify-center">
+            <button
+              type="button"
+              aria-label="挂断"
+              className="mobile-pressable flex h-16 w-16 items-center justify-center rounded-full bg-call-hangup text-white shadow-lg"
+              onClick={() => {
+                triggerHaptic('selection');
+                onHangup();
+              }}
+            >
+              <span className="rotate-[135deg]">
+                <PhoneHandsetIcon size={26} />
+              </span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

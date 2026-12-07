@@ -67,11 +67,15 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   };
 
   const sheetNode = (
-    <div className="fixed inset-0 z-[1000] flex items-end justify-center">
+    <div
+      style={{ height: 'var(--app-viewport-height, 100dvh)' }}
+      className="fixed inset-x-0 top-0 z-[1000] flex items-end justify-center"
+    >
       <div
         aria-hidden="true"
         onClick={onClose}
-        className="mobile-backdrop fixed inset-0 bg-scrim opacity-100"
+        style={{ height: 'var(--app-viewport-height, 100dvh)' }}
+        className="mobile-backdrop fixed inset-x-0 top-0 bg-scrim opacity-100"
       />
       <section
         role="dialog"
@@ -79,9 +83,10 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
         aria-label={title}
         style={{
           transform: `translateY(${dragOffsetY}px)`,
-          paddingBottom: 'calc(16px + var(--safe-bottom))',
+          maxHeight: 'min(82dvh, calc(var(--app-viewport-height, 100dvh) - var(--safe-top) - 16px))',
+          paddingBottom: 'calc(16px + var(--effective-safe-bottom, var(--safe-bottom)))',
         }}
-        className="mobile-sheet-panel relative z-10 w-full max-w-xl max-h-[82dvh] flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip"
+        className="mobile-sheet-panel relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip"
       >
         <div
           onPointerDown={handleDragStart}

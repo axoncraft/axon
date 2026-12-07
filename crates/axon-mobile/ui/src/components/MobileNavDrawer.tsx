@@ -251,7 +251,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
               {onOpenSearch !== undefined && (
                 <IconButton
                   label="搜索会话"
-                  className="min-w-[36px] min-h-[36px]"
+                  className="w-8 h-8"
                   onClick={() => {
                     triggerHaptic('selection');
                     onCloseDrawer?.();
@@ -268,7 +268,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                 trigger={({ toggle, open }) => (
                   <IconButton
                     label="筛选归档会话"
-                    className={`min-w-[36px] min-h-[36px] ${
+                    className={`w-8 h-8 ${
                       archivedFilter !== 'hide'
                         ? 'bg-focus-soft text-text-link'
                         : open
@@ -313,7 +313,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
               {onRefreshWorkspaces !== undefined && (
                 <IconButton
                   label="刷新工作区与会话"
-                  className="min-w-[36px] min-h-[36px]"
+                  className="w-8 h-8"
                   onClick={() => {
                     triggerHaptic('selection');
                     onRefreshWorkspaces();
@@ -330,7 +330,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                 暂未获取到远端工作区与会话列表
               </Text>
               {onRefreshWorkspaces !== undefined && (
-                <Button variant="outline" size="sm" className="w-full min-h-[36px]" onClick={onRefreshWorkspaces}>
+                <Button variant="outline" size="sm" className="w-full min-h-[44px]" onClick={onRefreshWorkspaces}>
                   <RefreshIcon size={13} />
                   立即同步
                 </Button>

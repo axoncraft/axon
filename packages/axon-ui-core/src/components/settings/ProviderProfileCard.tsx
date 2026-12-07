@@ -229,12 +229,12 @@ export const ProviderProfileCard: React.FC<ProviderProfileCardProps> = ({
 
       {/* 展开后的编辑区 */}
       {open && (
-        <div className="px-3 py-3 space-y-4 hairline-t border-border-hairline bg-surface">
+        <div className="@container px-3 py-3 space-y-4 hairline-t border-border-hairline bg-surface">
           {error !== null && (
             <Banner tone="danger" icon={<AlertCircleIcon size={13} />} title={error} />
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
             <FormField label="供应商标识">
               <Input
                 value={draft.name}
@@ -250,7 +250,7 @@ export const ProviderProfileCard: React.FC<ProviderProfileCardProps> = ({
                 onChange={(value) => setDraft({ ...draft, protocol: value })}
               />
             </FormField>
-            <FormField label="接口地址" className="col-span-2">
+            <FormField label="接口地址" className="col-span-1 @[480px]:col-span-2">
               <Input
                 value={draft.base_url}
                 placeholder="https://example.com/v1"
@@ -258,12 +258,12 @@ export const ProviderProfileCard: React.FC<ProviderProfileCardProps> = ({
               />
             </FormField>
             <FormField label="密钥环境变量名">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={draft.api_key_env ?? ''}
                   placeholder="例如 PROVIDER_API_KEY"
                   onChange={(event) => setDraft({ ...draft, api_key_env: event.target.value })}
-                  className="flex-1"
+                  className="flex-1 min-w-[160px]"
                 />
                 <Button
                   variant="outline"
@@ -300,7 +300,7 @@ export const ProviderProfileCard: React.FC<ProviderProfileCardProps> = ({
                 onChange={(event) => setDraft({ ...draft, weight: Number(event.target.value) || 0 })}
               />
             </FormField>
-            <div className="col-span-2">
+            <div className="col-span-1 @[480px]:col-span-2">
               <ToggleField
                 label="参与运行时模型路由"
                 description="关闭后该供应商仍保留在配置里，但不参与调度"

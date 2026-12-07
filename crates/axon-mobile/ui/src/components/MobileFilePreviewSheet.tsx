@@ -9,8 +9,8 @@ import { Markdown } from '@axon/ui-core/components/conversation/Markdown';
 import { Button, IconButton, SegmentedControl } from '@axon/ui-core/components/ui/controls';
 import { EmptyState, ListRow, LoadingState, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { ChevronRightIcon, FileIcon, RefreshIcon } from '@axon/ui-core/icons';
-import { MobileBottomSheet } from './MobileBottomSheet';
-import { registerBackHandler } from '../layout/nativeBridge';
+import type { InspectorPlacement } from '../layout/inspectorPlacement';
+import { MobileInspectorHost } from './MobileInspectorHost';
 
 export interface MobileFilePreviewSheetProps {
   /** 待预览资源地址或文件路径；null 表示关闭。 */
@@ -19,6 +19,8 @@ export interface MobileFilePreviewSheetProps {
   workspaceRoot: string | null;
   /** 当前会话轮次（用于读取改动对比）。 */
   turns: readonly TurnState[];
+  /** 停靠形态：宽屏右侧停靠或底部弹出层。 */
+  placement?: InspectorPlacement;
   /** 在预览内打开另一个路径。 */
   onSelectAddress: (nextAddress: string) => void;
   /** 关闭预览表单。 */
@@ -67,6 +69,7 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   address,
   workspaceRoot,
   turns,
+  placement = 'sheet',
   onSelectAddress,
   onClose,
 }) => {
@@ -77,14 +80,6 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   const [imageData, setImageData] = useState<{ mime: string; base64: string } | null>(null);
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>('rendered');
   const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    if (address === null) return;
-    return registerBackHandler(() => {
-      onClose();
-      return true;
-    });
-  }, [address, onClose]);
 
   const choice = useMemo(() => (address ? parseChoiceAddress(address) : null), [address]);
   const changes = useMemo(() => (address ? parseChangesAddress(address) : null), [address]);
@@ -150,8 +145,9 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   }, [changes, turns]);
 
   return (
-    <MobileBottomSheet
+    <MobileInspectorHost
       open={address !== null}
+      placement={placement}
       onClose={onClose}
       title={sheetTitle}
       actions={
@@ -276,6 +272,6 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
           </>
         )}
       </div>
-    </MobileBottomSheet>
+    </MobileInspectorHost>
   );
 };

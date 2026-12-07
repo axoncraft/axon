@@ -6,6 +6,7 @@ import {
   AgentIcon,
   ChecklistIcon,
   ChevronDownIcon,
+  GaugeIcon,
   IconCompose,
   IconPanelLeft,
   MoreIcon,
@@ -18,6 +19,8 @@ import { PhoneHandsetIcon } from './MobileIncomingCall';
 
 export interface MobileTopBarProps {
   windowClass: MobileWindowClass;
+  /** 矮屏横屏态：顶栏压缩为 44px 并把指标详情收入右上角图标入口。 */
+  shortViewport?: boolean;
   onToggleNav: () => void;
   title: string;
   statusDot: StateDotState;
@@ -42,6 +45,7 @@ export interface MobileTopBarProps {
   onOpenGoals: () => void;
   onOpenSubagents: () => void;
   onOpenJobs: () => void;
+  onOpenMetrics?: () => void;
   onRefresh: () => void;
   /** 会话详情右上角：重新加载当前会话。 */
   onReloadSession?: () => void;
@@ -66,6 +70,7 @@ const EntryBadge: React.FC<{ count: number }> = ({ count }) => (
 /** 移动端唯一 52px 原生顶部应用栏：左侧合并侧栏切换与新建撰写，右侧按需展示角标或刷新。 */
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   windowClass,
+  shortViewport = false,
   onToggleNav,
   title,
   statusDot,
@@ -85,6 +90,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onOpenGoals,
   onOpenSubagents,
   onOpenJobs,
+  onOpenMetrics,
   onRefresh,
   onReloadSession,
 }) => {
@@ -116,7 +122,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   }, [moreOpen, showMore]);
 
   return (
-  <header className="shrink-0 h-[52px] px-2.5 hairline-b border-border-hairline bg-canvas flex items-center justify-between gap-2">
+  <header className={`shrink-0 ${shortViewport ? 'h-[44px]' : 'h-[52px]'} px-2.5 hairline-b border-border-hairline bg-canvas flex items-center justify-between gap-2`}>
     <div className="flex items-center gap-0.5 min-w-0 flex-1">
       {showBack ? (
         <IconButton
@@ -175,6 +181,18 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
     </div>
 
     <div className="flex items-center gap-0.5 shrink-0">
+      {shortViewport && showSessionBadges && inSessionDetail && onOpenMetrics !== undefined && (
+        <IconButton
+          label="指标详情"
+          className="min-w-[44px] min-h-[44px] mobile-pressable"
+          onClick={() => {
+            triggerHaptic('selection');
+            onOpenMetrics();
+          }}
+        >
+          <GaugeIcon size={17} />
+        </IconButton>
+      )}
       {inSessionDetail && onReloadSession !== undefined && (
         <IconButton
           label="重新加载会话"

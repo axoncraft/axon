@@ -13,7 +13,11 @@ test('Cmd/Ctrl 组合快捷键在非组词态准确匹配对应动作', () => {
   );
   assert.equal(
     matchMobileShortcut({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
-    'toggle-nav',
+    'open-search',
+  );
+  assert.equal(
+    matchMobileShortcut({ key: 'Escape', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }),
+    'escape',
   );
   assert.equal(
     matchMobileShortcut({ key: '1', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),

@@ -8,9 +8,9 @@ import { useComposerKeyHandler } from './composerKeys';
 import { createComposerSubmit } from './composerSubmit';
 import { FIELD_SIZING_SUPPORTED } from './composerSizing';
 import { useConversationActions } from './actions';
-import { ComposerNotices, ComposerWorkingLine } from './ComposerStatus';
-import { ImageLightbox } from './ImageLightbox';
+import { ComposerWorkingLine, ComposerNotices } from './ComposerStatus';
 import { ComposerCandidateLayer } from './ComposerCandidateLayer';
+import { ComposerOverlays } from './ComposerOverlays';
 import { composerOptionId } from './ComposerCandidates';
 import { ComposerActionBar } from './ComposerActionBar';
 import { ComposerTextArea } from './ComposerTextArea';
@@ -19,7 +19,6 @@ import { VoiceHoldProgress } from './VoiceHoldProgress';
 import { useComposerVoice } from './useComposerVoice';
 import { useVoiceDockBridge } from './useVoiceDockBridge';
 import { useHoldToTalk } from './useHoldToTalk';
-import { VoiceHoldToTalkLayer } from './VoiceHoldToTalkLayer';
 import { useExpiringNotice } from './composerNotice';
 import { useComposerAttachments } from './useComposerAttachments';
 import { useComposerEditing, type CaretRange } from './useComposerEditing';
@@ -28,10 +27,9 @@ import { useInputHistory } from './useInputHistory';
 import { useReferenceCompletion } from './useReferenceCompletion';
 import { useSkillNames } from '../../conversation/skillCatalog';
 import { useSlashCompletion } from './useSlashCompletion';
-import { ContextMenu, useContextMenu } from '../ui/ContextMenu';
+import { useContextMenu } from '../ui/ContextMenu';
 import { ComposerQuestionCard } from './ComposerQuestionCard';
 import { useQuestionCard } from './useQuestionCard';
-import { Dialog } from '../ui/overlays';
 import { McpServerPanel } from './McpServerPanel';
 import { FOCUS_COMPOSER_WINDOW_EVENT } from '../../hostBridge';
 import { useComposerCommandRun } from './useComposerCommandRun';
@@ -84,7 +82,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   reopenToken = 0,
   questionError = null,
   onDismissQuestionError,
-  mobile = false,
+  mobile = false, enterSubmits,
   onPickAttachment: onPickAttachmentProp,
   voiceStartToken = 0,
   voiceStopToken = 0,
@@ -421,7 +419,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     nextHistory: recall.next,
     historyActive: recall.active,
     caretPlacement,
-    enterSubmits: !mobile,
+    enterSubmits: enterSubmits ?? !mobile,
     submit,
   });
 
@@ -457,6 +455,7 @@ export const InputDock: React.FC<InputDockProps> = ({
             <ComposerQuestionCard
               question={activeQuestion}
               busy={busy}
+              enterSubmits={enterSubmits ?? !mobile}
               draft={question.draft}
               onDraftChange={question.setDraft}
               onSubmit={(answers) => onAnswerQuestion?.(activeQuestion.callId, answers)}
@@ -661,39 +660,22 @@ export const InputDock: React.FC<InputDockProps> = ({
           </>
         )}
       </div>
-      {!mobile && menu.menu !== null && (
-        <ContextMenu items={menu.menu.items} position={menu.menu.position} onClose={menu.close} />
-      )}
-      {previewing !== null && (
-        <ImageLightbox path={previewing} onClose={() => setPreviewing(null)} />
-      )}
-      {/*
-        作答被服务端拒绝用弹窗：它是「这次操作没成」的结论，不是输入坞的常态提示，
-        留在输入框上方会与正文里的问答状态打架。
-      */}
-      <Dialog
-        open={questionError !== null}
-        onClose={() => onDismissQuestionError?.()}
-        title="作答未提交"
-        size="sm"
-        hint="界面会按服务端状态刷新这条提问。"
-        primary={{ label: '知道了', onClick: () => onDismissQuestionError?.() }}
-      >
-        <p className="whitespace-pre-wrap break-words text-row text-text-secondary">
-          {questionError}
-        </p>
-      </Dialog>
-      {/* 微信式按住说话浮层：录音、取消与转写三段状态都落在这张卡片上。 */}
-      {mobile && !compact && (
-        <VoiceHoldToTalkLayer
-          open={hold.pressing || dictation.active || dictation.phase !== 'idle'}
-          phase={dictation.phase}
-          elapsedMs={dictation.elapsedMs}
-          cancelArmed={hold.armed}
-          transcribing={!hold.pressing && dictation.phase === 'idle' && dictation.active}
-          limitMs={DOCK.DICTATION_LIMIT_MS}
-        />
-      )}
+      <ComposerOverlays
+        mobile={mobile}
+        compact={compact}
+        menu={menu.menu}
+        onCloseMenu={menu.close}
+        previewing={previewing}
+        onClosePreview={() => setPreviewing(null)}
+        questionError={questionError}
+        onDismissQuestionError={onDismissQuestionError}
+        holdPressing={hold.pressing}
+        holdArmed={hold.armed}
+        dictationActive={dictation.active}
+        dictationPhase={dictation.phase}
+        dictationElapsedMs={dictation.elapsedMs}
+        dictationLimitMs={DOCK.DICTATION_LIMIT_MS}
+      />
     </div>
   );
 };

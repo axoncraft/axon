@@ -3,6 +3,7 @@ package com.axon.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -38,14 +39,35 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     findViewById<View>(android.R.id.content)?.let { root ->
       ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
         )
-        // 顶部安全区由前端 `--safe-top`（env(safe-area-inset-top)）独占承担：
-        // 原生这里再垫一层，状态栏与顶栏之间就会多出一条空白带。
-        view.setPadding(bars.left, 0, bars.right, bars.bottom)
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val gestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        val isGestureNav = AxonNativeUi.isGestureNavigation(this) ||
+          gestures.left > bars.left ||
+          gestures.right > bars.right
+        val rootWidthPx = if (view.width > 0) view.width else resources.displayMetrics.widthPixels
+        val rootHeightPx = if (view.height > 0) view.height else resources.displayMetrics.heightPixels
+        val snapshot = AxonNativeUi.NativeInsetsSnapshot(
+          safeTop = bars.top / density,
+          safeRight = bars.right / density,
+          safeBottom = bars.bottom / density,
+          safeLeft = bars.left / density,
+          imeBottom = ime.bottom / density,
+          gestureLeft = gestures.left / density,
+          gestureRight = gestures.right / density,
+          navMode = if (isGestureNav) "gesture" else "buttons",
+          rootWidth = rootWidthPx / density,
+          rootHeight = rootHeightPx / density,
+        )
+        // 四边安全区与 IME 高度完全交由前端 CSS 变量单一管控，避免原生 padding 与前端 `--safe-*` 双重垫高。
+        AxonNativeUi.updateNativeInsets(snapshot)
+        dispatchNativeInsets(snapshot.toJsonString())
         insets
       }
+      ViewCompat.requestApplyInsets(root)
     }
     AxonDeepLinkBridge.record(intent?.dataString)
     AxonShareBridge.record(this, intent)
@@ -96,6 +118,26 @@ class MainActivity : TauriActivity() {
         NOTIFICATION_PERMISSION_REQ_CODE,
       )
     }
+  }
+
+  private fun dispatchNativeInsets(insetsJson: String? = AxonNativeUi.latestNativeInsetsJson()) {
+    val webView = mainWebView ?: return
+    val payload = insetsJson ?: return
+    val capsJson = AxonNativeUi.deviceCapabilities(this)
+    webView.post {
+      webView.evaluateJavascript(
+        "(function(){ if (window.__axonUpdateNativeInsets) { window.__axonUpdateNativeInsets($payload); } if (window.__axonUpdateDeviceCapabilities) { window.__axonUpdateDeviceCapabilities($capsJson); } })()",
+        null,
+      )
+    }
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    findViewById<View>(android.R.id.content)?.let { root ->
+      ViewCompat.requestApplyInsets(root)
+    }
+    dispatchNativeInsets()
   }
 
   override fun onPause() {
@@ -282,5 +324,6 @@ class MainActivity : TauriActivity() {
     if (BuildConfig.DEBUG) {
       WebView.setWebContentsDebuggingEnabled(true)
     }
+    dispatchNativeInsets()
   }
 }

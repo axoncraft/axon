@@ -49,6 +49,9 @@ FORBIDDEN_KEYFRAME_PROP_RE = re.compile(
 )
 RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
 BRAND_RE = re.compile(r"\bdsh\b|deepseek-harness|deepseek harness", re.I)
+HEX_CLASS_RE = re.compile(r"(?:bg|text|border|fill|stroke|ring|from|to|via)-\[#[0-9a-fA-F]{3,8}\]")
+HEX_LITERAL_RE = re.compile(r"['\"]#[0-9a-fA-F]{3,8}['\"]")
+MOBILE_MAX_767_RE = re.compile(r"@media\s*\(\s*max-width\s*:\s*767px\s*\)")
 TOKEN_RE = re.compile(r"(--color-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;")
 # 兜底页与主界面之间比对的取值形态：颜色令牌还可能是 rgba(...) 写法。
 ANY_TOKEN_RE = re.compile(r"(--color-[a-z0-9-]+)\s*:\s*([^;]+);")
@@ -466,6 +469,24 @@ def check_ui_contract() -> int:
             gate.fail("兜底页与 tokens.css 的取值已漂移：\n     " + "\n     ".join(problems))
         else:
             gate.pass_msg("兜底页与 tokens.css 取值一致")
+
+    print("12. Checking mobile sources for hardcoded hex colors & 767px breakpoints...", end="")
+    mobile_hits: list[str] = []
+    if mobile_src_root.is_dir():
+        for path in sorted(mobile_src_root.rglob("*")):
+            if not path.is_file():
+                continue
+            content = read_text(path)
+            if path.suffix in {".ts", ".tsx"} and (
+                HEX_CLASS_RE.search(content) or HEX_LITERAL_RE.search(content)
+            ):
+                mobile_hits.append(f"{path.name}: 禁止硬编码十六进制颜色字面量")
+            if path.suffix == ".css" and MOBILE_MAX_767_RE.search(content):
+                mobile_hits.append(f"{path.name}: 禁止 @media (max-width: 767px)，改用 data-layout-class")
+    if mobile_hits:
+        gate.fail("移动端源码样式契约违规：\n     " + "\n     ".join(mobile_hits))
+    else:
+        gate.pass_msg("移动端源码零硬编码十六进制色与 767px 媒体查询断点")
 
     if gate.failed:
         print("UI contract verification failed.", file=sys.stderr)

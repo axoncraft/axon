@@ -25,9 +25,15 @@ export interface MobileConversationMeta {
   jobCount: number;
 }
 
+import type { MobileWindowClass } from '../layout/windowClass';
+
 export interface MobileConversationViewProps {
   /** 当前选中的会话；为空时进入首屏提问引导。 */
   selection: SessionSelection | null;
+  /** 窗口尺寸分级。 */
+  windowClass?: MobileWindowClass;
+  /** 是否允许裸按 Enter 提交（结合外接物理键盘与设置项得出）。 */
+  enterSubmits?: boolean;
   /** 当前所属工作区。 */
   workspace: WorkspaceItem | null;
   /** 主机连接标识，连接切换或重连时刷新远端配置。 */
@@ -44,6 +50,10 @@ export interface MobileConversationViewProps {
   voiceStopHook?: (stop: () => void) => void;
   /** 把整页重开动作交给宿主：顶栏刷新键与「回到前台」共用，重置投影并重订阅。 */
   reloadSessionHook?: (reload: () => void) => void;
+  /** 是否处于矮屏横屏视口（height < 480）。 */
+  shortViewport?: boolean;
+  /** 把打开指标详情弹窗动作暴露给宿主顶栏。 */
+  metricsOpenHook?: (open: () => void) => void;
   /** 输入坞里的「打电话」：宿主负责把界面切到通话页，语音链路仍由输入坞启动。 */
   onStartCall?: () => void;
   /** 顶部应用栏控制的目标表单开关。 */

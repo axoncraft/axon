@@ -49,9 +49,19 @@ const CONTENT_HEIGHT = "h-full";
 const pageCount = (total: number, size: number) =>
   Math.max(1, Math.ceil(total / size));
 
-export const AutomationPage: React.FC<{
+export interface AutomationPageProps {
   onOpenSession: (job: CronJob) => void;
-}> = ({ onOpenSession }) => {
+  /** 详情页展开状态变更回调（供移动端接入系统返回栈）。 */
+  onDetailOpenChange?: (open: boolean) => void;
+  /** 外部递增此令牌可请求关闭当前详情页。 */
+  closeDetailTrigger?: number;
+}
+
+export const AutomationPage: React.FC<AutomationPageProps> = ({
+  onOpenSession,
+  onDetailOpenChange,
+  closeDetailTrigger = 0,
+}) => {
   const [jobs, setJobs] = React.useState<CronJob[]>([]);
   const [jobPage, setJobPage] = React.useState(1);
   const [jobTotal, setJobTotal] = React.useState(0);
@@ -269,6 +279,20 @@ export const AutomationPage: React.FC<{
 
   const selectedJobId = selected?.jobId;
   const splitView = selected !== null || editing;
+
+  React.useEffect(() => {
+    onDetailOpenChange?.(splitView);
+  }, [splitView, onDetailOpenChange]);
+
+  const closeDetailRef = React.useRef(closeDetailTrigger);
+  React.useEffect(() => {
+    if (closeDetailTrigger === closeDetailRef.current) return;
+    closeDetailRef.current = closeDetailTrigger;
+    setSelectedId(null);
+    setEditing(false);
+    setShowHistory(false);
+  }, [closeDetailTrigger]);
+
   const showSystemChip =
     jobs.some((job) => job.system === true) &&
     jobs.some((job) => job.system !== true);
@@ -317,7 +341,7 @@ export const AutomationPage: React.FC<{
               />
             </div>
           )}
-          <div className="flex-1 min-h-0 flex items-stretch gap-4">
+          <div className="@container flex-1 min-h-0 flex items-stretch gap-4">
             <AutomationList
               jobs={jobs}
               selectedId={selectedId}
@@ -332,7 +356,7 @@ export const AutomationPage: React.FC<{
               onRetry={() => void refresh()}
               showSystemChip={showSystemChip}
               className={
-                splitView ? "w-[360px] shrink-0 max-xl:hidden" : "flex-1 min-h-0"
+                splitView ? "w-[360px] shrink-0 hidden @[780px]:flex" : "flex-1 min-h-0"
               }
               onQueryChange={setQuery}
               onFilterChange={setFilter}
@@ -360,7 +384,7 @@ export const AutomationPage: React.FC<{
                 pageSize={PAGE_SIZE}
                 showHistory={showHistory}
                 busy={busy}
-                className="flex-1 min-w-0 xl:min-w-[400px]"
+                className="flex-1 min-w-0 @[780px]:min-w-[380px]"
                 onFormChange={setForm}
                 onScheduleChange={setScheduleForm}
                 onEdit={() => {

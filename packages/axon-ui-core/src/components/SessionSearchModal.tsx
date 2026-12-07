@@ -108,7 +108,7 @@ export const SessionSearchModal: React.FC<SessionSearchModalProps> = ({
       title="搜索会话"
       variant="headless"
       placement="upper"
-      panelClassName="w-full max-w-[600px] h-[min(540px,78vh)]"
+      panelClassName="w-full max-w-[600px] max-h-full h-[min(540px,calc(var(--app-viewport-height,100vh)*0.78))]"
     >
       <div
         className="w-full flex-1 min-h-0 flex flex-col bg-surface select-none"

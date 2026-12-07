@@ -211,7 +211,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
             <Banner tone="danger" icon={<AlertCircleIcon size={13} />} title={error} />
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="@container grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
             <FormField label="供应商">
               <Select
                 label="语音供应商"
@@ -233,7 +233,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 }}
               />
             </FormField>
-            <FormField label="接口地址" className="col-span-2">
+            <FormField label="接口地址" className="col-span-1 @[480px]:col-span-2">
               <Input
                 value={draft.baseUrl}
                 placeholder={baseUrlPlaceholder(draft.protocol)}
@@ -248,8 +248,8 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 </Text>
               )}
             </FormField>
-            <FormField label="密钥变量" className="col-span-2">
-              <div className="flex items-center gap-2">
+            <FormField label="密钥变量" className="col-span-1 @[480px]:col-span-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={draft.apiKeyEnv ?? ''}
                   placeholder={apiKeyEnvPlaceholder(draft.protocol)}
@@ -257,7 +257,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                     setDraft({ ...draft, apiKeyEnv: event.target.value });
                     setError(null);
                   }}
-                  className="flex-1"
+                  className="flex-1 min-w-[160px]"
                 />
                 <Button
                   variant="outline"
@@ -270,7 +270,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 </Button>
               </div>
             </FormField>
-            <div className="col-span-2">
+            <div className="col-span-1 @[480px]:col-span-2">
               <ToggleField
                 label="启用"
                 description="关闭后保留配置，但不参与调度"
@@ -299,7 +299,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
               高级设置
             </Button>
             {advancedOpen && (
-              <div className="mt-2 grid grid-cols-2 gap-3">
+              <div className="@container mt-2 grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
                 <FormField label="优先级">
                   <NumberInput
                     label="供应商优先级"

@@ -4,8 +4,18 @@ import type { SessionSelection } from '@axon/ui-core/conversation/useConversatio
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { SessionSearchModal } from '@axon/ui-core/components/SessionSearchModal';
 import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
-import { Text } from '@axon/ui-core/components/ui/surfaces';
-import { ClockIcon, IconPanelLeft, PlusIcon, SettingsIcon } from '@axon/ui-core/icons';
+import { StateDot, Text, type StateDotState } from '@axon/ui-core/components/ui/surfaces';
+import {
+  ChartIcon,
+  ChecklistIcon,
+  ClockIcon,
+  DatabaseIcon,
+  IconPanelLeft,
+  PlusIcon,
+  SearchIcon,
+  SettingsIcon,
+  ViewFilterAllIcon,
+} from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileHostSheet } from './MobileHostSheet';
 import { MobileUpdateHint } from './MobileUpdateHint';
@@ -16,20 +26,42 @@ import {
 } from './MobileNavDrawer';
 
 export interface MobileMediumRailProps {
+  section: MobileNavSection;
+  statusDot: StateDotState;
   onToggleDrawer: () => void;
+  onGoHome: () => void;
+  onOpenSearch: () => void;
+  onOpenHostSheet: () => void;
   onOpenConnect: () => void;
   onSelectSection: (section: MobileNavSection) => void;
 }
 
-/** 中屏窄图标轨：收窄导航占位并保留高频入口。 */
+const RAIL_NAV_ITEMS: ReadonlyArray<{
+  id: Exclude<MobileNavSection, 'settings'>;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  { id: 'chat', label: '对话', icon: <ViewFilterAllIcon size={18} /> },
+  { id: 'automation', label: '自动化任务', icon: <ClockIcon size={18} /> },
+  { id: 'goals', label: '目标看板', icon: <ChecklistIcon size={18} /> },
+  { id: 'memory', label: '长期记忆', icon: <DatabaseIcon size={18} /> },
+  { id: 'usage', label: '用量统计', icon: <ChartIcon size={18} /> },
+];
+
+/** 中屏与收轨态 56px 全功能图标轨：覆盖全部主导航、全局搜索、主机连接状态与设置。 */
 export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
+  section,
+  statusDot,
   onToggleDrawer,
+  onGoHome,
+  onOpenSearch,
+  onOpenHostSheet,
   onOpenConnect,
   onSelectSection,
 }) => (
-  <aside className="w-14 shrink-0 h-full bg-sidebar hairline-r border-border-hairline flex flex-col items-center py-2.5 gap-2">
+  <aside className="w-14 shrink-0 h-full bg-sidebar hairline-r border-border-hairline flex flex-col items-center py-2.5 gap-1.5">
     <IconButton
-      label="展开导航抽屉"
+      label="展开工作区导航"
       className="min-w-[44px] min-h-[44px] mobile-pressable"
       onClick={() => {
         triggerHaptic('selection');
@@ -38,26 +70,72 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
     >
       <IconPanelLeft size={18} />
     </IconButton>
+
     <IconButton
-      label="新增远端主机"
+      label="搜索会话"
       className="min-w-[44px] min-h-[44px] mobile-pressable"
-      onClick={onOpenConnect}
+      onClick={() => {
+        triggerHaptic('selection');
+        onOpenSearch();
+      }}
     >
-      <PlusIcon size={18} />
+      <SearchIcon size={18} />
     </IconButton>
-    <IconButton
-      label="自动化任务"
-      className="min-w-[44px] min-h-[44px] mobile-pressable"
-      onClick={() => onSelectSection('automation')}
-    >
-      <ClockIcon size={18} />
-    </IconButton>
-    <div className="mt-auto flex flex-col items-center gap-2">
+
+    <div className="w-6 h-hairline bg-border-hairline my-0.5" />
+
+    {RAIL_NAV_ITEMS.map((item) => {
+      const active = section === item.id;
+      return (
+        <IconButton
+          key={item.id}
+          label={item.label}
+          aria-current={active ? 'page' : undefined}
+          className={`min-w-[44px] min-h-[44px] mobile-pressable ${
+            active ? 'bg-surface shadow-lift text-text-primary hairline border-border-hairline' : ''
+          }`}
+          onClick={() => {
+            triggerHaptic('selection');
+            onSelectSection(item.id);
+            if (item.id === 'chat') onGoHome();
+          }}
+        >
+          {item.icon}
+        </IconButton>
+      );
+    })}
+
+    <div className="mt-auto flex flex-col items-center gap-1.5">
+      <IconButton
+        label="主机连接状态"
+        className="min-w-[44px] min-h-[44px] mobile-pressable"
+        onClick={() => {
+          triggerHaptic('selection');
+          onOpenHostSheet();
+        }}
+      >
+        <StateDot state={statusDot} />
+      </IconButton>
+      <IconButton
+        label="新增远端主机"
+        className="min-w-[44px] min-h-[44px] mobile-pressable"
+        onClick={onOpenConnect}
+      >
+        <PlusIcon size={18} />
+      </IconButton>
       <MobileUpdateHint compact />
       <IconButton
         label="设置"
-        className="min-w-[44px] min-h-[44px] mobile-pressable"
-        onClick={() => onSelectSection('settings')}
+        aria-current={section === 'settings' ? 'page' : undefined}
+        className={`min-w-[44px] min-h-[44px] mobile-pressable ${
+          section === 'settings'
+            ? 'bg-surface shadow-lift text-text-primary hairline border-border-hairline'
+            : ''
+        }`}
+        onClick={() => {
+          triggerHaptic('selection');
+          onSelectSection('settings');
+        }}
       >
         <SettingsIcon size={18} />
       </IconButton>
@@ -67,38 +145,64 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
 
 export interface MobileDrawerOverlayProps {
   open: boolean;
+  /** 跟手滑动时的实时 X 偏移（-290 ~ 0），非空时禁用 CSS 过渡实现 1:1 跟手。 */
+  dragOffsetX?: number | null;
   onClose: () => void;
   drawerProps: MobileNavDrawerProps;
 }
 
+const DRAWER_WIDTH_PX = 290;
+
 /** 小屏与中屏滑出式导航抽屉与遮罩。 */
 export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
   open,
+  dragOffsetX = null,
   onClose,
   drawerProps,
-}) => (
-  <div
-    aria-hidden={!open}
-    className={`fixed inset-0 z-40 flex ${open ? '' : 'pointer-events-none'}`}
-  >
+}) => {
+  const dragging = dragOffsetX !== null;
+  const visible = open || dragging;
+  const clampedOffset = dragging ? Math.max(-DRAWER_WIDTH_PX, Math.min(0, dragOffsetX)) : null;
+  const backdropOpacity = clampedOffset !== null
+    ? Math.max(0, Math.min(1, (DRAWER_WIDTH_PX + clampedOffset) / DRAWER_WIDTH_PX))
+    : open
+      ? 1
+      : 0;
+
+  return (
     <div
-      className={`mobile-backdrop fixed inset-0 bg-scrim ${open ? 'opacity-100' : 'opacity-0'}`}
-      onClick={onClose}
-      aria-hidden="true"
-    />
-    <aside
-      style={{
-        paddingTop: 'var(--safe-top)',
-        paddingBottom: 'var(--safe-bottom)',
-      }}
-      className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel ${
-        open ? 'translate-x-0' : '-translate-x-full'
-      }`}
+      aria-hidden={!visible}
+      style={{ height: 'var(--app-viewport-height, 100dvh)' }}
+      className={`fixed inset-x-0 top-0 z-40 flex ${visible ? '' : 'pointer-events-none'}`}
     >
-      <MobileNavDrawer {...drawerProps} onCloseDrawer={onClose} />
-    </aside>
-  </div>
-);
+      <div
+        className="mobile-backdrop fixed inset-x-0 top-0 bg-scrim"
+        style={{
+          height: 'var(--app-viewport-height, 100dvh)',
+          opacity: backdropOpacity,
+          transition: dragging ? 'none' : undefined,
+        }}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside
+        style={{
+          paddingTop: 'var(--safe-top)',
+          paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
+          paddingLeft: 'var(--safe-left)',
+          paddingRight: 'var(--safe-right)',
+          transform: clampedOffset !== null ? `translate3d(${clampedOffset}px, 0, 0)` : undefined,
+          transition: dragging ? 'none' : undefined,
+        }}
+        className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel ${
+          clampedOffset !== null ? '' : open ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <MobileNavDrawer {...drawerProps} onCloseDrawer={onClose} />
+      </aside>
+    </div>
+  );
+};
 
 export interface DeepLinkTargetDto {
   sessionId: string;

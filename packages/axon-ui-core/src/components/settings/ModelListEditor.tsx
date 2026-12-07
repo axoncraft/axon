@@ -107,7 +107,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
         ) : (
           <div className="divide-hairline divide-border-hairline">
             {models.map((model, index) => (
-              <div key={`model-${index}`} className="px-3 py-3 space-y-2">
+              <div key={`model-${index}`} className="@container px-3 py-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <Text tone="secondary" size="xs" truncate className="min-w-0">
                     {model.name.length > 0 ? `模型 ${index + 1} · ${model.name}` : `模型 ${index + 1}`}
@@ -123,7 +123,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                   </Button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 @[480px]:grid-cols-2 gap-2">
                   <FormField label="模型名称">
                     <Input
                       value={model.name}
@@ -199,7 +199,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                       label={`模型 ${model.name} 关闭思考`}
                       value={model.thinking_off_wire}
                       disabled={disabled}
-                      className="w-[150px] shrink-0"
+                      className="w-full max-w-[180px] @[480px]:w-[150px] shrink-0"
                       options={THINKING_OFF_WIRE_OPTIONS.map((option) => ({
                         value: option.value,
                         label: option.label,

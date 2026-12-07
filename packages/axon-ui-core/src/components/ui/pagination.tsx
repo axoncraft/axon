@@ -47,7 +47,7 @@ export const Pagination: React.FC<PaginationProps> = ({
 }) => {
   const limit = reachable ?? pageCount;
   return (
-    <div className="shrink-0 px-3.5 py-2.5 flex items-center gap-3 flex-wrap bg-surface-sunken hairline-t border-border-hairline">
+    <div className="@container shrink-0 px-3.5 py-2.5 flex items-center gap-3 flex-wrap bg-surface-sunken hairline-t border-border-hairline">
       <Text tone="tertiary" size="meta" className="min-w-0" mono>
         {summary}
       </Text>
@@ -77,9 +77,12 @@ export const Pagination: React.FC<PaginationProps> = ({
         >
           上一页
         </Button>
+        <span className="px-2 text-meta tabular-nums text-text-secondary @[480px]:hidden">
+          {page} / {Math.max(1, pageCount)}
+        </span>
         {pageNumbers(page, pageCount).map((item, index) =>
           item === PAGE_GAP ? (
-            <span key={`gap-${index}`} className="px-1">
+            <span key={`gap-${index}`} className="hidden @[480px]:inline-flex px-1">
               <Text tone="tertiary" size="meta" mono>
                 …
               </Text>
@@ -92,7 +95,7 @@ export const Pagination: React.FC<PaginationProps> = ({
               disabled={item > limit || busy}
               title={item > limit ? '需要先翻到前面的页才能到达这一页' : `第 ${item} 页`}
               onClick={() => onPageChange(item)}
-              className={`min-w-7 h-7 px-2 rounded-sm text-row tabular-nums transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`axon-page-btn hidden @[480px]:inline-flex items-center justify-center min-w-7 h-7 px-2 rounded-sm text-row tabular-nums transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
                 item === page
                   ? 'bg-primary text-white'
                   : 'text-text-secondary hover:text-text-primary hover:bg-hover'

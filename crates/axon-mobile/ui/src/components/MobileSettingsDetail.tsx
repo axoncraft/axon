@@ -21,7 +21,7 @@ import {
 import { ThemeCardPicker } from '@axon/ui-core/components/settings/ThemeCardPicker';
 import { VoiceSettings } from '@axon/ui-core/components/settings/VoiceSettings';
 import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
-import { Button, IconButton, Switch } from '@axon/ui-core/components/ui/controls';
+import { Button, IconButton, SegmentedControl, Switch } from '@axon/ui-core/components/ui/controls';
 import {
   Banner,
   Chip,
@@ -34,13 +34,19 @@ import {
   ToggleField,
 } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, AxonLogo, ChevronLeftIcon, GlobeIcon } from '@axon/ui-core/icons';
+import { useEnterToSendMode, type EnterToSendMode } from '../layout/enterToSendPref';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
+import type { MobileWindowClass } from '../layout/windowClass';
 import { MobileProfileList } from './MobileProfileList';
 import { checkForUpdate, openUpdatePrompt, useMobileUpdate } from './mobileUpdate';
 
 export interface MobileSettingsDetailProps {
   /** 当前打开的设置分区。 */
   section: SettingsSection;
+  /** 窗口尺寸分级。 */
+  windowClass?: MobileWindowClass;
+  /** 作为桌面/平板 Master-Detail 右栏嵌出时隐藏返回键。 */
+  embedded?: boolean;
   /** 返回设置分区清单。 */
   onBack: () => void;
   /** 写入远端配置后通知会话输入坞刷新模型目录。 */
@@ -64,6 +70,8 @@ export interface MobileSettingsDetailProps {
 /** 移动端二级设置详情页：复用桌面端全部 `@axon/ui-core` 设置模块并适配系统返回栈。 */
 export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   section,
+  windowClass = 'compact',
+  embedded = false,
   onBack,
   onConfigChanged,
   snapshot,
@@ -74,6 +82,8 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   notificationsEnabled,
   onToggleNotifications,
 }) => {
+  const isCompact = windowClass === 'compact';
+  const [enterToSendMode, setEnterToSendMode] = useEnterToSendMode();
   const update = useMobileUpdate();
   const [config, setConfig] = useState<ConfigReadResult | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
@@ -88,11 +98,12 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   >(undefined);
 
   useEffect(() => {
+    if (embedded) return undefined;
     return registerBackHandler(() => {
       onBack();
       return true;
     });
-  }, [onBack]);
+  }, [embedded, onBack]);
 
   const spec = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0];
   const needsConfig = PREFIX_SETTINGS_SECTIONS.has(section) || section === 'models';
@@ -185,23 +196,25 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
       <header className="shrink-0 px-3 py-2.5 bg-surface hairline-b border-border-hairline space-y-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 min-w-0">
-            <IconButton
-              label="返回设置清单"
-              className="min-w-[44px] min-h-[44px] -ml-1.5 shrink-0 mobile-pressable"
-              onClick={() => {
-                triggerHaptic('selection');
-                onBack();
-              }}
-            >
-              <ChevronLeftIcon size={18} />
-            </IconButton>
+            {!embedded && (
+              <IconButton
+                label="返回设置清单"
+                className="min-w-[44px] min-h-[44px] -ml-1.5 shrink-0 mobile-pressable"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  onBack();
+                }}
+              >
+                <ChevronLeftIcon size={18} />
+              </IconButton>
+            )}
             <Text size="base" strong truncate className="min-w-0">
               {spec.label}
             </Text>
           </div>
           <div ref={setActionSlot} className="shrink-0 flex items-center gap-1.5" />
         </div>
-        <div className="pl-1 flex items-center justify-between gap-2">
+        <div className={`${embedded ? '' : 'pl-1 '}flex items-center justify-between gap-2`}>
           <Text tone="secondary" size="xs" className="min-w-0">
             {spec.description}
           </Text>
@@ -209,8 +222,15 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
-        {error !== null && (
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+        <div
+          className={`mx-auto w-full space-y-4 ${
+            section === 'usage' || section === 'pricing' || section === 'models'
+              ? 'max-w-[960px]'
+              : 'max-w-[720px]'
+          }`}
+        >
+          {error !== null && (
           <Banner
             tone="danger"
             icon={<AlertCircleIcon size={14} />}
@@ -311,18 +331,18 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
               )}
 
               {section === 'voice' && (
-                <VoiceSettings compact onChanged={onConfigChanged} />
+                <VoiceSettings compact={isCompact} onChanged={onConfigChanged} />
               )}
               {section === 'mcp' && <McpSettings />}
               {section === 'skills' && <SkillsSettings />}
               {section === 'pricing' && (
                 <div className="overflow-x-auto">
-                  <PricingSettings compact />
+                  <PricingSettings compact={isCompact} />
                 </div>
               )}
               {section === 'usage' && (
                 <div className="overflow-x-auto">
-                  <UsageStatistics />
+                  <UsageStatistics mobile={isCompact} />
                 </div>
               )}
 
@@ -361,6 +381,27 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                       onChange={(next) => {
                         if (next !== theme) onToggleTheme();
                       }}
+                    />
+                  </Panel>
+                  <Panel clip className="p-4">
+                    <ToggleField
+                      label="外接键盘回车发送"
+                      description="自动模式下仅在接入外接物理键盘时用 Enter 发送（Shift+Enter 换行）；触屏虚拟键盘始终保持换行"
+                      control={
+                        <SegmentedControl<EnterToSendMode>
+                          label="外接键盘回车发送"
+                          value={enterToSendMode}
+                          onChange={(next) => {
+                            triggerHaptic('selection');
+                            setEnterToSendMode(next);
+                          }}
+                          options={[
+                            { value: 'auto', label: '自动' },
+                            { value: 'on', label: '开启' },
+                            { value: 'off', label: '关闭' },
+                          ]}
+                        />
+                      }
                     />
                   </Panel>
                   <Panel clip className="p-4">
@@ -475,7 +516,8 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                 ))}
             </>
           )}
-        </SettingsHeaderProvider>
+          </SettingsHeaderProvider>
+        </div>
       </div>
     </div>
   );

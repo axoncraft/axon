@@ -106,7 +106,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
           title="添加附件"
           disabled={!enabled}
           onClick={onPickAttachment}
-          className={`shrink-0 rounded-sm flex items-center justify-center text-text-secondary transition-colors duration-100 active:scale-95 hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`axon-touch-target shrink-0 rounded-sm flex items-center justify-center text-text-secondary transition-colors duration-100 active:scale-95 hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 ${
             mobile ? 'w-9 h-9' : 'w-7 h-7'
           }`}
         >
@@ -120,23 +120,24 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         </span>
       )}
 
-      <span className="flex-1" />
-
-      {/*
-        模型区域始终显示当前取值，与主会话一致：只有主会话能改；目标、子代理、cron
-        会话照常显示这个模型与思考强度，但选择器锁定，点不开也不可变更。
-      */}
-      {(model !== '' || !compact) && (
-        <ComposerPicker
-          model={model}
-          models={models}
-          effort={effort}
-          configBusy={configBusy}
-          configLocked={configLocked || readOnly || compact}
-          onModelChange={(value) => onModelChange?.(value)}
-          onReasoningEffortChange={(value) => onReasoningEffortChange?.(value)}
-        />
-      )}
+      <div className="flex-1 min-w-0 flex items-center justify-end">
+        {/*
+          模型区域始终显示当前取值，与主会话一致：只有主会话能改；目标、子代理、cron
+          会话照常显示这个模型与思考强度，但选择器锁定，点不开也不可变更。
+        */}
+        {(model !== '' || !compact) && (
+          <ComposerPicker
+            model={model}
+            models={models}
+            effort={effort}
+            mobile={mobile}
+            configBusy={configBusy}
+            configLocked={configLocked || readOnly || compact}
+            onModelChange={(value) => onModelChange?.(value)}
+            onReasoningEffortChange={(value) => onReasoningEffortChange?.(value)}
+          />
+        )}
+      </div>
 
       {!compact &&
         (holdToTalk !== undefined ? (
@@ -150,7 +151,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
             title="按住说话，松手转文字"
             disabled={!voiceAvailable}
             {...holdToTalk.handlers}
-            className={`shrink-0 touch-none select-none rounded-full flex items-center justify-center transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`axon-touch-target shrink-0 touch-none select-none rounded-full flex items-center justify-center transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
               mobile ? 'w-9 h-9' : 'w-7 h-7'
             } ${
               holdToTalk.armed
@@ -178,7 +179,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
             }
             disabled={!voiceAvailable}
             onClick={onToggleVoice}
-            className={`shrink-0 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`axon-touch-target shrink-0 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
               mobile ? 'w-9 h-9' : 'w-7 h-7'
             } ${
               voicePhase === 'speaking'
@@ -212,7 +213,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         }
         disabled={showStop ? false : !sendable}
         onClick={showStop ? onInterrupt : onSubmit}
-        className={`group shrink-0 rounded-full flex items-center justify-center transition-transform duration-100 active:scale-92 ${
+        className={`axon-touch-target group shrink-0 rounded-full flex items-center justify-center transition-transform duration-100 active:scale-92 ${
           mobile ? 'w-9 h-9' : 'w-8 h-8'
         } ${
           activeButton

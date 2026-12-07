@@ -6,6 +6,7 @@ import {
 } from '@axon/ui-core/components/sessionSearch';
 import {
   formatMobileContextSummary,
+  pickMetricsSummaryForLayout,
   pickMobileMetricsSummary,
 } from '../src/components/mobileMetricsSummary.ts';
 
@@ -150,4 +151,24 @@ test('pickMobileMetricsSummary 把上下文消耗与累计 Token 排在最前', 
 test('formatMobileContextSummary 拼接明确的上下文消耗读数与占比', () => {
   assert.equal(formatMobileContextSummary('122K/1M', '12%'), '上下文 122K/1M (12%)');
   assert.equal(formatMobileContextSummary('64K/未知', null), '上下文 64K/未知');
+});
+
+test('pickMetricsSummaryForLayout 按三档窗口尺寸分别返回 2 段、4 段与全量', () => {
+  const segments = [
+    { kind: 'lsp', text: 'LSP 2', tone: 'default' },
+    { kind: 'elapsed', text: '耗时 1.79s', tone: 'default' },
+    { kind: 'sessionTokens', text: '累计 42K', tone: 'default' },
+    { kind: 'cacheHit', text: '命中率 88.00%', tone: 'default' },
+    { kind: 'context', text: '122K/1M', tone: 'warning' },
+  ];
+
+  assert.deepEqual(
+    pickMetricsSummaryForLayout(segments, 'compact').map((s) => s.kind),
+    ['context', 'sessionTokens'],
+  );
+  assert.deepEqual(
+    pickMetricsSummaryForLayout(segments, 'medium').map((s) => s.kind),
+    ['context', 'sessionTokens', 'lsp', 'elapsed'],
+  );
+  assert.equal(pickMetricsSummaryForLayout(segments, 'expanded').length, 5);
 });

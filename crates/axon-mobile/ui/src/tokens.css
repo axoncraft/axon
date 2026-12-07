@@ -6,6 +6,10 @@
   --keyboard-inset: 0px;
 }
 
+.mobile-shell {
+  height: var(--app-viewport-height, 100dvh);
+}
+
 /* 移动端禁止 Web 浏览器常见默认行为（双击缩放、长按呼出菜单、整页弹性溢出）。 */
 html,
 body {
@@ -90,19 +94,15 @@ body {
  * 会把「待开始」这种空列也撑成一整屏，用户要滑很久才看得到「已结束」。
  * 移动端改成按内容自适应，空列只留标题行。
  */
-@media (max-width: 767px) {
-  .mobile-board-host [data-goal-column] {
-    height: auto;
-    min-height: 0;
-  }
+html[data-layout-class='compact'] .mobile-board-host [data-goal-column] {
+  height: auto;
+  min-height: 0;
 }
 
-/* 窄屏正文可读性调优（15.5px / 26px 行高）；代码块保持横向手势隔离。 */
-@media (max-width: 767px) {
-  .mobile-stage {
-    --text-content: 15.5px;
-    --text-content--line-height: 26px;
-  }
+/* 窄屏与横屏紧凑态正文可读性调优（15.5px / 26px 行高）；代码块保持横向手势隔离。 */
+html[data-layout-class='compact'] .mobile-stage {
+  --text-content: 15.5px;
+  --text-content--line-height: 26px;
 }
 
 .mobile-scroll-x,
@@ -113,8 +113,8 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* 触控端抑制粘滞悬浮反馈，改用合成器级别按下态反馈（仅 opacity + transform）。 */
-@media (hover: none) {
+/* 纯触控设备抑制粘滞悬浮反馈，接鼠标或触控板时自动恢复桌面悬停反馈。 */
+@media (hover: none) and (pointer: coarse) {
   .mobile-shell .hover\:bg-row-hover:hover,
   .mobile-shell .hover\:bg-hover:hover {
     background-color: transparent;

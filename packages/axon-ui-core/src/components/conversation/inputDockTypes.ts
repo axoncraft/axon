@@ -129,8 +129,10 @@ export interface InputDockProps {
   questionError?: string | null;
   /** 关闭作答失败弹窗。 */
   onDismissQuestionError?: () => void;
-  /** 移动端触控模式：Enter 换行、隐藏桌面热麦与右键菜单并放大按钮触控面积。 */
+  /** 移动端触控模式：隐藏桌面热麦与右键菜单并放大按钮触控面积；回车提交默认关闭（可由 enterSubmits 显式覆写）。 */
   mobile?: boolean;
+  /** 显式覆盖回车提交策略；未传时桌面端为 true、移动端为 false。 */
+  enterSubmits?: boolean;
   /** 外部入口（附件面板的「打电话」）请求切换连续语音：每次自增触发一次。 */
   voiceStartToken?: number;
   /** 外部入口请求结束连续语音（挂断电话等）：令牌每次自增收一次线，与 Esc 走同一收口。 */

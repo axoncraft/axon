@@ -138,10 +138,11 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
 
   return (
     <div
-      className="flex-1 min-h-0 h-full overflow-y-auto scroll-visible"
+      className="flex-1 min-h-0 overflow-y-auto scroll-visible"
       style={{
+        height: 'var(--app-viewport-height, 100dvh)',
         paddingTop: 'var(--safe-top)',
-        paddingBottom: 'var(--safe-bottom)',
+        paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
         paddingLeft: 'var(--safe-left)',
         paddingRight: 'var(--safe-right)',
       }}

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,9 +13,84 @@ import android.view.HapticFeedbackConstants
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 import java.io.File
 
 object AxonNativeUi {
+  data class NativeInsetsSnapshot(
+    val safeTop: Float,
+    val safeRight: Float,
+    val safeBottom: Float,
+    val safeLeft: Float,
+    val imeBottom: Float,
+    val gestureLeft: Float,
+    val gestureRight: Float,
+    val navMode: String,
+    val rootWidth: Float,
+    val rootHeight: Float,
+  ) {
+    fun toJsonObject(): JSONObject =
+      JSONObject().apply {
+        put("safeTop", safeTop.toDouble())
+        put("safeRight", safeRight.toDouble())
+        put("safeBottom", safeBottom.toDouble())
+        put("safeLeft", safeLeft.toDouble())
+        put("imeBottom", imeBottom.toDouble())
+        put("gestureLeft", gestureLeft.toDouble())
+        put("gestureRight", gestureRight.toDouble())
+        put("navMode", navMode)
+        put("rootWidth", rootWidth.toDouble())
+        put("rootHeight", rootHeight.toDouble())
+      }
+
+    fun toJsonString(): String = toJsonObject().toString()
+  }
+
+  @Volatile
+  private var cachedInsets: NativeInsetsSnapshot? = null
+
+  @JvmStatic
+  fun updateNativeInsets(snapshot: NativeInsetsSnapshot) {
+    cachedInsets = snapshot
+  }
+
+  @JvmStatic
+  fun latestNativeInsetsJson(): String? = cachedInsets?.toJsonString()
+
+  @JvmStatic
+  fun hasHardwareKeyboard(context: Context): Boolean {
+    val config = context.resources.configuration
+    return config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+      config.keyboard != Configuration.KEYBOARD_UNDEFINED &&
+      config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+  }
+
+  @JvmStatic
+  fun isGestureNavigation(context: Context): Boolean {
+    val resId = context.resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+    if (resId == 0) return false
+    return try {
+      context.resources.getInteger(resId) == 2
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  @JvmStatic
+  fun deviceCapabilities(context: Context): String {
+    val insets = cachedInsets
+    val navMode = insets?.navMode ?: if (isGestureNavigation(context)) "gesture" else "buttons"
+    return JSONObject().apply {
+      put("hasHardwareKeyboard", hasHardwareKeyboard(context))
+      put("navMode", navMode)
+      if (insets != null) {
+        put("insets", insets.toJsonObject())
+      } else {
+        put("insets", JSONObject.NULL)
+      }
+    }.toString()
+  }
+
   @JvmStatic
   fun setSystemBarsDark(context: Context, dark: Boolean): Boolean {
     val activity = context as? Activity ?: return false

@@ -447,7 +447,7 @@ export const ToggleField: React.FC<{
   description?: string;
   control: React.ReactNode;
 }> = ({ label, description, control }) => (
-  <div className="flex items-center justify-between gap-3">
+  <div className="flex flex-wrap items-center justify-between gap-3">
     <div className="min-w-0 space-y-0.5">
       <Text size="sm">{label}</Text>
       {description !== undefined && (

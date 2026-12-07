@@ -42,6 +42,9 @@ export interface MenuRowProps {
   selected?: boolean;
   onClick?: () => void;
   onMouseDown?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerUp?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerCancel?: (event: React.PointerEvent<HTMLButtonElement>) => void;
   onMouseMove?: () => void;
   /** 列表语义：候选菜单用 option，子菜单入口用 menuitem。 */
   role?: 'option' | 'menuitem';
@@ -59,6 +62,9 @@ export const MenuRow: React.FC<MenuRowProps> = ({
   selected = false,
   onClick,
   onMouseDown,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
   onMouseMove,
   role,
   id,
@@ -80,8 +86,11 @@ export const MenuRow: React.FC<MenuRowProps> = ({
       aria-selected={ariaSelected}
       onClick={onClick}
       onMouseDown={onMouseDown}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
       onMouseMove={onMouseMove}
-      className={`flex w-full items-center gap-2 rounded-xs px-2.5 text-left text-row ${MENU_ROW_HEIGHT} transition-colors duration-100 ${
+      className={`axon-menu-item flex w-full items-center gap-2 rounded-xs px-2.5 text-left text-row ${MENU_ROW_HEIGHT} transition-colors duration-100 ${
         active ? 'bg-hover' : 'hover:bg-hover'
       } ${selected ? 'text-text-primary' : ''}`}
     >

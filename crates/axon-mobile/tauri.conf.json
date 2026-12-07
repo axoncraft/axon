@@ -15,8 +15,8 @@
         "title": "Axon Mobile",
         "width": 412,
         "height": 915,
-        "minWidth": 360,
-        "minHeight": 560,
+        "minWidth": 320,
+        "minHeight": 360,
         "center": true,
         "resizable": true
       }

@@ -225,12 +225,12 @@ const DetailBody: React.FC<{
   onHistory: (page?: number) => void;
 }> = ({ job, history, historyLoading, historyError, historyPage, pageSize, showHistory, busy, onHistory }) => (
   <div className="space-y-5">
-    <section className="space-y-2.5">
+    <section className="@container space-y-2.5">
       <SectionHeading
         title="调度"
         description="按 Gateway 所在设备的本地时区执行。"
       />
-      <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 grid grid-cols-2 gap-3.5">
+      <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 grid grid-cols-1 @[480px]:grid-cols-2 gap-3.5">
         <FormField label="执行计划">
           <Text size="sm" strong>{scheduleText(job.schedule)}</Text>
         </FormField>

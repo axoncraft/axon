@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { MobileDeviceCapabilities, NativeInsetsPayload } from '@axon/ui-core/ipc';
+import * as ipc from '@axon/ui-core/ipc';
 
 export type MobileHapticKind = 'selection' | 'long_press' | 'confirm';
 
@@ -7,12 +9,19 @@ declare global {
     __axonHandleBack?: () => boolean;
     __axonOnAppBackground?: () => void;
     __axonOnNewIntent?: () => void;
+    __axonUpdateNativeInsets?: (payload: NativeInsetsPayload) => void;
+    __axonUpdateDeviceCapabilities?: (caps: MobileDeviceCapabilities) => void;
   }
 }
 
 const backStack: Array<() => boolean> = [];
 const backgroundListeners = new Set<() => void>();
 const newIntentListeners = new Set<() => void>();
+const nativeInsetsListeners = new Set<(payload: NativeInsetsPayload) => void>();
+const deviceCapabilitiesListeners = new Set<(caps: MobileDeviceCapabilities) => void>();
+
+let latestNativeInsets: NativeInsetsPayload | null = null;
+let latestDeviceCapabilities: MobileDeviceCapabilities | null = null;
 
 /** 同步 Android 顶部状态栏与底部导航栏图标极性（纸白用深色图标，黑曜石用浅色图标）。 */
 export function syncSystemBars(dark: boolean): void {
@@ -103,4 +112,71 @@ export function registerNewIntentHandler(handler: () => void): () => void {
   return () => {
     newIntentListeners.delete(handler);
   };
+}
+
+/** 派发原生安全区与输入法高度快照。 */
+export function dispatchNativeInsets(payload: NativeInsetsPayload): void {
+  latestNativeInsets = payload;
+  for (const listener of nativeInsetsListeners) {
+    listener(payload);
+  }
+}
+
+/** 注册原生安全区实时更新回调（注册时若已有缓存会立即回放一次）。 */
+export function registerNativeInsetsHandler(
+  handler: (payload: NativeInsetsPayload) => void,
+): () => void {
+  nativeInsetsListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonUpdateNativeInsets = dispatchNativeInsets;
+  }
+  if (latestNativeInsets !== null) {
+    handler(latestNativeInsets);
+  }
+  return () => {
+    nativeInsetsListeners.delete(handler);
+  };
+}
+
+/** 派发原生硬件键盘与导航模式探测结果。 */
+export function dispatchDeviceCapabilities(caps: MobileDeviceCapabilities): void {
+  latestDeviceCapabilities = caps;
+  if (caps.insets !== null) {
+    dispatchNativeInsets(caps.insets);
+  }
+  for (const listener of deviceCapabilitiesListeners) {
+    listener(caps);
+  }
+}
+
+/** 注册设备能力变更回调（含外接键盘插拔与系统导航模式变化）。 */
+export function registerDeviceCapabilitiesHandler(
+  handler: (caps: MobileDeviceCapabilities) => void,
+): () => void {
+  deviceCapabilitiesListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonUpdateDeviceCapabilities = dispatchDeviceCapabilities;
+  }
+  if (latestDeviceCapabilities !== null) {
+    handler(latestDeviceCapabilities);
+  }
+  return () => {
+    deviceCapabilitiesListeners.delete(handler);
+  };
+}
+
+/** 读取最近一次原生设备能力快照（无宿主数据时返回 null）。 */
+export function readLatestDeviceCapabilities(): MobileDeviceCapabilities | null {
+  return latestDeviceCapabilities;
+}
+
+/** 主动向原生宿主拉取设备能力与缓存的安全区信息。 */
+export async function fetchDeviceCapabilities(): Promise<MobileDeviceCapabilities | null> {
+  try {
+    const caps = await ipc.mobileDeviceCapabilities();
+    dispatchDeviceCapabilities(caps);
+    return caps;
+  } catch {
+    return null;
+  }
 }

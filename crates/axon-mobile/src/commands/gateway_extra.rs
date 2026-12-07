@@ -9,7 +9,7 @@ use axon_client_core::documents::SkillDto;
 use axon_client_core::workspace_files_gateway::{
     FileEntryDto, fetch_bytes, fetch_text, is_directory, list_entries,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{android_tls, notifications};
@@ -548,4 +548,88 @@ pub fn mobile_sync_system_bars(dark: bool) {
 #[tauri::command(async)]
 pub fn mobile_haptic(kind: String) {
     call_native_haptic(&kind);
+}
+
+/// 原生安全区、IME 与手势边界（CSS 逻辑像素）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInsetsDto {
+    /// 顶部安全区高度。
+    pub safe_top: f64,
+    /// 右侧安全区宽度。
+    pub safe_right: f64,
+    /// 底部安全区高度。
+    pub safe_bottom: f64,
+    /// 左侧安全区宽度。
+    pub safe_left: f64,
+    /// 原生 IME 底部占用高度。
+    pub ime_bottom: f64,
+    /// 系统左侧边缘返回手势热区宽度。
+    pub gesture_left: f64,
+    /// 系统右侧边缘返回手势热区宽度。
+    pub gesture_right: f64,
+    /// 当前系统导航模式（`gesture` / `buttons` / `unknown`）。
+    pub nav_mode: String,
+    /// 宿主根视图宽度（逻辑像素）。
+    pub root_width: f64,
+    /// 宿主根视图高度（逻辑像素）。
+    pub root_height: f64,
+}
+
+/// 移动端硬件与系统导航能力探测结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileDeviceCapabilitiesDto {
+    /// 是否连接外接物理键盘。
+    pub has_hardware_keyboard: bool,
+    /// 系统导航模式（`gesture` / `buttons` / `unknown`）。
+    pub nav_mode: String,
+    /// 最近一次缓存的原生安全区与 IME 尺寸。
+    pub insets: Option<NativeInsetsDto>,
+}
+
+impl Default for MobileDeviceCapabilitiesDto {
+    fn default() -> Self {
+        Self {
+            has_hardware_keyboard: false,
+            nav_mode: "unknown".to_owned(),
+            insets: None,
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn read_native_device_capabilities() -> MobileDeviceCapabilitiesDto {
+    use jni::objects::{JString, JValue};
+
+    let outcome = android_tls::with_android_bridge(|env, handles| {
+        let value = env.call_static_method(
+            &handles.native_ui_class,
+            jni::jni_str!("deviceCapabilities"),
+            jni::jni_sig!("(Landroid/content/Context;)Ljava/lang/String;"),
+            &[JValue::Object(handles.context.as_ref())],
+        )?;
+        let obj = value.l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let j_str = env.cast_local::<JString>(obj)?;
+        let decoded = j_str.try_to_string(env)?;
+        Ok(Some(decoded))
+    });
+    match outcome {
+        Ok(Some(raw)) => serde_json::from_str::<MobileDeviceCapabilitiesDto>(&raw).unwrap_or_default(),
+        _ => MobileDeviceCapabilitiesDto::default(),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn read_native_device_capabilities() -> MobileDeviceCapabilitiesDto {
+    MobileDeviceCapabilitiesDto::default()
+}
+
+/// 读取当前移动宿主的外接物理键盘、系统导航模式与原生安全区缓存。
+#[tauri::command(async)]
+pub fn mobile_device_capabilities() -> MobileDeviceCapabilitiesDto {
+    read_native_device_capabilities()
 }

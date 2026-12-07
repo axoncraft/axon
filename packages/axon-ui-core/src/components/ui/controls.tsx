@@ -18,7 +18,7 @@ type ButtonSize = 'md' | 'sm';
 type ButtonShape = 'rounded' | 'pill';
 
 const BUTTON_BASE =
-  'btn-tactile inline-flex items-center justify-center gap-1.5 font-medium select-none whitespace-nowrap ' +
+  'axon-btn btn-tactile inline-flex items-center justify-center gap-1.5 font-medium select-none whitespace-nowrap ' +
   'disabled:cursor-not-allowed disabled:opacity-40';
 
 const BUTTON_SIZE: Record<ButtonSize, string> = {
@@ -80,7 +80,7 @@ export const IconButton: React.FC<IconButtonProps> = ({
     type={type}
     aria-label={label}
     title={label}
-    className={`btn-tactile inline-flex items-center justify-center shrink-0 text-text-secondary hover:text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 ${
+    className={`axon-icon-btn btn-tactile inline-flex items-center justify-center shrink-0 text-text-secondary hover:text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 ${
       size === 'md' ? 'w-9 h-9 rounded-md' : 'w-7 h-7 rounded-sm'
     } ${FOCUS_RING} ${className}`}
     {...rest}
@@ -157,7 +157,7 @@ export const SegmentedControl = <T extends string>({
             disabled={option.disabled === true}
             title={option.title ?? option.label}
             onClick={() => onChange(option.value)}
-            className={`relative z-10 h-6 px-2.5 rounded-full text-row whitespace-nowrap transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`axon-segment-btn relative z-10 h-6 px-2.5 rounded-full text-row whitespace-nowrap transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
               active ? 'text-text-primary font-medium' : 'text-text-tertiary hover:text-text-primary'
             }`}
           >
@@ -191,7 +191,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
         {...rest}
       />
       {onClear !== undefined && (
-        <IconButton label="清空" className="w-5 h-5 -mr-1" onClick={onClear}>
+        <IconButton label="清空" className="w-6 h-6 -mr-1" onClick={onClear}>
           <CloseIcon size={13} />
         </IconButton>
       )}
@@ -256,7 +256,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         aria-label={`${label} 减少`}
         disabled={!canDecrease}
         onClick={() => onChange(clamp(value - step))}
-        className="shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
+        className="axon-touch-target shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
       >
         −
       </button>
@@ -291,7 +291,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         aria-label={`${label} 增加`}
         disabled={!canIncrease}
         onClick={() => onChange(clamp(value + step))}
-        className="shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
+        className="axon-touch-target shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
       >
         +
       </button>
@@ -373,15 +373,20 @@ export const Switch: React.FC<SwitchProps> = ({ checked, onChange, disabled = fa
     aria-label={label}
     disabled={disabled}
     onClick={() => onChange(!checked)}
-    className={`relative w-9 h-5 rounded-full shrink-0 transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING} ${
-      checked ? 'bg-primary' : 'bg-border-input'
-    }`}
+    className={`axon-switch inline-flex items-center justify-center rounded-full shrink-0 disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS_RING}`}
   >
     <span
-      className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-        checked ? 'translate-x-4' : 'translate-x-0'
+      aria-hidden="true"
+      className={`relative block w-9 h-5 rounded-full transition-colors duration-150 ${
+        checked ? 'bg-primary' : 'bg-border-input'
       }`}
-    />
+    >
+      <span
+        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+          checked ? 'translate-x-4' : 'translate-x-0'
+        }`}
+      />
+    </span>
   </button>
 );
 

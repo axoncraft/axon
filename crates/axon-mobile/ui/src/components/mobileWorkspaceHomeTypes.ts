@@ -1,5 +1,5 @@
 import type { ConnectionFact } from '@axon/ui-core/connectionState';
-import type { MobileWindowClass } from '../layout/windowClass';
+import type { MobileWindowClass, ViewportState } from '../layout/windowClass';
 
 /*
  * 移动端主工作台的对外契约：宿主注入的连接事实、布局分级与建档入口。
@@ -13,6 +13,8 @@ export interface MobileWorkspaceHomeProps {
   fact: ConnectionFact;
   /** 三档自适应布局分级。 */
   windowClass: MobileWindowClass;
+  /** 完整五态与外设视口状态（未传时按 windowClass 兜底）。 */
+  viewportState?: ViewportState;
   /** 切换到新增连接建档页面。 */
   onOpenConnect: () => void;
 }

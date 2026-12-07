@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MemoryRecord } from '../types';
 import { formatDateTime, formatPercent } from './pageFormat';
 import { memoryKindLabel } from './memoryDraft';
@@ -49,6 +49,8 @@ interface MemoryWheelProps {
   onPrefetch: () => void;
   /** 正在加载下一页。 */
   loadingMore: boolean;
+  /** 紧凑移动态：退化为原生流畅纵向列表，避免 3D 滚轮劫持整页触控滚动。 */
+  compact?: boolean;
   /** 当前聚焦行的操作区；其余行不渲染按钮，避免一整列图标叠成灰块。 */
   renderActions: (record: MemoryRecord) => React.ReactNode;
 }
@@ -70,15 +72,30 @@ function applySlotTransform(node: HTMLDivElement, offset: number): void {
  * 采用连续浮点角度 + 临界阻尼弹簧驱动：滚轮或触控板滑动时 1:1 实时跟手连续旋转，
  * 松手停滑后自动磁吸归位到最近刻度；`prefers-reduced-motion` 下自动降级为静态列表。
  */
+const isShortViewportNow = (): boolean =>
+  typeof window !== 'undefined' &&
+  (window.innerHeight < 480 ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.shortViewport === 'true'));
+
 export const MemoryWheel: React.FC<MemoryWheelProps> = ({
   records,
   activeIndex,
   onActiveIndexChange,
   onPrefetch,
   loadingMore,
+  compact = false,
   renderActions,
 }) => {
-  const reduced = useRef(prefersReducedMotion()).current;
+  const [shortViewport, setShortViewport] = useState<boolean>(isShortViewportNow);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const sync = (): void => setShortViewport(isShortViewportNow());
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  const reduced = useRef(prefersReducedMotion()).current || compact || shortViewport;
   const wheelRef = useRef<HTMLDivElement>(null);
   const slotRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
@@ -248,6 +265,12 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
       const deltaY = lastTouchY - currentY;
       lastTouchY = currentY;
       if (deltaY === 0) return;
+      const maxIndex = Math.max(0, recordsLengthRef.current - 1);
+      const atTop = activeIndexRef.current <= 0 && deltaY < 0;
+      const atBottom = activeIndexRef.current >= maxIndex && deltaY > 0;
+      if (atTop || atBottom) {
+        return;
+      }
       event.preventDefault();
       advanceByPixels(deltaY);
     };

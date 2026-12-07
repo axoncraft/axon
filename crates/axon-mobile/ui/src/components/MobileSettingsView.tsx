@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
 import type { SettingsSection, ThemeId } from '@axon/ui-core/types';
 import { SETTINGS_SECTIONS } from '@axon/ui-core/components/settings/settingsSections';
 import { ChevronRightIcon } from '@axon/ui-core/icons';
 import { HairlineStack, ListRow, Text } from '@axon/ui-core/components/ui/surfaces';
+import type { MobileWindowClass } from '../layout/windowClass';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileSettingsDetail } from './MobileSettingsDetail';
 
 export interface MobileSettingsViewProps {
+  /** 窗口尺寸分级：expanded 下启用 Master-Detail 双栏布局。 */
+  windowClass: MobileWindowClass;
   /** 写入远端配置后通知对话输入坞刷新模型与推理选项。 */
   onConfigChanged?: () => void;
   /** 当前主机连接快照。 */
@@ -33,8 +36,9 @@ const SECTION_GROUPS: ReadonlyArray<{ title: string; ids: ReadonlyArray<Settings
   { title: '统计与客户端', ids: ['usage', 'system', 'about'] },
 ];
 
-/** 移动端全局设置页：对齐桌面端 15 个配置分区，列表直入二级详情页。 */
+/** 移动端与平板设置页：Compact/Medium 走推入式单栏，Expanded 走左侧导航 + 右侧详情双栏。 */
 export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
+  windowClass,
   onConfigChanged,
   snapshot,
   onOpenHostSheet,
@@ -45,28 +49,26 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
   onToggleNotifications,
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
 
-  if (activeSection !== null) {
-    return (
-      <MobileSettingsDetail
-        section={activeSection}
-        onBack={() => setActiveSection(null)}
-        onConfigChanged={onConfigChanged}
-        snapshot={snapshot}
-        onOpenHostSheet={onOpenHostSheet}
-        onOpenConnect={onOpenConnect}
-        theme={theme}
-        onToggleTheme={onToggleTheme}
-        notificationsEnabled={notificationsEnabled}
-        onToggleNotifications={onToggleNotifications}
-      />
-    );
-  }
+  useEffect(() => {
+    const node = hostRef.current;
+    if (node === null || typeof ResizeObserver === 'undefined') return undefined;
+    const sync = (): void => setContainerWidth(node.getBoundingClientRect().width);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
-  return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-4 space-y-5 bg-surface-sunken">
+  const splitMode = containerWidth === null ? windowClass === 'expanded' : containerWidth >= 680;
+  const currentSection: SettingsSection = activeSection ?? 'connection';
+
+  const sectionList = (
+    <div className="space-y-4">
       {SECTION_GROUPS.map((group) => (
-        <section key={group.title} className="space-y-2">
+        <section key={group.title} className="space-y-1.5">
           <Text tone="tertiary" size="micro" className="block px-1 font-medium">
             {group.title}
           </Text>
@@ -75,28 +77,85 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
               const spec = SETTINGS_SECTIONS.find((item) => item.id === id);
               if (spec === undefined) return null;
               const Icon = spec.icon;
+              const selected = splitMode && currentSection === spec.id;
               return (
                 <ListRow
                   key={spec.id}
+                  selected={selected}
                   onClick={() => {
                     triggerHaptic('selection');
                     setActiveSection(spec.id);
                   }}
-                  className="min-h-[54px] px-3 py-2.5 gap-3 mobile-pressable"
+                  className={`${splitMode ? 'min-h-[44px]' : 'min-h-[54px]'} px-3 py-2 gap-3 mobile-pressable`}
                 >
                   <Icon size={16} className="shrink-0 text-text-secondary" />
                   <div className="min-w-0 flex-1">
-                    <Text size="sm" strong className="block truncate">
+                    <Text size="sm" strong={selected || !splitMode} className="block truncate">
                       {spec.label}
                     </Text>
                   </div>
-                  <ChevronRightIcon size={15} className="shrink-0 text-text-tertiary" />
+                  {!splitMode && <ChevronRightIcon size={15} className="shrink-0 text-text-tertiary" />}
                 </ListRow>
               );
             })}
           </HairlineStack>
         </section>
       ))}
+    </div>
+  );
+
+  if (splitMode) {
+    return (
+      <div ref={hostRef} className="flex-1 min-h-0 flex flex-row bg-surface-sunken overflow-clip">
+        <nav
+          aria-label="设置分区"
+          className="w-[232px] shrink-0 h-full overflow-y-auto px-3 py-3.5 hairline-r border-border-hairline bg-surface-sunken"
+        >
+          {sectionList}
+        </nav>
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-surface">
+          <MobileSettingsDetail
+            section={currentSection}
+            windowClass={windowClass}
+            embedded
+            onBack={() => setActiveSection(null)}
+            onConfigChanged={onConfigChanged}
+            snapshot={snapshot}
+            onOpenHostSheet={onOpenHostSheet}
+            onOpenConnect={onOpenConnect}
+            theme={theme}
+            onToggleTheme={onToggleTheme}
+            notificationsEnabled={notificationsEnabled}
+            onToggleNotifications={onToggleNotifications}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (activeSection !== null) {
+    return (
+      <div ref={hostRef} className="flex-1 min-h-0 flex flex-col">
+        <MobileSettingsDetail
+          section={activeSection}
+          windowClass={windowClass}
+          onBack={() => setActiveSection(null)}
+          onConfigChanged={onConfigChanged}
+          snapshot={snapshot}
+          onOpenHostSheet={onOpenHostSheet}
+          onOpenConnect={onOpenConnect}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          notificationsEnabled={notificationsEnabled}
+          onToggleNotifications={onToggleNotifications}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div ref={hostRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-4 bg-surface-sunken">
+      {sectionList}
     </div>
   );
 };

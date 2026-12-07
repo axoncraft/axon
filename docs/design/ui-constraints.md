@@ -126,8 +126,8 @@
 
 ### 4.4 移动端与平板适配契约
 
-- 移动端与平板（含手机竖屏/横屏、折叠屏与 iPad）不得另起一套颜色或组件库，必须继续消费共享令牌（`tokens.css`）与 `@axon/ui-core` 组件。
-- 窗口分级、横屏防误判（`height < 480px` 强制 `Compact`）、安全区令牌（`--safe-*`）、最小触控热区（`--touch-target-min: 44px`）、软键盘/中文 IME 防抖、横向手势隔离与 iPad 外接键盘规则，以 `docs/design/workbench-design-system.md` 第 16 节为唯一事实源。
+- 移动端与平板（含手机竖屏/横屏、折叠屏与平板自由窗）不得另起一套颜色或组件库，必须继续消费共享令牌（`tokens.css`）与 `@axon/ui-core` 组件；共享设置行与表单卡片采用 `@container` 容器查询自适应单列/双列，禁止在移动端硬编码颜色字面量或桌面宽屏栅格。
+- 窗口五态细分（含 `Ultra-Compact` 与 `Compact-Landscape`）、横屏防误判（`height < 480px` 强制 `Compact`）、安全区单一数据源（`--safe-*` / `--app-viewport-height` / `--effective-safe-bottom`）、全面屏返回手势隔离、粗指针最小触控热区（`--touch-target-min: 44px`）、右侧停靠检视器（主区 `>= 760px`）、软键盘/中文 IME 防抖、横向手势隔离与外接物理键盘规则，以 `docs/design/workbench-design-system.md` 第 16 节为唯一事实源。
 
 ---
 

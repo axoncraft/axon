@@ -5,11 +5,14 @@ import { jobDotState, jobRowConclusion } from '@axon/ui-core/components/conversa
 import { useJobLedger, type JobLedger } from '@axon/ui-core/components/conversation/useJobLedger';
 import type { SessionJobFact } from '@axon/ui-core/types';
 import { EmptyState, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
-import { MobileBottomSheet } from './MobileBottomSheet';
+import type { InspectorPlacement } from '../layout/inspectorPlacement';
+import { MobileInspectorHost } from './MobileInspectorHost';
 
 export interface MobileJobsSheetProps {
   /** 是否打开底部弹出层。 */
   open: boolean;
+  /** 停靠形态。 */
+  placement?: InspectorPlacement;
   /** 当前会话的后台任务行；只读展示，不发起停止。 */
   jobs: JobRow[];
   /** 当前会话标识；同一作业标识在不同会话内不复用。 */
@@ -149,6 +152,7 @@ const JobGroup: React.FC<{
 /** 移动端当前会话后台任务清单：只读分组查看，行内可展开最近输出。 */
 export const MobileJobsSheet: React.FC<MobileJobsSheetProps> = ({
   open,
+  placement = 'sheet',
   jobs,
   sessionId,
   onClose,
@@ -181,7 +185,7 @@ export const MobileJobsSheet: React.FC<MobileJobsSheetProps> = ({
   }, [open, hasRunning]);
 
   return (
-    <MobileBottomSheet open={open} onClose={onClose} title="后台任务">
+    <MobileInspectorHost open={open} placement={placement} onClose={onClose} title="后台任务">
       {ledger.ordered.length === 0 ? (
         <EmptyState title="暂无后台任务" />
       ) : (
@@ -210,6 +214,6 @@ export const MobileJobsSheet: React.FC<MobileJobsSheetProps> = ({
           )}
         </div>
       )}
-    </MobileBottomSheet>
+    </MobileInspectorHost>
   );
 };

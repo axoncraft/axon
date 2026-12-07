@@ -7,10 +7,12 @@ import { canonicalAgentId } from '@axon/ui-core/conversation/subagentRoster';
 import { formatDecimalCount, formatDurationPadded } from '@axon/ui-core/conversation/format';
 import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls';
 import { Banner, Chip, EmptyState, LoadingState, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
-import { MobileBottomSheet } from './MobileBottomSheet';
+import type { InspectorPlacement } from '../layout/inspectorPlacement';
+import { MobileInspectorHost } from './MobileInspectorHost';
 
 export interface MobileSubagentsSheetProps {
   open: boolean;
+  placement?: InspectorPlacement;
   sessionId: string | null;
   /** 当前会话投影里的子代理行；与名册按规范代理标识对账后再展示指标。 */
   subagents: SubagentRow[];
@@ -74,6 +76,7 @@ function subagentDotState(
 /** 移动端当前会话子代理清单与追问面板（WBS 6.2.2）。 */
 export const MobileSubagentsSheet: React.FC<MobileSubagentsSheetProps> = ({
   open,
+  placement = 'sheet',
   sessionId,
   subagents,
   onClose,
@@ -131,8 +134,9 @@ export const MobileSubagentsSheet: React.FC<MobileSubagentsSheetProps> = ({
   };
 
   return (
-    <MobileBottomSheet
+    <MobileInspectorHost
       open={open}
+      placement={placement}
       onClose={onClose}
       title="子代理会话"
       actions={
@@ -244,6 +248,6 @@ export const MobileSubagentsSheet: React.FC<MobileSubagentsSheetProps> = ({
           </Panel>
         )}
       </div>
-    </MobileBottomSheet>
+    </MobileInspectorHost>
   );
 };

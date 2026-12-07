@@ -44,6 +44,8 @@ import { QuestionCountdown } from './QuestionCountdown';
 export interface ComposerQuestionCardProps {
   question: PendingQuestion;
   busy?: boolean;
+  /** 是否允许裸按 Enter 提交（触控移动模式通常关闭以防换行误触）。 */
+  enterSubmits?: boolean;
   /** 当前卡片的作答草稿：按题目标识索引。 */
   draft: AnswerDraftMap;
   /** 草稿变化。 */
@@ -55,6 +57,7 @@ export interface ComposerQuestionCardProps {
 export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
   question,
   busy = false,
+  enterSubmits = true,
   draft,
   onDraftChange,
   onSubmit,
@@ -114,6 +117,9 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.stopPropagation();
       onDismiss();
@@ -124,7 +130,7 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
     if (event.target instanceof HTMLElement && event.target.closest('button') !== null) {
       return;
     }
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || isLast)) {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || (enterSubmits && isLast))) {
       event.preventDefault();
       handleFormSubmit();
     }
@@ -134,13 +140,13 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
     <div
       ref={cardRef}
       tabIndex={-1}
-      className="rounded-md bg-surface hairline shadow-panel p-4 mb-3 relative"
+      className="rounded-md bg-surface hairline shadow-panel p-4 mb-3 relative max-h-[min(52dvh,420px)] flex flex-col"
       onKeyDown={handleKeyDown}
       role="region"
       aria-label="模型决策提问"
     >
       {/* 头部：话题标签与读秒、收起 */}
-      <div className="flex items-start justify-between gap-3 mb-1.5">
+      <div className="shrink-0 flex items-start justify-between gap-3 mb-1.5">
         <span className="min-w-0 truncate text-meta text-text-tertiary">
           {currentQ.header || '问题需要确认'}
         </span>
@@ -156,6 +162,7 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
         </div>
       </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
       {/* 问题正文与细节说明：同一段流，说明弱化跟在问题之后 */}
       <p className="m-0 mb-3 text-body font-medium text-text-primary">
         {currentQ.question}
@@ -175,7 +182,7 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
                 // 取消选择是同一个动作：再按一次已选中的选项即回到未选，不改自定义回答。
                 aria-pressed={isSelected}
                 onClick={() => handleSelectOption(option.label)}
-                className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-md border text-left text-row transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`axon-btn w-full flex items-start gap-2.5 px-3 py-2 rounded-md border text-left text-row transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
                   isSelected
                     ? 'border-border-selected bg-active'
                     : 'border-border bg-surface hover:bg-hover'
@@ -242,8 +249,10 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
         />
       </div>
 
+      </div>
+
       {/* 底部：左侧翻页，右侧次要动作与主操作 */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="shrink-0 flex items-center justify-between gap-3">
         {totalQuestions > 1 ? (
           <div className="flex items-center gap-0.5">
             <IconButton

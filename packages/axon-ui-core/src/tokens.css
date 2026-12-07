@@ -62,6 +62,7 @@
   --color-focus: #2563EB;
   /* 状态语义色：全部满足对画布与卡片的正文 AA 4.5:1。 */
   --color-danger: #B91C1C;
+  --color-call-hangup: #DC2626;
   --color-ok: #22c55e;
   --color-ok-ink: #0F6A31;
   --color-gold: #f59e0b;
@@ -219,6 +220,7 @@ html[data-theme='obsidian'] {
   --color-primary-hover: #3B6FE2;
   --color-focus: #528BFF;
   --color-danger: #F87171;
+  --color-call-hangup: #DC2626;
   --color-ok: #22c55e;
   --color-ok-ink: #4ADE80;
   --color-gold: #f59e0b;
@@ -1648,9 +1650,97 @@ summary:focus-visible {
 
 /* 移动端与平板自适应布局变量（详见 docs/design/workbench-design-system.md §16）。 */
 :root {
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
+  --native-safe-top: 0px;
+  --native-safe-right: 0px;
+  --native-safe-bottom: 0px;
+  --native-safe-left: 0px;
+  --native-gesture-left: 0px;
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--native-safe-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--native-safe-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--native-safe-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--native-safe-right, 0px));
+  --keyboard-inset: 0px;
+  --effective-safe-bottom: var(--safe-bottom);
+  --app-viewport-height: 100dvh;
   --touch-target-min: 44px;
+}
+
+@layer components {
+  @media (pointer: coarse) {
+    .axon-select-trigger,
+    .axon-menu-item {
+      min-height: var(--touch-target-min, 44px);
+    }
+
+    .axon-touch-target,
+    .axon-icon-btn,
+    .axon-page-btn,
+    .axon-switch,
+    .axon-btn,
+    .axon-segment-btn {
+      position: relative;
+    }
+
+    .axon-touch-target::after,
+    .axon-icon-btn::after,
+    .axon-page-btn::after,
+    .axon-switch::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, var(--touch-target-min, 44px));
+      height: max(100%, var(--touch-target-min, 44px));
+      transform: translate(-50%, -50%);
+    }
+
+    .axon-btn::after,
+    .axon-segment-btn::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 100%;
+      height: max(100%, var(--touch-target-min, 44px));
+      transform: translate(-50%, -50%);
+    }
+  }
+
+  html[data-pointer='coarse'] .axon-select-trigger,
+  html[data-pointer='coarse'] .axon-menu-item {
+    min-height: var(--touch-target-min, 44px);
+  }
+
+  html[data-pointer='coarse'] .axon-touch-target,
+  html[data-pointer='coarse'] .axon-icon-btn,
+  html[data-pointer='coarse'] .axon-page-btn,
+  html[data-pointer='coarse'] .axon-switch,
+  html[data-pointer='coarse'] .axon-btn,
+  html[data-pointer='coarse'] .axon-segment-btn {
+    position: relative;
+  }
+
+  html[data-pointer='coarse'] .axon-touch-target::after,
+  html[data-pointer='coarse'] .axon-icon-btn::after,
+  html[data-pointer='coarse'] .axon-page-btn::after,
+  html[data-pointer='coarse'] .axon-switch::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, var(--touch-target-min, 44px));
+    height: max(100%, var(--touch-target-min, 44px));
+    transform: translate(-50%, -50%);
+  }
+
+  html[data-pointer='coarse'] .axon-btn::after,
+  html[data-pointer='coarse'] .axon-segment-btn::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: max(100%, var(--touch-target-min, 44px));
+    transform: translate(-50%, -50%);
+  }
 }

@@ -39,7 +39,7 @@ function useDismiss(
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active) return;
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       const insideTrigger = ref.current !== null && ref.current.contains(target);
       const insideExtra = containsExtra?.(target) ?? false;
@@ -47,8 +47,8 @@ function useDismiss(
         onDismiss();
       }
     };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [active, onDismiss, containsExtra]);
   return ref;
 }
@@ -91,7 +91,7 @@ export const MenuItem: React.FC<MenuItemProps> = ({
     type="button"
     role="menuitem"
     onClick={onSelect}
-    className={`${ITEM} ${selected ? 'bg-active font-medium' : 'hover:bg-hover'} ${
+    className={`axon-menu-item ${ITEM} ${selected ? 'bg-active font-medium' : 'hover:bg-hover'} ${
       danger ? 'text-danger' : 'text-text-primary'
     }`}
   >
@@ -213,11 +213,14 @@ export const Dropdown: React.FC<DropdownProps> = ({
         left = align === 'end' ? anchorRect.right - menuWidth : anchorRect.left;
         top = placement === 'above' ? anchorRect.top - menuHeight - gap : anchorRect.bottom + gap;
       }
+      const vv = window.visualViewport;
+      const vpWidth = vv?.width ?? window.innerWidth;
+      const vpHeight = vv?.height ?? window.innerHeight;
       if (menuWidth > 0) {
-        left = Math.min(Math.max(left, margin), window.innerWidth - menuWidth - margin);
+        left = Math.min(Math.max(left, margin), vpWidth - menuWidth - margin);
       }
       if (menuHeight > 0) {
-        top = Math.min(Math.max(top, margin), window.innerHeight - menuHeight - margin);
+        top = Math.min(Math.max(top, margin), vpHeight - menuHeight - margin);
       }
       setPosition((current) =>
         current?.left === left && current.top === top ? current : { left, top },
@@ -225,18 +228,22 @@ export const Dropdown: React.FC<DropdownProps> = ({
     };
     place();
     window.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('resize', place);
     // 滚动时关闭而不是跟随重排：契约禁止 scroll 监听，而菜单挂在 body 上，
     // 跟随重排本就需要滚动事件。关闭更简单，也不会让菜单与锚点脱节。
     // 例外是菜单内部自己的滚动：作业列表与输出区本来就要滚，滚它们不该关掉菜单。
-    const closeOnWheel = (event: WheelEvent) => {
+    const closeOnExternalMove = (event: Event) => {
       const target = event.target;
       if (target instanceof Node && menuRef.current?.contains(target) === true) return;
       close();
     };
-    window.addEventListener('wheel', closeOnWheel, { passive: true });
+    window.addEventListener('wheel', closeOnExternalMove, { passive: true });
+    window.addEventListener('touchmove', closeOnExternalMove, { passive: true });
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('wheel', closeOnWheel);
+      window.visualViewport?.removeEventListener('resize', place);
+      window.removeEventListener('wheel', closeOnExternalMove);
+      window.removeEventListener('touchmove', closeOnExternalMove);
     };
   }, [open, align, placement, ref, close]);
 
@@ -409,28 +416,35 @@ export const Select: React.FC<SelectProps> = ({
   useEffect(() => {
     if (!open) return;
     const dismiss = () => setOpen(false);
-    const handleWheel = (event: WheelEvent) => {
-      // 菜单自身要滚：只有滚轮落在菜单外时才收起。
+    const handleOutsideMove = (event: Event) => {
+      // 菜单自身要滚：只有滚轮或触摸滚动落在菜单外时才收起。
       if (menuRef.current?.contains(event.target as Node) === true) return;
       setOpen(false);
     };
     window.addEventListener('resize', dismiss);
-    window.addEventListener('wheel', handleWheel, { passive: true });
+    window.visualViewport?.addEventListener('resize', dismiss);
+    window.addEventListener('wheel', handleOutsideMove, { passive: true });
+    window.addEventListener('touchmove', handleOutsideMove, { passive: true });
     return () => {
       window.removeEventListener('resize', dismiss);
-      window.removeEventListener('wheel', handleWheel);
+      window.visualViewport?.removeEventListener('resize', dismiss);
+      window.removeEventListener('wheel', handleOutsideMove);
+      window.removeEventListener('touchmove', handleOutsideMove);
     };
   }, [open]);
 
   const openMenu = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect === undefined) return;
-    const below = window.innerHeight - rect.bottom - 16;
+    const vv = window.visualViewport;
+    const vpWidth = vv?.width ?? window.innerWidth;
+    const vpHeight = vv?.height ?? window.innerHeight;
+    const below = vpHeight - rect.bottom - 16;
     const above = rect.top - 16;
     // 下方不够且上方更宽裕时向上展开；菜单高度上限 256，装不下就在内部滚。
     const useAbove = below < 220 && above > below;
     const width = Math.max(rect.width, 160);
-    const left = Math.min(Math.max(rect.left, 12), Math.max(12, window.innerWidth - width - 12));
+    const left = Math.min(Math.max(rect.left, 12), Math.max(12, vpWidth - width - 12));
     setPlacement({
       left,
       top: useAbove ? rect.top - 4 : rect.bottom + 4,
@@ -515,7 +529,7 @@ export const Select: React.FC<SelectProps> = ({
           }
         }}
         onKeyDown={handleKeyDown}
-        className={`w-full h-8 flex items-center justify-between gap-2 px-2 rounded-sm bg-surface hairline text-row text-text-primary transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`axon-select-trigger w-full h-8 flex items-center justify-between gap-2 px-2 rounded-sm bg-surface hairline text-row text-text-primary transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50 ${
           open ? 'border-focus' : 'border-border-input hover:border-border-strong'
         }`}
       >
@@ -562,7 +576,7 @@ export const Select: React.FC<SelectProps> = ({
                     stopLabelActivation(event);
                     commit(index);
                   }}
-                  className={`${ITEM} ${
+                  className={`axon-menu-item ${ITEM} ${
                     option.value === value ? 'bg-active font-medium' : 'hover:bg-hover'
                   } ${index === activeIndex && option.value !== value ? 'bg-hover' : ''} ${
                     option.disabled === true ? 'cursor-not-allowed opacity-40' : ''

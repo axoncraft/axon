@@ -1,7 +1,9 @@
-import React from 'react';
-import { ChevronDownIcon } from '../../icons';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { CheckIcon, ChevronDownIcon, CloseIcon } from '../../icons';
 import { modelNameOnly } from '../../conversation/format';
 import { REASONING_EFFORTS } from '../../conversation/reasoningEffort';
+import { IconButton } from '../ui/controls';
 import { Dropdown, MenuItem, MenuLabel } from '../ui/overlays';
 
 /*
@@ -93,6 +95,16 @@ export const ComposerPickerMenu: React.FC<ComposerPickerMenuProps> = ({
   </div>
 );
 
+function shouldUseCompactSheet(mobile: boolean): boolean {
+  if (!mobile || typeof window === 'undefined') return false;
+  if (typeof document !== 'undefined') {
+    const { layoutClass, shortViewport } = document.documentElement.dataset;
+    if (layoutClass === 'compact' || shortViewport === 'true') return true;
+    if (layoutClass === 'medium' || layoutClass === 'expanded') return false;
+  }
+  return window.innerWidth < 600 || window.innerHeight < 480;
+}
+
 export interface ComposerPickerProps {
   /** 当前主模型。 */
   model: string;
@@ -100,6 +112,8 @@ export interface ComposerPickerProps {
   models: string[];
   /** 当前推理等级。 */
   effort: string;
+  /** 是否处于移动端紧凑触控环境。 */
+  mobile?: boolean;
   /** 配置写入期间暂停切换。 */
   configBusy: boolean;
   /** 自动化会话的模型与思考强度由后端锁定，界面不给改。 */
@@ -112,47 +126,237 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
   model,
   models,
   effort,
+  mobile = false,
   configBusy,
   configLocked,
   onModelChange,
   onReasoningEffortChange,
-}) => (
-  <Dropdown
-    align="end"
-    placement="above"
-    closeOnSelect
-    /*
-     * 整块卡片不再自己滚：滚动交给两列各自承担，卡片高度只由最高的一列决定，
-     * 向上展开时不会被窗口下缘夹取。
-     */
-    menuClassName="max-w-[min(420px,calc(100vw-24px))]"
-    trigger={({ open, toggle }) => (
-      <button
-        type="button"
-        onClick={toggle}
-        disabled={configBusy || configLocked}
-        title={configLocked ? '自动化会话的模型和思考强度已固定' : undefined}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        /* 无障碍名称带上当前取值：按钮上的字被读屏器念成名称时，这一句才是完整读数。 */
-        aria-label={`模型与推理等级：${modelNameOnly(model) || '未选择模型'}，${displayEffort(effort)}`}
-        className="h-7 pl-2.5 pr-1.5 inline-flex items-center gap-1 rounded-full text-row text-text-secondary transition-colors duration-100 hover:bg-hover hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-wait disabled:opacity-40"
-      >
-        <span className="max-w-[220px] truncate">{modelNameOnly(model) || '未选择模型'}</span>
-        <span className="text-text-tertiary">{displayEffort(effort)}</span>
-        <ChevronDownIcon
-          size={12}
-          className={`text-text-tertiary transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
-        />
-      </button>
-    )}
-  >
-    <ComposerPickerMenu
-      model={model}
-      models={models}
-      effort={effort}
-      onModelChange={onModelChange}
-      onReasoningEffortChange={onReasoningEffortChange}
-    />
-  </Dropdown>
-);
+}) => {
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [draggingSheet, setDraggingSheet] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!sheetOpen) {
+      setDragOffsetY(0);
+      setDraggingSheet(false);
+      dragStartYRef.current = null;
+      return undefined;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setSheetOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [sheetOpen]);
+
+  const handleSheetDragStart = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if ((event.target as HTMLElement | null)?.closest('button') !== null) return;
+    dragStartYRef.current = event.clientY;
+    setDraggingSheet(true);
+    setDragOffsetY(0);
+  };
+
+  const handleSheetDragMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (dragStartYRef.current === null) return;
+    const delta = event.clientY - dragStartYRef.current;
+    setDragOffsetY(delta > 0 ? delta : 0);
+  };
+
+  const handleSheetDragEnd = (): void => {
+    if (dragStartYRef.current === null) return;
+    const dismissed = dragOffsetY > 72;
+    dragStartYRef.current = null;
+    setDraggingSheet(false);
+    setDragOffsetY(0);
+    if (dismissed) {
+      setSheetOpen(false);
+    }
+  };
+
+  const useCompactSheet = shouldUseCompactSheet(mobile);
+
+  if (useCompactSheet) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setSheetOpen(true)}
+          disabled={configBusy || configLocked}
+          title={configLocked ? '自动化会话的模型和思考强度已固定' : undefined}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          aria-label={`模型与推理等级：${modelNameOnly(model) || '未选择模型'}，${displayEffort(effort)}`}
+          className="axon-touch-target max-w-full min-w-0 h-7 pl-2.5 pr-1.5 inline-flex items-center gap-1 rounded-full text-row text-text-secondary transition-colors duration-100 hover:bg-hover hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-wait disabled:opacity-40"
+        >
+          <span className="min-w-0 truncate">
+            {modelNameOnly(model) || '未选择模型'}
+          </span>
+          <span className="text-text-tertiary shrink-0">{displayEffort(effort)}</span>
+          <ChevronDownIcon size={12} className="text-text-tertiary shrink-0" />
+        </button>
+
+        {sheetOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              style={{ height: 'var(--app-viewport-height, 100dvh)' }}
+              className="fixed inset-x-0 top-0 z-[1000] flex items-end justify-center"
+            >
+              <div
+                aria-hidden="true"
+                onClick={() => setSheetOpen(false)}
+                style={{ height: 'var(--app-viewport-height, 100dvh)' }}
+                className="overlay-scrim-in fixed inset-x-0 top-0 bg-scrim"
+              />
+              <section
+                role="dialog"
+                aria-modal="true"
+                aria-label="选择模型与推理等级"
+                style={{
+                  transform: `translateY(${dragOffsetY}px)`,
+                  transition: draggingSheet ? 'none' : 'transform 200ms var(--ease-spring-smooth)',
+                  maxHeight:
+                    'min(82dvh, calc(var(--app-viewport-height, 100dvh) - var(--safe-top) - 16px))',
+                  paddingBottom: 'calc(16px + var(--effective-safe-bottom, var(--safe-bottom)))',
+                }}
+                className="overlay-panel-in relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip"
+              >
+                <div
+                  onPointerDown={handleSheetDragStart}
+                  onPointerMove={handleSheetDragMove}
+                  onPointerUp={handleSheetDragEnd}
+                  onPointerCancel={handleSheetDragEnd}
+                  className="shrink-0 pt-2.5 pb-2 px-4 flex flex-col gap-2 hairline-b border-border-hairline touch-none"
+                >
+                  <div className="flex justify-center">
+                    <span aria-hidden="true" className="w-9 h-1 rounded-full bg-border-strong" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-text-primary">模型与推理等级</span>
+                    <IconButton
+                      label="关闭模型选择器"
+                      className="min-w-[44px] min-h-[44px]"
+                      onClick={() => setSheetOpen(false)}
+                    >
+                      <CloseIcon size={16} />
+                    </IconButton>
+                  </div>
+                </div>
+                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
+                  <div className="space-y-1">
+                    <div className="text-micro font-medium text-text-tertiary px-1 pb-1">模型</div>
+                    {models.length === 0 ? (
+                      <span className="block px-2 py-2 text-meta text-text-tertiary">
+                        配置里还没有可用模型
+                      </span>
+                    ) : (
+                      <div className="space-y-1">
+                        {models.map((option) => {
+                          const selected = option === model;
+                          return (
+                            <button
+                              key={option}
+                              type="button"
+                              onClick={() => {
+                                onModelChange(option);
+                                setSheetOpen(false);
+                              }}
+                              className={`w-full min-h-[44px] px-3 rounded-lg flex items-center justify-between gap-2 text-left text-row transition-transform duration-100 active:scale-[0.985] ${
+                                selected
+                                  ? 'bg-active font-medium text-text-primary hairline border-border-selected'
+                                  : 'text-text-primary hover:bg-hover'
+                              }`}
+                            >
+                              <span className="min-w-0 flex-1 truncate">{option}</span>
+                              {selected && (
+                                <CheckIcon size={14} className="shrink-0 text-text-link" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-micro font-medium text-text-tertiary px-1">推理等级</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {REASONING_EFFORTS.map((option) => {
+                        const selected = option === effort;
+                        return (
+                          <button
+                            key={option}
+                            type="button"
+                            onClick={() => {
+                              onReasoningEffortChange(option);
+                              setSheetOpen(false);
+                            }}
+                            className={`min-h-[44px] px-3 rounded-lg hairline flex items-center justify-center gap-1.5 text-row transition-transform duration-100 active:scale-[0.985] ${
+                              selected
+                                ? 'bg-active border-border-selected font-medium text-text-primary'
+                                : 'bg-surface border-border text-text-secondary hover:bg-hover hover:text-text-primary'
+                            }`}
+                          >
+                            <span>{displayEffort(option)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )}
+      </>
+    );
+  }
+
+  return (
+    <Dropdown
+      align="end"
+      placement="above"
+      closeOnSelect
+      /*
+       * 整块卡片不再自己滚：滚动交给两列各自承担，卡片高度只由最高的一列决定，
+       * 向上展开时不会被窗口下缘夹取。
+       */
+      menuClassName="max-w-[min(420px,calc(100vw-24px))]"
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          onClick={toggle}
+          disabled={configBusy || configLocked}
+          title={configLocked ? '自动化会话的模型和思考强度已固定' : undefined}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          /* 无障碍名称带上当前取值：按钮上的字被读屏器念成名称时，这一句才是完整读数。 */
+          aria-label={`模型与推理等级：${modelNameOnly(model) || '未选择模型'}，${displayEffort(effort)}`}
+          className="axon-touch-target max-w-full min-w-0 h-7 pl-2.5 pr-1.5 inline-flex items-center gap-1 rounded-full text-row text-text-secondary transition-colors duration-100 hover:bg-hover hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-wait disabled:opacity-40"
+        >
+          <span className={`${mobile ? 'min-w-0' : 'max-w-[220px]'} truncate`}>
+            {modelNameOnly(model) || '未选择模型'}
+          </span>
+          <span className="text-text-tertiary shrink-0">{displayEffort(effort)}</span>
+          <ChevronDownIcon
+            size={12}
+            className={`text-text-tertiary transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+          />
+        </button>
+      )}
+    >
+      <ComposerPickerMenu
+        model={model}
+        models={models}
+        effort={effort}
+        onModelChange={onModelChange}
+        onReasoningEffortChange={onReasoningEffortChange}
+      />
+    </Dropdown>
+  );
+};
