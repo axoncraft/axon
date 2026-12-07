@@ -14,7 +14,7 @@ import {
   TerminalIcon,
 } from '@axon/ui-core/icons';
 import type { MobileWindowClass } from '../layout/windowClass';
-import { triggerHaptic } from '../layout/nativeBridge';
+import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import { PhoneHandsetIcon } from './MobileIncomingCall';
 
 export interface MobileTopBarProps {
@@ -117,8 +117,22 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       if (target instanceof Node && moreRootRef.current?.contains(target) === true) return;
       setMoreOpen(false);
     };
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setMoreOpen(false);
+    };
+    const offBack = registerBackHandler(() => {
+      setMoreOpen(false);
+      return true;
+    });
     document.addEventListener('pointerdown', closeOnOutsidePointer, true);
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      offBack();
+      document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
   }, [moreOpen, showMore]);
 
   return (
@@ -193,7 +207,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           <GaugeIcon size={17} />
         </IconButton>
       )}
-      {inSessionDetail && onReloadSession !== undefined && (
+      {showSessionBadges && inSessionDetail && onReloadSession !== undefined && (
         <IconButton
           label="重新加载会话"
           className="min-w-[44px] min-h-[44px] mobile-pressable"
@@ -205,7 +219,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           <RefreshIcon size={18} />
         </IconButton>
       )}
-      {!(inSessionDetail && onReloadSession !== undefined) && onStartCall !== undefined && (
+      {showSessionBadges && !(inSessionDetail && onReloadSession !== undefined) && onStartCall !== undefined && (
         <IconButton
           label="打电话"
           className="min-w-[44px] min-h-[44px] mobile-pressable"
@@ -247,7 +261,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           {moreOpen && (
             <div
               role="menu"
-              className="absolute right-0 top-[calc(100%+4px)] z-[1200] w-48 rounded-xl border border-border-hairline bg-surface p-1 shadow-panel"
+              className="absolute right-0 top-[calc(100%+4px)] z-[900] w-48 rounded-xl border border-border-hairline bg-surface p-1 shadow-panel"
             >
               {entries.map((entry) => (
                 <button

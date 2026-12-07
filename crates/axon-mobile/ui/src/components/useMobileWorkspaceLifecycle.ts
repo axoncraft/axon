@@ -133,23 +133,33 @@ export function useMobileWorkspaceLifecycle({
     return null;
   }, [section, selection, setSelection, setSection]);
 
+  const originBackRef = useRef<(() => void) | null>(null);
+  originBackRef.current = originBar?.onBack ?? null;
+
   useEffect(() => {
+    if (section === 'chat') return undefined;
     return registerBackHandler(() => {
-      if (searchOpen) {
-        setSearchOpen(false);
-        return true;
-      }
-      if (section === 'chat' && originBar !== null) {
-        originBar.onBack();
-        return true;
-      }
-      if (section !== 'chat') {
-        setSection('chat');
-        return true;
-      }
-      return false;
+      setSection('chat');
+      return true;
     });
-  }, [searchOpen, setSearchOpen, section, setSection, originBar]);
+  }, [section, setSection]);
+
+  const hasOriginBar = section === 'chat' && originBar !== null;
+  useEffect(() => {
+    if (!hasOriginBar) return undefined;
+    return registerBackHandler(() => {
+      originBackRef.current?.();
+      return true;
+    });
+  }, [hasOriginBar]);
+
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    return registerBackHandler(() => {
+      setSearchOpen(false);
+      return true;
+    });
+  }, [searchOpen, setSearchOpen]);
 
   const openSessionById = useCallback(
     (sessionId: string) => {

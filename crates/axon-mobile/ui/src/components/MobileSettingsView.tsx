@@ -64,60 +64,75 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
 
   const splitMode = containerWidth === null ? windowClass === 'expanded' : containerWidth >= 680;
   const currentSection: SettingsSection = activeSection ?? 'connection';
+  const detailCompact = splitMode
+    ? containerWidth !== null && containerWidth - 232 < 560
+    : windowClass === 'compact';
+  const showList = splitMode || activeSection === null;
+  const showDetail = splitMode || activeSection !== null;
 
-  const sectionList = (
-    <div className="space-y-4">
-      {SECTION_GROUPS.map((group) => (
-        <section key={group.title} className="space-y-1.5">
-          <Text tone="tertiary" size="micro" className="block px-1 font-medium">
-            {group.title}
-          </Text>
-          <HairlineStack className="bg-surface rounded-lg overflow-clip">
-            {group.ids.map((id) => {
-              const spec = SETTINGS_SECTIONS.find((item) => item.id === id);
-              if (spec === undefined) return null;
-              const Icon = spec.icon;
-              const selected = splitMode && currentSection === spec.id;
-              return (
-                <ListRow
-                  key={spec.id}
-                  selected={selected}
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    setActiveSection(spec.id);
-                  }}
-                  className={`${splitMode ? 'min-h-[44px]' : 'min-h-[54px]'} px-3 py-2 gap-3 mobile-pressable`}
-                >
-                  <Icon size={16} className="shrink-0 text-text-secondary" />
-                  <div className="min-w-0 flex-1">
-                    <Text size="sm" strong={selected || !splitMode} className="block truncate">
-                      {spec.label}
-                    </Text>
-                  </div>
-                  {!splitMode && <ChevronRightIcon size={15} className="shrink-0 text-text-tertiary" />}
-                </ListRow>
-              );
-            })}
-          </HairlineStack>
-        </section>
-      ))}
-    </div>
-  );
-
-  if (splitMode) {
-    return (
-      <div ref={hostRef} className="flex-1 min-h-0 flex flex-row bg-surface-sunken overflow-clip">
+  return (
+    <div
+      ref={hostRef}
+      className={
+        splitMode
+          ? 'flex-1 min-h-0 flex flex-row bg-surface-sunken overflow-clip'
+          : 'flex-1 min-h-0 flex flex-col bg-surface-sunken overflow-clip'
+      }
+    >
+      {showList && (
         <nav
           aria-label="设置分区"
-          className="w-[232px] shrink-0 h-full overflow-y-auto px-3 py-3.5 hairline-r border-border-hairline bg-surface-sunken"
+          className={
+            splitMode
+              ? 'w-[232px] shrink-0 h-full overflow-y-auto px-3 py-3.5 hairline-r border-border-hairline bg-surface-sunken'
+              : 'flex-1 min-h-0 overflow-y-auto px-3.5 py-4 bg-surface-sunken'
+          }
         >
-          {sectionList}
+          <div className="space-y-4">
+            {SECTION_GROUPS.map((group) => (
+              <section key={group.title} className="space-y-1.5">
+                <Text tone="tertiary" size="micro" className="block px-1 font-medium">
+                  {group.title}
+                </Text>
+                <HairlineStack className="bg-surface rounded-lg overflow-clip">
+                  {group.ids.map((id) => {
+                    const spec = SETTINGS_SECTIONS.find((item) => item.id === id);
+                    if (spec === undefined) return null;
+                    const Icon = spec.icon;
+                    const selected = splitMode && currentSection === spec.id;
+                    return (
+                      <ListRow
+                        key={spec.id}
+                        selected={selected}
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setActiveSection(spec.id);
+                        }}
+                        className={`${splitMode ? 'min-h-[44px]' : 'min-h-[54px]'} px-3 py-2 gap-3 mobile-pressable`}
+                      >
+                        <Icon size={16} className="shrink-0 text-text-secondary" />
+                        <div className="min-w-0 flex-1">
+                          <Text size="sm" strong={selected || !splitMode} className="block truncate">
+                            {spec.label}
+                          </Text>
+                        </div>
+                        {!splitMode && <ChevronRightIcon size={15} className="shrink-0 text-text-tertiary" />}
+                      </ListRow>
+                    );
+                  })}
+                </HairlineStack>
+              </section>
+            ))}
+          </div>
         </nav>
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-surface">
+      )}
+      {showDetail && (
+        <div className={splitMode ? 'flex-1 min-w-0 min-h-0 flex flex-col bg-surface' : 'flex-1 min-h-0 flex flex-col'}>
           <MobileSettingsDetail
-            section={currentSection}
+            section={splitMode ? currentSection : (activeSection as SettingsSection)}
             windowClass={windowClass}
-            embedded
+            compactContent={detailCompact}
+            embedded={splitMode}
             onBack={() => setActiveSection(null)}
             onConfigChanged={onConfigChanged}
             snapshot={snapshot}
@@ -129,33 +144,7 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
             onToggleNotifications={onToggleNotifications}
           />
         </div>
-      </div>
-    );
-  }
-
-  if (activeSection !== null) {
-    return (
-      <div ref={hostRef} className="flex-1 min-h-0 flex flex-col">
-        <MobileSettingsDetail
-          section={activeSection}
-          windowClass={windowClass}
-          onBack={() => setActiveSection(null)}
-          onConfigChanged={onConfigChanged}
-          snapshot={snapshot}
-          onOpenHostSheet={onOpenHostSheet}
-          onOpenConnect={onOpenConnect}
-          theme={theme}
-          onToggleTheme={onToggleTheme}
-          notificationsEnabled={notificationsEnabled}
-          onToggleNotifications={onToggleNotifications}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div ref={hostRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-4 bg-surface-sunken">
-      {sectionList}
+      )}
     </div>
   );
 };

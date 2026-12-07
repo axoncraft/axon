@@ -163,6 +163,7 @@ export function useViewportInsets(): ViewportInsetsState {
 
     const onCompStart = (): void => setImeComposing(true);
     const onCompEnd = (): void => setImeComposing(false);
+    const onFocusOutResetComp = (): void => setImeComposing(false);
     const releaseMicOnBackground = (): void => {
       void invoke('mobile_set_foreground', { foreground: false }).catch(() => {});
       void invoke('voice_cancel', { reason: 'client_close' }).catch(() => {});
@@ -173,6 +174,7 @@ export function useViewportInsets(): ViewportInsetsState {
         /* 预览环境无宿主页签状态时忽略 */
       });
       if (!foreground) {
+        setImeComposing(false);
         void invoke('voice_cancel', { reason: 'client_close' }).catch(() => {});
       } else {
         void fetchDeviceCapabilities();
@@ -207,6 +209,8 @@ export function useViewportInsets(): ViewportInsetsState {
     window.addEventListener('pagehide', releaseMicOnBackground);
     document.addEventListener('compositionstart', onCompStart);
     document.addEventListener('compositionend', onCompEnd);
+    document.addEventListener('compositioncancel', onCompEnd);
+    document.addEventListener('blur', onFocusOutResetComp, true);
     document.addEventListener('visibilitychange', onVisibility);
     const offBackground = registerBackgroundHandler(releaseMicOnBackground);
 
@@ -219,6 +223,8 @@ export function useViewportInsets(): ViewportInsetsState {
       window.removeEventListener('pagehide', releaseMicOnBackground);
       document.removeEventListener('compositionstart', onCompStart);
       document.removeEventListener('compositionend', onCompEnd);
+      document.removeEventListener('compositioncancel', onCompEnd);
+      document.removeEventListener('blur', onFocusOutResetComp, true);
       document.removeEventListener('visibilitychange', onVisibility);
       offBackground();
       offNativeInsets();
@@ -226,6 +232,7 @@ export function useViewportInsets(): ViewportInsetsState {
       style.removeProperty('--keyboard-inset');
       style.removeProperty('--effective-safe-bottom');
       style.removeProperty('--app-viewport-height');
+      delete document.documentElement.dataset.keyboardOpen;
     };
   }, []);
 

@@ -108,7 +108,7 @@ export function createComposerKeyHandler(
 
   return (event) => {
     // 输入法组合期间的按键属于输入法，别抢。
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 
     /*
      * 撤销与恢复由这里接管：语义见 composerHistory（逐字、粘贴整段、中文按词）。

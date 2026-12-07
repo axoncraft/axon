@@ -217,10 +217,10 @@ export const Dropdown: React.FC<DropdownProps> = ({
       const vpWidth = vv?.width ?? window.innerWidth;
       const vpHeight = vv?.height ?? window.innerHeight;
       if (menuWidth > 0) {
-        left = Math.min(Math.max(left, margin), vpWidth - menuWidth - margin);
+        left = Math.min(Math.max(left, margin), Math.max(margin, vpWidth - menuWidth - margin));
       }
       if (menuHeight > 0) {
-        top = Math.min(Math.max(top, margin), vpHeight - menuHeight - margin);
+        top = Math.min(Math.max(top, margin), Math.max(margin, vpHeight - menuHeight - margin));
       }
       setPosition((current) =>
         current?.left === left && current.top === top ? current : { left, top },
@@ -337,6 +337,8 @@ export const Dropdown: React.FC<DropdownProps> = ({
               position: 'fixed',
               left: position?.left ?? 0,
               top: position?.top ?? 0,
+              maxHeight: 'calc(var(--app-viewport-height, 100dvh) - 24px)',
+              overflowY: 'auto',
               visibility: position === null ? 'hidden' : 'visible',
             }}
             className={`z-[1100] p-1 ${surfaceClassName} ${menuClassName}`}
@@ -412,30 +414,9 @@ export const Select: React.FC<SelectProps> = ({
     }
   }, [open, currentIndex]);
 
-  // 窗口尺寸或滚动位置变化时收起：固定定位的菜单不跟随锚点。
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = () => setOpen(false);
-    const handleOutsideMove = (event: Event) => {
-      // 菜单自身要滚：只有滚轮或触摸滚动落在菜单外时才收起。
-      if (menuRef.current?.contains(event.target as Node) === true) return;
-      setOpen(false);
-    };
-    window.addEventListener('resize', dismiss);
-    window.visualViewport?.addEventListener('resize', dismiss);
-    window.addEventListener('wheel', handleOutsideMove, { passive: true });
-    window.addEventListener('touchmove', handleOutsideMove, { passive: true });
-    return () => {
-      window.removeEventListener('resize', dismiss);
-      window.visualViewport?.removeEventListener('resize', dismiss);
-      window.removeEventListener('wheel', handleOutsideMove);
-      window.removeEventListener('touchmove', handleOutsideMove);
-    };
-  }, [open]);
-
-  const openMenu = () => {
+  const computePlacement = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
-    if (rect === undefined) return;
+    if (rect === undefined) return null;
     const vv = window.visualViewport;
     const vpWidth = vv?.width ?? window.innerWidth;
     const vpHeight = vv?.height ?? window.innerHeight;
@@ -445,13 +426,44 @@ export const Select: React.FC<SelectProps> = ({
     const useAbove = below < 220 && above > below;
     const width = Math.max(rect.width, 160);
     const left = Math.min(Math.max(rect.left, 12), Math.max(12, vpWidth - width - 12));
-    setPlacement({
+    return {
       left,
       top: useAbove ? rect.top - 4 : rect.bottom + 4,
       width,
       above: useAbove,
       maxHeight: Math.max(120, Math.min(256, useAbove ? above : below)),
-    });
+    };
+  };
+
+  // 窗口尺寸或滚动位置变化时重定位或收起：软键盘收起引起的 visualViewport 抖动不误关弹窗。
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = () => setOpen(false);
+    const reposition = () => {
+      const next = computePlacement();
+      if (next !== null) setPlacement(next);
+    };
+    const handleOutsideMove = (event: Event) => {
+      // 菜单自身要滚：只有滚轮或触摸滚动落在菜单外时才收起。
+      if (menuRef.current?.contains(event.target as Node) === true) return;
+      setOpen(false);
+    };
+    window.addEventListener('resize', dismiss);
+    window.visualViewport?.addEventListener('resize', reposition);
+    window.addEventListener('wheel', handleOutsideMove, { passive: true });
+    window.addEventListener('touchmove', handleOutsideMove, { passive: true });
+    return () => {
+      window.removeEventListener('resize', dismiss);
+      window.visualViewport?.removeEventListener('resize', reposition);
+      window.removeEventListener('wheel', handleOutsideMove);
+      window.removeEventListener('touchmove', handleOutsideMove);
+    };
+  }, [open]);
+
+  const openMenu = () => {
+    const next = computePlacement();
+    if (next === null) return;
+    setPlacement(next);
     setOpen(true);
   };
 

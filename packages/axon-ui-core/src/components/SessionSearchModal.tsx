@@ -79,6 +79,7 @@ export const SessionSearchModal: React.FC<SessionSearchModalProps> = ({
         : '最近对话';
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       if (results.length === 0) return;
       event.preventDefault();

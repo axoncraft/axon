@@ -98,7 +98,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
       : 'send';
 
   return (
-    <div className="flex items-center gap-1 px-2.5 pb-2">
+    <div className="flex items-center gap-1 [[data-pointer='coarse']_&]:gap-2 px-2.5 pb-2">
       {!compact && (
         <button
           type="button"

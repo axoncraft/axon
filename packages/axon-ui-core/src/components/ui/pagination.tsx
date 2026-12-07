@@ -68,7 +68,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           />
         </span>
       )}
-      <nav className="flex items-center gap-1" aria-label={label}>
+      <nav className="flex items-center gap-1 [[data-pointer='coarse']_&]:gap-4" aria-label={label}>
         <Button
           variant="outline"
           size="sm"

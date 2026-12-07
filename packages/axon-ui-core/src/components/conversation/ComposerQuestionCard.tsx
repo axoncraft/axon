@@ -130,7 +130,11 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
     if (event.target instanceof HTMLElement && event.target.closest('button') !== null) {
       return;
     }
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || (enterSubmits && isLast))) {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      (event.ctrlKey || event.metaKey || (enterSubmits && isLast))
+    ) {
       event.preventDefault();
       handleFormSubmit();
     }
@@ -140,7 +144,7 @@ export const ComposerQuestionCard: React.FC<ComposerQuestionCardProps> = ({
     <div
       ref={cardRef}
       tabIndex={-1}
-      className="rounded-md bg-surface hairline shadow-panel p-4 mb-3 relative max-h-[min(52dvh,420px)] flex flex-col"
+      className="rounded-md bg-surface hairline shadow-panel p-4 mb-3 relative max-h-[min(calc(var(--app-viewport-height,100dvh)*0.52),420px)] flex flex-col"
       onKeyDown={handleKeyDown}
       role="region"
       aria-label="模型决策提问"

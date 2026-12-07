@@ -5,7 +5,6 @@ import * as ipc from '@axon/ui-core/ipc';
 import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 import { resolveEnterSubmits, useEnterToSendMode } from '../layout/enterToSendPref';
 import { dispatchMobileBack, triggerHaptic } from '../layout/nativeBridge';
-import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
 import {
   resolveViewportState,
@@ -24,6 +23,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   fact,
   windowClass,
   viewportState,
+  viewportInsets,
   onOpenConnect,
 }) => {
   const effectiveViewport: ViewportState = viewportState ?? resolveViewportState({
@@ -38,9 +38,19 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const voiceStartRef = useRef<(() => void) | null>(null);
   const voiceStopRef = useRef<(() => void) | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [goalsOpen, setGoalsOpen] = useState(false);
-  const [subagentsOpen, setSubagentsOpen] = useState(false);
-  const [jobsOpen, setJobsOpen] = useState(false);
+  const [activeInspector, setActiveInspector] = useState<'goals' | 'subagents' | 'jobs' | null>(null);
+  const goalsOpen = activeInspector === 'goals';
+  const subagentsOpen = activeInspector === 'subagents';
+  const jobsOpen = activeInspector === 'jobs';
+  const setGoalsOpen = (next: boolean): void => {
+    setActiveInspector((prev) => (next ? 'goals' : prev === 'goals' ? null : prev));
+  };
+  const setSubagentsOpen = (next: boolean): void => {
+    setActiveInspector((prev) => (next ? 'subagents' : prev === 'subagents' ? null : prev));
+  };
+  const setJobsOpen = (next: boolean): void => {
+    setActiveInspector((prev) => (next ? 'jobs' : prev === 'jobs' ? null : prev));
+  };
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [enterToSendMode] = useEnterToSendMode();
   const [selection, setSelection] = useState<SessionSelection | null>(null);
@@ -59,7 +69,13 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const health = snapshot?.health;
   const isConnected = snapshot !== null && health?.dot === 'done';
 
-  const { imeComposing, gestureLeft, navMode } = useViewportInsets();
+  const { imeComposing, gestureLeft, navMode } = viewportInsets ?? {
+    keyboardInset: 0,
+    keyboardVisible: false,
+    imeComposing: false,
+    gestureLeft: 0,
+    navMode: 'unknown' as const,
+  };
   const { workspaces, setWorkspaces, retry: retryWorkspaces } = useWorkspacesFeed({
     connected: () => isConnected,
     refreshOn: `${isConnected ? '1' : '0'}:${snapshot?.activeId ?? ''}:${selection?.sessionId ?? ''}`,
@@ -85,7 +101,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     setDrawerOpen,
     searchOpen,
     setSearchOpen,
-    inSessionDetail: chatMeta.inSessionDetail,
+    inSessionDetail: section === 'chat' && isConnected && chatMeta.inSessionDetail,
     onSidebarCollapsedLoaded: setSidebarCollapsed,
   });
 

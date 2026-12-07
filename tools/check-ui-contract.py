@@ -49,8 +49,9 @@ FORBIDDEN_KEYFRAME_PROP_RE = re.compile(
 )
 RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
 BRAND_RE = re.compile(r"\bdsh\b|deepseek-harness|deepseek harness", re.I)
-HEX_CLASS_RE = re.compile(r"(?:bg|text|border|fill|stroke|ring|from|to|via)-\[#[0-9a-fA-F]{3,8}\]")
-HEX_LITERAL_RE = re.compile(r"['\"]#[0-9a-fA-F]{3,8}['\"]")
+HEX_CLASS_RE = re.compile(r"(?:bg|text|border|fill|stroke|ring|from|to|via)-\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\]")
+HEX_LITERAL_RE = re.compile(r"['\"]#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})['\"]")
+TS_COMMENT_RE = re.compile(r"//.*?$|/\*.*?\*/", re.S | re.M)
 MOBILE_MAX_767_RE = re.compile(r"@media\s*\(\s*max-width\s*:\s*767px\s*\)")
 TOKEN_RE = re.compile(r"(--color-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;")
 # 兜底页与主界面之间比对的取值形态：颜色令牌还可能是 rgba(...) 写法。
@@ -357,6 +358,15 @@ def check_ui_contract() -> int:
             if ratio < 4.5:
                 print(f"      主按钮白字: {ratio}:1 (要求 >= 4.5) [FAILED]")
                 gate.failed = True
+        hangup = tokens.get("--color-call-hangup", "")
+        if not hangup:
+            print("      [FAILED] 缺少 --color-call-hangup")
+            gate.failed = True
+        else:
+            ratio = contrast_ratio(hangup, "#FFFFFF")
+            if ratio < 4.5:
+                print(f"      通话挂断键白字: {ratio}:1 (要求 >= 4.5) [FAILED]")
+                gate.failed = True
     print(f"   共校验 {len(themes)} 套主题，逐主题通过则本条通过")
 
     print("7. Checking zero third-party design-system brand wording in desktop sources...")
@@ -477,10 +487,10 @@ def check_ui_contract() -> int:
             if not path.is_file():
                 continue
             content = read_text(path)
-            if path.suffix in {".ts", ".tsx"} and (
-                HEX_CLASS_RE.search(content) or HEX_LITERAL_RE.search(content)
-            ):
-                mobile_hits.append(f"{path.name}: 禁止硬编码十六进制颜色字面量")
+            if path.suffix in {".ts", ".tsx"}:
+                stripped = TS_COMMENT_RE.sub("", content)
+                if HEX_CLASS_RE.search(stripped) or HEX_LITERAL_RE.search(stripped):
+                    mobile_hits.append(f"{path.name}: 禁止硬编码十六进制颜色字面量")
             if path.suffix == ".css" and MOBILE_MAX_767_RE.search(content):
                 mobile_hits.append(f"{path.name}: 禁止 @media (max-width: 767px)，改用 data-layout-class")
     if mobile_hits:

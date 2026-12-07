@@ -13,12 +13,14 @@ import {
 } from './layout/nativeBridge';
 import { MobileConnectPanel } from './components/MobileConnectPanel';
 import { MobileWorkspaceHome } from './components/MobileWorkspaceHome';
+import { useViewportInsets } from './layout/useViewportInsets';
 import { useViewportState } from './layout/windowClass';
 
 /** Axon 移动端根视图：屏蔽非正文 Web 右键菜单、同步系统栏极性、拦截返回键。 */
 export const App: React.FC = () => {
   const fact = useConnectionFact();
   const viewportState = useViewportState();
+  const viewportInsets = useViewportInsets();
   const windowClass = viewportState.windowClass;
   const [connectViewOpen, setConnectViewOpen] = useState(false);
   const autoProbedRef = useRef(false);
@@ -100,6 +102,7 @@ export const App: React.FC = () => {
           fact={fact}
           windowClass={windowClass}
           viewportState={viewportState}
+          viewportInsets={viewportInsets}
           onOpenConnect={() => setConnectViewOpen(true)}
         />
       )}

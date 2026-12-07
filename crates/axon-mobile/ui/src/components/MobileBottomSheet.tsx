@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from '@axon/ui-core/components/ui/controls';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
+import { useFocusTrap } from '@axon/ui-core/components/ui/useFocusTrap';
 import { CloseIcon } from '@axon/ui-core/icons';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 
@@ -26,43 +27,78 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   children,
 }) => {
   const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const startYRef = useRef<number | null>(null);
+  const dragOffsetYRef = useRef(0);
+  const sheetRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useFocusTrap(sheetRef, open);
 
   useEffect(() => {
     if (!open) {
+      startYRef.current = null;
+      dragOffsetYRef.current = 0;
       setDragOffsetY(0);
+      setDragging(false);
       return;
     }
     triggerHaptic('selection');
     return registerBackHandler(() => {
-      onClose();
+      onCloseRef.current();
       return true;
     });
-  }, [open, onClose]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (dialogs.item(dialogs.length - 1) !== sheetRef.current) return;
+      event.preventDefault();
+      onCloseRef.current();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [open]);
 
   if (!open) {
     return null;
   }
 
   const handleDragStart = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!event.isPrimary) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('button, a, input, [role="button"]') !== null) return;
     startYRef.current = event.clientY;
+    dragOffsetYRef.current = 0;
     setDragOffsetY(0);
+    setDragging(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handleDragMove = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (startYRef.current === null) return;
-    const delta = event.clientY - startYRef.current;
-    setDragOffsetY(delta > 0 ? delta : 0);
+    const delta = Math.max(0, event.clientY - startYRef.current);
+    dragOffsetYRef.current = delta;
+    setDragOffsetY(delta);
   };
 
-  const handleDragEnd = (): void => {
+  const handleDragEnd = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (startYRef.current === null) return;
-    const dropped = dragOffsetY > 72;
+    const dropped = dragOffsetYRef.current > 72 || event.clientY - startYRef.current > 72;
     startYRef.current = null;
+    dragOffsetYRef.current = 0;
     setDragOffsetY(0);
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     if (dropped) {
       triggerHaptic('selection');
-      onClose();
+      onCloseRef.current();
     }
   };
 
@@ -73,20 +109,23 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
     >
       <div
         aria-hidden="true"
-        onClick={onClose}
+        onClick={() => onCloseRef.current()}
         style={{ height: 'var(--app-viewport-height, 100dvh)' }}
         className="mobile-backdrop fixed inset-x-0 top-0 bg-scrim opacity-100"
       />
       <section
+        ref={sheetRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         style={{
           transform: `translateY(${dragOffsetY}px)`,
+          transition: dragging ? 'none' : undefined,
           maxHeight: 'min(82dvh, calc(var(--app-viewport-height, 100dvh) - var(--safe-top) - 16px))',
           paddingBottom: 'calc(16px + var(--effective-safe-bottom, var(--safe-bottom)))',
         }}
-        className="mobile-sheet-panel relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip"
+        className="mobile-sheet-panel relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip focus:outline-none"
       >
         <div
           onPointerDown={handleDragStart}
@@ -104,7 +143,7 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
             </Text>
             <div className="flex items-center gap-1 shrink-0">
               {actions}
-              <IconButton label="关闭底部表单" className="min-w-[44px] min-h-[44px]" onClick={onClose}>
+              <IconButton label="关闭底部表单" className="min-w-[44px] min-h-[44px]" onClick={() => onCloseRef.current()}>
                 <CloseIcon size={16} />
               </IconButton>
             </div>

@@ -116,19 +116,26 @@ def run_audit() -> int:
                 cdp.call(
                     "Runtime.evaluate",
                     {
-                        "expression": f"localStorage.setItem('axon.theme', {json.dumps(theme)});",
+                        "expression": (
+                            f"window.name = '__AXON_THEME__:' + {json.dumps(theme)}; "
+                            "window.__axonPrevDoc = true;"
+                        ),
                     },
                 )
                 cdp.call("Page.navigate", {"url": app_url})
 
-                # Wait for #root child mount
+                # Wait for fresh document #root child mount (guarantees prev document unloaded)
                 mount_deadline = time.monotonic() + 10.0
                 mounted = False
                 while time.monotonic() < mount_deadline:
                     probe = cdp.call(
                         "Runtime.evaluate",
                         {
-                            "expression": "document.querySelector('#root')?.children.length > 0 && document.querySelector('header') !== null",
+                            "expression": (
+                                "window.__axonPrevDoc !== true && "
+                                "document.querySelector('#root')?.children.length > 0 && "
+                                "document.querySelector('header') !== null"
+                            ),
                             "returnByValue": True,
                         },
                     )
@@ -169,14 +176,16 @@ def run_audit() -> int:
 
                   // Force coarse pointer state during touch-emulated hit check if host desktop mouse overrides OS media query
                   const prevPointer = ds.pointer;
-                  if (window.matchMedia('(pointer: coarse)').matches === false && %TOUCH_FLAG%) {
+                  if (%TOUCH_FLAG%) {
                     ds.pointer = 'coarse';
                   }
 
                   // Check coarse touch hit target dimensions (bounding rect OR expanded ::after hit box)
                   const badTargets = [];
                   if (ds.pointer === 'coarse') {
-                    const buttons = document.querySelectorAll('header button, .axon-icon-btn, .axon-touch-target');
+                    const buttons = document.querySelectorAll(
+                      'header button, .axon-icon-btn, .axon-touch-target, .axon-page-btn, .axon-switch, .axon-btn, .axon-segment-btn'
+                    );
                     for (const btn of buttons) {
                       const r = btn.getBoundingClientRect();
                       if (r.width === 0 || r.height === 0) continue;
@@ -186,15 +195,20 @@ def run_audit() -> int:
                       const afterH = hasAfter ? (parseFloat(afterStyle.height) || 0) : 0;
                       const hitW = Math.max(r.width, afterW);
                       const hitH = Math.max(r.height, afterH);
-                      if (hitW < 43.5 || hitH < 43.5) {
+                      const widthExempt = btn.classList.contains('axon-btn') || btn.classList.contains('axon-segment-btn') || btn.classList.contains('axon-hit-y');
+                      if (hitH < 43.5 || (!widthExempt && hitW < 43.5)) {
                         badTargets.push((btn.getAttribute('aria-label') || btn.textContent || 'btn').trim() + ':' + Math.round(hitW) + 'x' + Math.round(hitH));
                       }
                     }
                   }
-                  ds.pointer = prevPointer;
+                  if (prevPointer !== undefined) {
+                    ds.pointer = prevPointer;
+                  } else {
+                    delete ds.pointer;
+                  }
 
                   // Test simulated native IME & safe area
-                  let imeOk = true;
+                  let imeOk = false;
                   if (typeof window.__axonUpdateNativeInsets === 'function') {
                     window.__axonUpdateNativeInsets({
                       safeTop: 28, safeRight: 0, safeBottom: 24, safeLeft: 0,
@@ -207,7 +221,7 @@ def run_audit() -> int:
                     const imeOverflow = document.documentElement.scrollWidth > window.innerWidth;
                     imeOk = effBottom === '0px' && kbOpen === 'true' && !imeOverflow;
                     window.__axonUpdateNativeInsets({
-                      safeTop: 28, safeRight: 0, safeBottom: 24, safeLeft: 0,
+                      safeTop: 0, safeRight: 0, safeBottom: 0, safeLeft: 0,
                       imeBottom: 0, gestureLeft: 24, gestureRight: 24,
                       navMode: 'gesture', rootWidth: innerW, rootHeight: innerH
                     });
@@ -233,6 +247,9 @@ def run_audit() -> int:
                 })()
                 """.replace("%TOUCH_FLAG%", "true" if vp["touch"] else "false")
                 res = cdp.call("Runtime.evaluate", {"expression": audit_js, "returnByValue": True})
+                if "exceptionDetails" in res:
+                    failures.append(f"{vp['name']}[{theme}]: audit exception: {res['exceptionDetails']}")
+                    continue
                 val = res.get("result", {}).get("value")
                 if not isinstance(val, dict):
                     failures.append(f"{vp['name']}[{theme}]: evaluate returned invalid result {res}")
@@ -410,7 +427,7 @@ def run_audit() -> int:
                               jobsBtn.click();
                               await sleep(100);
                               if (isExpanded) {
-                                const dock = document.querySelector('aside[role="complementary"][aria-label="后台任务"]');
+                                const dock = document.querySelector('[role="complementary"][aria-label="后台任务"]');
                                 const stage = document.querySelector('[data-conversation-stage="content"]');
                                 dockW = dock ? Math.round(dock.getBoundingClientRect().width) : 0;
                                 stageW = stage ? Math.round(stage.getBoundingClientRect().width) : 0;
@@ -497,6 +514,11 @@ def run_audit() -> int:
                 for ev in cdp.events:
                     if ev.get("method") == "Runtime.exceptionThrown":
                         failures.append(f"{vp['name']}[{theme}]: runtime exception: {ev}")
+                    elif (
+                        ev.get("method") == "Runtime.consoleAPICalled"
+                        and ev.get("params", {}).get("type") == "error"
+                    ):
+                        failures.append(f"{vp['name']}[{theme}]: console.error: {ev}")
 
                 checked_count += 1
                 print(
@@ -520,6 +542,7 @@ def run_audit() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
         httpd.shutdown()
+        httpd.server_close()
         shutil.rmtree(user_data_dir, ignore_errors=True)
 
 

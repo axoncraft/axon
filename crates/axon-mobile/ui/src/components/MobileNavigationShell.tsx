@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { SessionSearchModal } from '@axon/ui-core/components/SessionSearchModal';
 import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
 import { StateDot, Text, type StateDotState } from '@axon/ui-core/components/ui/surfaces';
+import { useFocusTrap } from '@axon/ui-core/components/ui/useFocusTrap';
 import {
   ChartIcon,
   ChecklistIcon,
@@ -160,6 +161,8 @@ export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
   onClose,
   drawerProps,
 }) => {
+  const drawerAsideRef = useRef<HTMLElement | null>(null);
+  useFocusTrap(drawerAsideRef, open);
   const dragging = dragOffsetX !== null;
   const visible = open || dragging;
   const clampedOffset = dragging ? Math.max(-DRAWER_WIDTH_PX, Math.min(0, dragOffsetX)) : null;
@@ -172,6 +175,7 @@ export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
   return (
     <div
       aria-hidden={!visible}
+      inert={!visible}
       style={{ height: 'var(--app-viewport-height, 100dvh)' }}
       className={`fixed inset-x-0 top-0 z-40 flex ${visible ? '' : 'pointer-events-none'}`}
     >
@@ -186,15 +190,19 @@ export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
         aria-hidden="true"
       />
       <aside
+        ref={drawerAsideRef}
+        role={open ? 'dialog' : undefined}
+        aria-modal={open ? true : undefined}
+        aria-label="工作区与导航"
+        tabIndex={-1}
         style={{
           paddingTop: 'var(--safe-top)',
           paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
           paddingLeft: 'var(--safe-left)',
-          paddingRight: 'var(--safe-right)',
           transform: clampedOffset !== null ? `translate3d(${clampedOffset}px, 0, 0)` : undefined,
           transition: dragging ? 'none' : undefined,
         }}
-        className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel ${
+        className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel focus:outline-none ${
           clampedOffset !== null ? '' : open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >

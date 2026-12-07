@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   readLatestDeviceCapabilities,
+  readLatestNativeInsets,
   registerDeviceCapabilitiesHandler,
+  registerNativeInsetsHandler,
 } from './nativeBridge';
 
 /** 移动端与平板三档窗口尺寸分级（设计系统 §16.1）。 */
@@ -84,21 +86,74 @@ function queryPointerFine(): boolean {
   return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-function readViewportState(nativeHardwareKeyboard = false): ViewportState {
+function viewportStateEqual(a: ViewportState, b: ViewportState): boolean {
+  return (
+    a.windowClass === b.windowClass &&
+    a.ultraCompact === b.ultraCompact &&
+    a.shortViewport === b.shortViewport &&
+    a.orientation === b.orientation &&
+    a.pointerModality === b.pointerModality &&
+    a.hasPhysicalKeyboard === b.hasPhysicalKeyboard
+  );
+}
+
+/** 根据软键盘状态解析用于窗口分级、矮屏与方向判定的稳定基准高度。 */
+export function resolveClassificationHeight(
+  innerWidth: number,
+  innerHeight: number,
+  nativeRootHeight: number | null,
+  keyboardOpen: boolean,
+  cachedBase: { width: number; height: number } | null,
+): { height: number; nextBase: { width: number; height: number } } {
+  if (nativeRootHeight !== null && Number.isFinite(nativeRootHeight) && nativeRootHeight > 0) {
+    return {
+      height: nativeRootHeight,
+      nextBase: { width: innerWidth, height: nativeRootHeight },
+    };
+  }
+  if (keyboardOpen && cachedBase !== null && Math.abs(cachedBase.width - innerWidth) <= 2) {
+    return { height: cachedBase.height, nextBase: cachedBase };
+  }
+  return {
+    height: innerHeight,
+    nextBase: { width: innerWidth, height: innerHeight },
+  };
+}
+
+function readViewportState(
+  nativeHardwareKeyboard = false,
+  cachedBase: { width: number; height: number } | null = null,
+): { state: ViewportState; nextBase: { width: number; height: number } } {
   if (typeof window === 'undefined') {
-    return resolveViewportState({
+    const state = resolveViewportState({
       width: 412,
       height: 915,
       pointerFine: false,
       nativeHardwareKeyboard,
     });
+    return { state, nextBase: { width: 412, height: 915 } };
   }
-  return resolveViewportState({
-    width: window.innerWidth,
-    height: window.innerHeight,
-    pointerFine: queryPointerFine(),
-    nativeHardwareKeyboard,
-  });
+  const width = window.innerWidth;
+  const nativeInsets = readLatestNativeInsets();
+  const keyboardOpen =
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.keyboardOpen === 'true';
+  const { height, nextBase } = resolveClassificationHeight(
+    width,
+    window.innerHeight,
+    nativeInsets?.rootHeight ?? null,
+    keyboardOpen,
+    cachedBase,
+  );
+  return {
+    state: resolveViewportState({
+      width,
+      height,
+      pointerFine: queryPointerFine(),
+      nativeHardwareKeyboard,
+    }),
+    nextBase,
+  };
 }
 
 function syncDocumentDataset(state: ViewportState): void {
@@ -114,16 +169,18 @@ function syncDocumentDataset(state: ViewportState): void {
 
 /** 实时跟踪五态视口特性与外设模态，并将结论同步到根属性。 */
 export function useViewportState(): ViewportState {
-  const [state, setState] = useState<ViewportState>(() =>
-    readViewportState(readLatestDeviceCapabilities()?.hasHardwareKeyboard ?? false),
+  const [state, setState] = useState<ViewportState>(
+    () => readViewportState(readLatestDeviceCapabilities()?.hasHardwareKeyboard ?? false).state,
   );
 
   useEffect(() => {
     let nativeHardwareKeyboard = readLatestDeviceCapabilities()?.hasHardwareKeyboard ?? false;
+    let cachedBase: { width: number; height: number } | null = null;
     const sync = (): void => {
-      const next = readViewportState(nativeHardwareKeyboard);
-      setState(next);
-      syncDocumentDataset(next);
+      const resolved = readViewportState(nativeHardwareKeyboard, cachedBase);
+      cachedBase = resolved.nextBase;
+      setState((prev) => (viewportStateEqual(prev, resolved.state) ? prev : resolved.state));
+      syncDocumentDataset(resolved.state);
     };
     sync();
 
@@ -134,6 +191,7 @@ export function useViewportState(): ViewportState {
     const onPointerChange = (): void => sync();
     mq?.addEventListener('change', onPointerChange);
     window.addEventListener('resize', sync);
+    const offInsets = registerNativeInsetsHandler(() => sync());
     const offCaps = registerDeviceCapabilitiesHandler((caps) => {
       nativeHardwareKeyboard = caps.hasHardwareKeyboard;
       sync();
@@ -142,6 +200,7 @@ export function useViewportState(): ViewportState {
     return () => {
       mq?.removeEventListener('change', onPointerChange);
       window.removeEventListener('resize', sync);
+      offInsets();
       offCaps();
     };
   }, []);

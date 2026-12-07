@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import {
   classifyDrawerDrag,
@@ -16,6 +16,16 @@ export interface UseDrawerSwipeOptions {
   onSetDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+function findTouchById(list: React.TouchList, id: number): React.Touch | undefined {
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (item !== undefined && item.identifier === id) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
 /** 左侧抽屉边缘/左半屏实时跟手拖动与全面屏返回热区避让。 */
 export function useDrawerSwipe({
   windowClass,
@@ -25,17 +35,34 @@ export function useDrawerSwipe({
   onSetDrawerOpen,
 }: UseDrawerSwipeOptions) {
   const swipeStartRef = useRef<{
+    id: number;
     x: number;
     y: number;
     lock: 'pending' | 'horizontal' | 'vertical';
   } | null>(null);
   const [drawerDragOffset, setDrawerDragOffset] = useState<number | null>(null);
 
+  useEffect(() => {
+    if (windowClass === 'expanded') {
+      swipeStartRef.current = null;
+      setDrawerDragOffset(null);
+    }
+  }, [windowClass]);
+
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>): void => {
+    if (event.touches.length !== 1) {
+      swipeStartRef.current = null;
+      setDrawerDragOffset(null);
+      return;
+    }
     const touch = event.touches[0];
     if (touch === undefined) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('[role="dialog"], [role="listbox"]') !== null) {
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable], [role="slider"], [role="menu"], [role="dialog"], [role="listbox"]',
+      ) !== null
+    ) {
       swipeStartRef.current = null;
       return;
     }
@@ -57,7 +84,12 @@ export function useDrawerSwipe({
         insideHorizontalScroller,
       })
     ) {
-      swipeStartRef.current = { x: touch.clientX, y: touch.clientY, lock: 'pending' };
+      swipeStartRef.current = {
+        id: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        lock: 'pending',
+      };
     } else {
       swipeStartRef.current = null;
     }
@@ -65,8 +97,14 @@ export function useDrawerSwipe({
 
   const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>): void => {
     const state = swipeStartRef.current;
-    const touch = event.touches[0];
-    if (state === null || touch === undefined) return;
+    if (state === null) return;
+    if (event.touches.length > 1) {
+      swipeStartRef.current = null;
+      setDrawerDragOffset(null);
+      return;
+    }
+    const touch = findTouchById(event.touches, state.id);
+    if (touch === undefined) return;
     const dx = touch.clientX - state.x;
     const dy = touch.clientY - state.y;
     if (state.lock === 'pending') {
@@ -86,10 +124,14 @@ export function useDrawerSwipe({
 
   const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>): void => {
     const start = swipeStartRef.current;
+    if (start === null) {
+      setDrawerDragOffset(null);
+      return;
+    }
+    const touch = findTouchById(event.changedTouches, start.id);
+    if (touch === undefined) return;
     swipeStartRef.current = null;
     setDrawerDragOffset(null);
-    const touch = event.changedTouches[0];
-    if (start === null || touch === undefined) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     const action = resolveDrawerSwipeAction({
@@ -98,10 +140,10 @@ export function useDrawerSwipe({
       drawerOpen,
       navMode,
     });
-    if (action === 'open' || (!drawerOpen && start.lock === 'horizontal' && dx > 100)) {
+    if (action === 'open') {
       triggerHaptic('selection');
       onSetDrawerOpen(true);
-    } else if (action === 'close' || (drawerOpen && start.lock === 'horizontal' && dx < -100)) {
+    } else if (action === 'close') {
       triggerHaptic('selection');
       onSetDrawerOpen(false);
     }

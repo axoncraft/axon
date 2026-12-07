@@ -1666,46 +1666,6 @@ summary:focus-visible {
 }
 
 @layer components {
-  @media (pointer: coarse) {
-    .axon-select-trigger,
-    .axon-menu-item {
-      min-height: var(--touch-target-min, 44px);
-    }
-
-    .axon-touch-target,
-    .axon-icon-btn,
-    .axon-page-btn,
-    .axon-switch,
-    .axon-btn,
-    .axon-segment-btn {
-      position: relative;
-    }
-
-    .axon-touch-target::after,
-    .axon-icon-btn::after,
-    .axon-page-btn::after,
-    .axon-switch::after {
-      content: '';
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      width: max(100%, var(--touch-target-min, 44px));
-      height: max(100%, var(--touch-target-min, 44px));
-      transform: translate(-50%, -50%);
-    }
-
-    .axon-btn::after,
-    .axon-segment-btn::after {
-      content: '';
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      width: 100%;
-      height: max(100%, var(--touch-target-min, 44px));
-      transform: translate(-50%, -50%);
-    }
-  }
-
   html[data-pointer='coarse'] .axon-select-trigger,
   html[data-pointer='coarse'] .axon-menu-item {
     min-height: var(--touch-target-min, 44px);
@@ -1733,6 +1693,7 @@ summary:focus-visible {
     transform: translate(-50%, -50%);
   }
 
+  html[data-pointer='coarse'] .axon-hit-y::after,
   html[data-pointer='coarse'] .axon-btn::after,
   html[data-pointer='coarse'] .axon-segment-btn::after {
     content: '';

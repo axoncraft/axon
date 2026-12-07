@@ -95,15 +95,14 @@ export const Modal: React.FC<ModalProps> = ({
 
   const positionClasses =
     placement === 'upper'
-      ? 'items-start justify-center px-4 pt-[10vh] pb-4 sm:px-6 sm:pt-[12vh] sm:pb-6'
-      : 'items-center justify-center p-4 sm:p-6';
+      ? 'items-start justify-center px-4 pt-[max(10vh,var(--safe-top,0px))] pb-[max(1rem,var(--effective-safe-bottom,0px))] sm:px-6 sm:pt-[max(12vh,var(--safe-top,0px))] sm:pb-[max(1.5rem,var(--effective-safe-bottom,0px))]'
+      : 'items-center justify-center px-4 pt-[max(1rem,var(--safe-top,0px))] pb-[max(1rem,var(--effective-safe-bottom,0px))] sm:px-6 sm:pt-[max(1.5rem,var(--safe-top,0px))] sm:pb-[max(1.5rem,var(--effective-safe-bottom,0px))]';
 
   return (
     <ModalDepthContext.Provider value={depth + 1}>
       <div
         style={{
           height: 'var(--app-viewport-height, 100dvh)',
-          paddingBottom: 'max(16px, var(--effective-safe-bottom, 0px))',
         }}
         className={`fixed inset-x-0 top-0 z-[1000] flex ${positionClasses} ${
           state === 'closed' ? 'pointer-events-none' : ''

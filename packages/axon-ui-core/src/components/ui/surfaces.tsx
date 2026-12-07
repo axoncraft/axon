@@ -184,7 +184,7 @@ export const RowActions: React.FC<{
   children: React.ReactNode;
 }> = ({ active = false, className = '', children }) => (
   <div
-    className={`shrink-0 items-center gap-0.5 ${
+    className={`shrink-0 items-center gap-0.5 [[data-pointer='coarse']_&]:gap-4 ${
       active ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
     } ${className}`}
   >
@@ -448,7 +448,7 @@ export const ToggleField: React.FC<{
   control: React.ReactNode;
 }> = ({ label, description, control }) => (
   <div className="flex flex-wrap items-center justify-between gap-3">
-    <div className="min-w-0 space-y-0.5">
+    <div className="flex-1 min-w-[200px] space-y-0.5">
       <Text size="sm">{label}</Text>
       {description !== undefined && (
         <Text tone="secondary" size="xs" className="block">

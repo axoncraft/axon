@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BRAND_SLOGAN } from '@axon/ui-core/brand';
 import { latencyText } from '@axon/ui-core/connectionState';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
@@ -47,6 +47,8 @@ export interface MobileSettingsDetailProps {
   windowClass?: MobileWindowClass;
   /** 作为桌面/平板 Master-Detail 右栏嵌出时隐藏返回键。 */
   embedded?: boolean;
+  /** 详情正文内容区是否应按紧凑态布局（分栏右侧窄窗时可能小于全局断点）。 */
+  compactContent?: boolean;
   /** 返回设置分区清单。 */
   onBack: () => void;
   /** 写入远端配置后通知会话输入坞刷新模型目录。 */
@@ -72,6 +74,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   section,
   windowClass = 'compact',
   embedded = false,
+  compactContent,
   onBack,
   onConfigChanged,
   snapshot,
@@ -82,7 +85,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   notificationsEnabled,
   onToggleNotifications,
 }) => {
-  const isCompact = windowClass === 'compact';
+  const isCompact = compactContent ?? windowClass === 'compact';
   const [enterToSendMode, setEnterToSendMode] = useEnterToSendMode();
   const update = useMobileUpdate();
   const [config, setConfig] = useState<ConfigReadResult | null>(null);
@@ -97,13 +100,16 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
     'granted' | 'denied' | undefined
   >(undefined);
 
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
   useEffect(() => {
     if (embedded) return undefined;
     return registerBackHandler(() => {
-      onBack();
+      onBackRef.current();
       return true;
     });
-  }, [embedded, onBack]);
+  }, [embedded]);
 
   const spec = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0];
   const needsConfig = PREFIX_SETTINGS_SECTIONS.has(section) || section === 'models';

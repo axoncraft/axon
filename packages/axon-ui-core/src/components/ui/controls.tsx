@@ -191,7 +191,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
         {...rest}
       />
       {onClear !== undefined && (
-        <IconButton label="清空" className="w-6 h-6 -mr-1" onClick={onClear}>
+        <IconButton label="清空" className="axon-hit-y w-6 h-6 -mr-1" onClick={onClear}>
           <CloseIcon size={13} />
         </IconButton>
       )}
@@ -256,7 +256,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         aria-label={`${label} 减少`}
         disabled={!canDecrease}
         onClick={() => onChange(clamp(value - step))}
-        className="axon-touch-target shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
+        className="axon-touch-target axon-hit-y shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
       >
         −
       </button>
@@ -291,7 +291,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         aria-label={`${label} 增加`}
         disabled={!canIncrease}
         onClick={() => onChange(clamp(value + step))}
-        className="axon-touch-target shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
+        className="axon-touch-target axon-hit-y shrink-0 w-7 h-full flex items-center justify-center text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:cursor-not-allowed"
       >
         +
       </button>

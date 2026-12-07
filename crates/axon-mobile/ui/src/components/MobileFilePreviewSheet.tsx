@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ipc from '@axon/ui-core/ipc';
 import { changedFilesOf, type TurnState } from '@axon/ui-core/conversation/transcript';
 import { addressPath, fileAddress, parseChangesAddress, parseChoiceAddress } from '@axon/ui-core/railAddress';
@@ -80,6 +80,7 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   const [imageData, setImageData] = useState<{ mime: string; base64: string } | null>(null);
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>('rendered');
   const [revision, setRevision] = useState(0);
+  const requestSerialRef = useRef(0);
 
   const choice = useMemo(() => (address ? parseChoiceAddress(address) : null), [address]);
   const changes = useMemo(() => (address ? parseChangesAddress(address) : null), [address]);
@@ -95,7 +96,15 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
     targetPath !== null && workspaceRoot === null && !isAbsoluteReference(targetPath);
 
   const loadTarget = useCallback(async () => {
-    if (targetPath === null || needsWorkspace) return;
+    const serial = ++requestSerialRef.current;
+    if (targetPath === null || needsWorkspace) {
+      setLoading(false);
+      setError(null);
+      setDirectoryRoot(null);
+      setTextData(null);
+      setImageData(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     setDirectoryRoot(null);
@@ -105,25 +114,31 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
     const base = workspaceRoot ?? '';
     try {
       const stat = await ipc.statWorkspacePath(base, targetPath).catch(() => null);
+      if (serial !== requestSerialRef.current) return;
       if (stat?.is_dir) {
         setDirectoryRoot(stat.absolute_path);
         return;
       }
       if (isImage) {
         const bytes = await ipc.readWorkspaceBytes(base, targetPath);
+        if (serial !== requestSerialRef.current) return;
         setImageData({ mime: bytes.mime, base64: bytes.data_base64 });
         return;
       }
       const file = await ipc.readWorkspaceFile(base, targetPath);
+      if (serial !== requestSerialRef.current) return;
       if (file.binary) {
         setError('该文件为二进制格式，移动端暂不支持文本预览');
         return;
       }
       setTextData({ text: file.content, truncated: file.truncated });
     } catch (caught: unknown) {
+      if (serial !== requestSerialRef.current) return;
       setError(caught instanceof Error ? caught.message : '读取远端文件失败');
     } finally {
-      setLoading(false);
+      if (serial === requestSerialRef.current) {
+        setLoading(false);
+      }
     }
   }, [isImage, needsWorkspace, targetPath, workspaceRoot]);
 

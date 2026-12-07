@@ -48,8 +48,17 @@ class MainActivity : TauriActivity() {
         val isGestureNav = AxonNativeUi.isGestureNavigation(this) ||
           gestures.left > bars.left ||
           gestures.right > bars.right
-        val rootWidthPx = if (view.width > 0) view.width else resources.displayMetrics.widthPixels
-        val rootHeightPx = if (view.height > 0) view.height else resources.displayMetrics.heightPixels
+        val decor = window?.decorView
+        val rootWidthPx = when {
+          decor != null && decor.width > 0 -> decor.width
+          view.width > 0 -> view.width
+          else -> resources.displayMetrics.widthPixels
+        }
+        val rootHeightPx = when {
+          decor != null && decor.height > 0 -> decor.height
+          view.height > 0 -> view.height
+          else -> resources.displayMetrics.heightPixels
+        }
         val snapshot = AxonNativeUi.NativeInsetsSnapshot(
           safeTop = bars.top / density,
           safeRight = bars.right / density,
@@ -122,13 +131,15 @@ class MainActivity : TauriActivity() {
 
   private fun dispatchNativeInsets(insetsJson: String? = AxonNativeUi.latestNativeInsetsJson()) {
     val webView = mainWebView ?: return
-    val payload = insetsJson ?: return
     val capsJson = AxonNativeUi.deviceCapabilities(this)
+    val shouldPushInsetsOnly = insetsJson != null && !capsJson.contains("\"insets\":{")
     webView.post {
-      webView.evaluateJavascript(
-        "(function(){ if (window.__axonUpdateNativeInsets) { window.__axonUpdateNativeInsets($payload); } if (window.__axonUpdateDeviceCapabilities) { window.__axonUpdateDeviceCapabilities($capsJson); } })()",
-        null,
-      )
+      val script = if (shouldPushInsetsOnly) {
+        "(function(){ if (window.__axonUpdateNativeInsets) { window.__axonUpdateNativeInsets($insetsJson); } if (window.__axonUpdateDeviceCapabilities) { window.__axonUpdateDeviceCapabilities($capsJson); } })()"
+      } else {
+        "(function(){ if (window.__axonUpdateDeviceCapabilities) { window.__axonUpdateDeviceCapabilities($capsJson); } })()"
+      }
+      webView.evaluateJavascript(script, null)
     }
   }
 

@@ -186,14 +186,37 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
     paintSlots(state.current);
   }, [activeIndex, records.length, ensureAnimationLoop, paintSlots, reduced]);
 
-  // 卸载时清理 rAF 与磁吸定时器。
+  // 卸载及切入降级态时清理 rAF 与磁吸定时器；切回 3D 态时同步目标刻度防跳变。
   useEffect(() => {
     const state = physicsRef.current;
+    if (reduced) {
+      if (state.rafId !== 0) {
+        window.cancelAnimationFrame(state.rafId);
+        state.rafId = 0;
+      }
+      if (state.snapTimer !== null) {
+        window.clearTimeout(state.snapTimer);
+        state.snapTimer = null;
+      }
+    } else {
+      const last = Math.max(recordsLengthRef.current - 1, 0);
+      const synced = Math.min(Math.max(activeIndexRef.current, 0), last);
+      state.current = synced;
+      state.target = synced;
+      state.velocity = 0;
+      paintSlots(synced);
+    }
     return () => {
-      if (state.rafId !== 0) window.cancelAnimationFrame(state.rafId);
-      if (state.snapTimer !== null) window.clearTimeout(state.snapTimer);
+      if (state.rafId !== 0) {
+        window.cancelAnimationFrame(state.rafId);
+        state.rafId = 0;
+      }
+      if (state.snapTimer !== null) {
+        window.clearTimeout(state.snapTimer);
+        state.snapTimer = null;
+      }
     };
-  }, []);
+  }, [reduced, paintSlots]);
 
   // 连续滚轮与触控板跟手控制 + 停滑磁吸归位。
   // 连续滚轮与触控板跟手控制 + 停滑磁吸归位。移动端没有 wheel 事件，
@@ -265,13 +288,15 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
       const deltaY = lastTouchY - currentY;
       lastTouchY = currentY;
       if (deltaY === 0) return;
+      const state = physicsRef.current;
       const maxIndex = Math.max(0, recordsLengthRef.current - 1);
-      const atTop = activeIndexRef.current <= 0 && deltaY < 0;
-      const atBottom = activeIndexRef.current >= maxIndex && deltaY > 0;
+      const atTop = state.target <= 0.001 && activeIndexRef.current <= 0 && deltaY < 0;
+      const atBottom =
+        state.target >= maxIndex - 0.001 && activeIndexRef.current >= maxIndex && deltaY > 0;
       if (atTop || atBottom) {
         return;
       }
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
       advanceByPixels(deltaY);
     };
     const onTouchEnd = () => {
@@ -351,6 +376,13 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
             </div>
           </div>
         ))}
+        {loadingMore && (
+          <div className="py-2 text-center">
+            <Text tone="tertiary" size="xs" className="shimmer-text-active">
+              正在加载更早的记忆
+            </Text>
+          </div>
+        )}
       </div>
     );
   }
@@ -490,7 +522,9 @@ const WheelRow: React.FC<WheelRowProps> = ({ record, active, actions }) => {
         )}
       </div>
       {actions !== null && (
-        <div className="confirm-pop shrink-0 flex items-center gap-0.5 pl-1">{actions}</div>
+        <div className="confirm-pop shrink-0 flex items-center gap-0.5 [[data-pointer='coarse']_&]:gap-4 pl-1">
+          {actions}
+        </div>
       )}
     </div>
   );

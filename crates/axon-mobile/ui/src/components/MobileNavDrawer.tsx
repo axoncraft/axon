@@ -92,13 +92,23 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   const [workspaceAction, setWorkspaceAction] = useState<WorkspaceItem | null>(null);
   const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>('hide');
   const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
 
   const clearLongPress = (): void => {
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+    longPressOriginRef.current = null;
   };
+
+  React.useEffect(() => () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
 
   const openSessionSheet = (ws: WorkspaceItem, session: SessionItem): void => {
     triggerHaptic('long_press');
@@ -396,39 +406,58 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                 </Text>
               ) : (
                 shownSessions.map((session) => (
-                  <div
-                    key={session.id}
-                    className="flex items-center gap-1"
-                    onPointerDown={() => {
-                      clearLongPress();
-                      longPressTimerRef.current = window.setTimeout(
-                        () => openSessionSheet(ws, session),
-                        500,
-                      );
-                    }}
-                    onPointerUp={clearLongPress}
-                    onPointerCancel={clearLongPress}
-                  >
-                    <ListRow
-                      selected={selectedSessionId === session.id}
-                      className="flex-1 min-w-0 min-h-[44px]"
-                      onClick={() => {
-                        onSelectSession(ws, session);
-                        onSelectSection('chat');
-                        onCloseDrawer?.();
+                  <div key={session.id} className="flex items-center gap-1">
+                    <div
+                      className="flex-1 min-w-0"
+                      onPointerDown={(event) => {
+                        clearLongPress();
+                        longPressFiredRef.current = false;
+                        longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          longPressTimerRef.current = null;
+                          longPressFiredRef.current = true;
+                          openSessionSheet(ws, session);
+                        }, 500);
                       }}
+                      onPointerMove={(event) => {
+                        const origin = longPressOriginRef.current;
+                        if (origin === null) return;
+                        if (
+                          Math.abs(event.clientX - origin.x) > 8 ||
+                          Math.abs(event.clientY - origin.y) > 8
+                        ) {
+                          clearLongPress();
+                        }
+                      }}
+                      onPointerUp={clearLongPress}
+                      onPointerCancel={clearLongPress}
+                      onPointerLeave={clearLongPress}
                     >
-                      <StateDot state={session.running ? 'ongoing' : 'idle'} />
-                      <Text
-                        size="sm"
-                        tone={session.archived ? 'secondary' : 'primary'}
-                        className="flex-1 min-w-0 truncate"
+                      <ListRow
+                        selected={selectedSessionId === session.id}
+                        className="w-full min-h-[44px]"
+                        onClick={() => {
+                          if (longPressFiredRef.current) {
+                            longPressFiredRef.current = false;
+                            return;
+                          }
+                          onSelectSession(ws, session);
+                          onSelectSection('chat');
+                          onCloseDrawer?.();
+                        }}
                       >
-                        {session.title}
-                      </Text>
-                      {session.archived && <Chip className="shrink-0">已归档</Chip>}
-                      {session.pinned && <PinFillIcon size={12} />}
-                    </ListRow>
+                        <StateDot state={session.running ? 'ongoing' : 'idle'} />
+                        <Text
+                          size="sm"
+                          tone={session.archived ? 'secondary' : 'primary'}
+                          className="flex-1 min-w-0 truncate"
+                        >
+                          {session.title}
+                        </Text>
+                        {session.archived && <Chip className="shrink-0">已归档</Chip>}
+                        {session.pinned && <PinFillIcon size={12} />}
+                      </ListRow>
+                    </div>
                     <IconButton
                       label={`管理会话 ${session.title}`}
                       className="min-w-[44px] min-h-[44px] shrink-0"

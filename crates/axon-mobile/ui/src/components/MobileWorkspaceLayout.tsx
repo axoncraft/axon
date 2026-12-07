@@ -149,7 +149,6 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
       {...swipeHandlers}
       className="flex-1 min-h-0 flex bg-sidebar relative overflow-clip"
       style={{
-        height: 'var(--app-viewport-height, 100dvh)',
         paddingTop: 'var(--safe-top)',
         paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
         paddingLeft: 'var(--safe-left)',
@@ -202,7 +201,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           }
           showSessionBadges={section === 'chat' && isConnected}
           showRefresh={!isConnected || (section !== 'chat' && section !== 'settings')}
-          inSessionDetail={chatMeta.inSessionDetail}
+          inSessionDetail={section === 'chat' && isConnected && chatMeta.inSessionDetail}
           goalCount={chatMeta.goalCount}
           subagentCount={chatMeta.subagentCount}
           jobCount={chatMeta.jobCount}

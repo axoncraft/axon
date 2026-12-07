@@ -111,6 +111,7 @@ export const MobileMetricsBar: React.FC<MobileMetricsBarProps> = ({
 
   useEffect(() => {
     openSheetHook?.(() => setSheetOpen(true));
+    return () => openSheetHook?.(() => {});
   }, [openSheetHook]);
 
   useEffect(() => {

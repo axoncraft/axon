@@ -78,6 +78,7 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
   const menuRef = React.useRef<HTMLDivElement>(null);
   const viewportRef = React.useRef<HTMLDivElement>(null);
   const touchTapRef = React.useRef<{ index: number; x: number; y: number } | null>(null);
+  const handledPointerRef = React.useRef(false);
   const [geometry, setGeometry] = React.useState<MenuGeometry | null>(null);
 
   /*
@@ -90,12 +91,13 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
     const measure = () => {
       const rect = anchor.getBoundingClientRect();
       const vv = window.visualViewport;
-      const vpHeight = vv ? vv.height : window.innerHeight;
-      const available = Math.min(vpHeight, rect.top) - MENU_ANCHOR_GAP - VIEWPORT_MARGIN;
+      const offsetTop = vv ? vv.offsetTop : 0;
+      const layoutBottom = window.innerHeight - rect.top + MENU_ANCHOR_GAP;
+      const available = rect.top - offsetTop - MENU_ANCHOR_GAP - VIEWPORT_MARGIN;
       setGeometry({
         left: rect.left,
         width: rect.width,
-        bottom: Math.max(8, vpHeight - rect.top + MENU_ANCHOR_GAP),
+        bottom: Math.max(8, layoutBottom),
         maxHeight: Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, available)),
       });
     };
@@ -182,9 +184,11 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
               event.preventDefault();
             }}
             onPointerDown={(event) => {
+              handledPointerRef.current = false;
               if (event.pointerType === 'mouse') {
                 event.preventDefault();
                 touchTapRef.current = null;
+                handledPointerRef.current = true;
                 onAccept(index);
                 return;
               }
@@ -195,11 +199,21 @@ export const ComposerCandidateMenu: React.FC<ComposerCandidateMenuProps> = ({
               touchTapRef.current = null;
               if (event.pointerType === 'mouse' || tap === null || tap.index !== index) return;
               if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 8) {
+                event.preventDefault();
+                handledPointerRef.current = true;
                 onAccept(index);
               }
             }}
             onPointerCancel={() => {
               touchTapRef.current = null;
+              handledPointerRef.current = false;
+            }}
+            onClick={() => {
+              if (handledPointerRef.current) {
+                handledPointerRef.current = false;
+                return;
+              }
+              onAccept(index);
             }}
             // 用 mousemove 而不是 mouseenter：真的动了指针才换高亮，
             // 键盘滚动时停在原地的指针不会把选中项抢回去。

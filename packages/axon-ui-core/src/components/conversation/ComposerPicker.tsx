@@ -5,6 +5,7 @@ import { modelNameOnly } from '../../conversation/format';
 import { REASONING_EFFORTS } from '../../conversation/reasoningEffort';
 import { IconButton } from '../ui/controls';
 import { Dropdown, MenuItem, MenuLabel } from '../ui/overlays';
+import { useFocusTrap } from '../ui/useFocusTrap';
 
 /*
  * 输入坞右下角的模型与推理等级切换器。
@@ -135,13 +136,44 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [draggingSheet, setDraggingSheet] = useState(false);
+  const [useCompactSheet, setUseCompactSheet] = useState<boolean>(() => shouldUseCompactSheet(mobile));
   const dragStartYRef = useRef<number | null>(null);
+  const dragOffsetYRef = useRef(0);
+  const sheetRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const sync = (): void => {
+      const next = shouldUseCompactSheet(mobile);
+      setUseCompactSheet(next);
+      if (!next) {
+        setSheetOpen(false);
+      }
+    };
+    sync();
+    if (typeof window === 'undefined') return undefined;
+    window.addEventListener('resize', sync);
+    const observer =
+      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+        ? new MutationObserver(sync)
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-layout-class', 'data-short-viewport'],
+    });
+    return () => {
+      window.removeEventListener('resize', sync);
+      observer?.disconnect();
+    };
+  }, [mobile]);
+
+  useFocusTrap(sheetRef, useCompactSheet && sheetOpen);
 
   useEffect(() => {
     if (!sheetOpen) {
       setDragOffsetY(0);
       setDraggingSheet(false);
       dragStartYRef.current = null;
+      dragOffsetYRef.current = 0;
       return undefined;
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -155,30 +187,37 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
   }, [sheetOpen]);
 
   const handleSheetDragStart = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!event.isPrimary) return;
     if ((event.target as HTMLElement | null)?.closest('button') !== null) return;
     dragStartYRef.current = event.clientY;
+    dragOffsetYRef.current = 0;
     setDraggingSheet(true);
     setDragOffsetY(0);
+    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handleSheetDragMove = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (dragStartYRef.current === null) return;
-    const delta = event.clientY - dragStartYRef.current;
-    setDragOffsetY(delta > 0 ? delta : 0);
+    const delta = Math.max(0, event.clientY - dragStartYRef.current);
+    dragOffsetYRef.current = delta;
+    setDragOffsetY(delta);
   };
 
-  const handleSheetDragEnd = (): void => {
+  const handleSheetDragEnd = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (dragStartYRef.current === null) return;
-    const dismissed = dragOffsetY > 72;
+    const dismissed =
+      dragOffsetYRef.current > 72 || event.clientY - dragStartYRef.current > 72;
     dragStartYRef.current = null;
+    dragOffsetYRef.current = 0;
     setDraggingSheet(false);
     setDragOffsetY(0);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     if (dismissed) {
       setSheetOpen(false);
     }
   };
-
-  const useCompactSheet = shouldUseCompactSheet(mobile);
 
   if (useCompactSheet) {
     return (
@@ -214,9 +253,11 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
                 className="overlay-scrim-in fixed inset-x-0 top-0 bg-scrim"
               />
               <section
+                ref={sheetRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label="选择模型与推理等级"
+                tabIndex={-1}
                 style={{
                   transform: `translateY(${dragOffsetY}px)`,
                   transition: draggingSheet ? 'none' : 'transform 200ms var(--ease-spring-smooth)',
@@ -224,7 +265,7 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
                     'min(82dvh, calc(var(--app-viewport-height, 100dvh) - var(--safe-top) - 16px))',
                   paddingBottom: 'calc(16px + var(--effective-safe-bottom, var(--safe-bottom)))',
                 }}
-                className="overlay-panel-in relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip"
+                className="relative z-10 w-full max-w-xl flex flex-col bg-surface rounded-t-[20px] shadow-panel hairline-t border-border-hairline overflow-clip focus:outline-none"
               >
                 <div
                   onPointerDown={handleSheetDragStart}
@@ -322,6 +363,7 @@ export const ComposerPicker: React.FC<ComposerPickerProps> = ({
       align="end"
       placement="above"
       closeOnSelect
+      className="max-w-full min-w-0"
       /*
        * 整块卡片不再自己滚：滚动交给两列各自承担，卡片高度只由最高的一列决定，
        * 向上展开时不会被窗口下缘夹取。

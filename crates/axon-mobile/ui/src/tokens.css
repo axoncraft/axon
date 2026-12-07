@@ -6,8 +6,9 @@
   --keyboard-inset: 0px;
 }
 
-.mobile-shell {
+#root.mobile-shell {
   height: var(--app-viewport-height, 100dvh);
+  overflow: clip;
 }
 
 /* 移动端禁止 Web 浏览器常见默认行为（双击缩放、长按呼出菜单、整页弹性溢出）。 */

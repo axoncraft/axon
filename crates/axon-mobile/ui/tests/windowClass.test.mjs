@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyWindow, resolveViewportState } from '../src/layout/windowClass.ts';
+import {
+  classifyWindow,
+  resolveClassificationHeight,
+  resolveViewportState,
+} from '../src/layout/windowClass.ts';
 
 test('竖屏手机宽度一律归入 compact', () => {
   assert.equal(classifyWindow(375, 667), 'compact');
@@ -81,4 +85,19 @@ test('五态视口解析：平板竖屏、横屏及外设键鼠模态动态切�
   });
   assert.equal(desktopPointer.pointerModality, 'fine');
   assert.equal(desktopPointer.hasPhysicalKeyboard, true);
+});
+
+test('软键盘弹起压缩 innerHeight 时，优先按未压缩基准高度保持窗口分级与方向稳定', () => {
+  const tabletPortrait = resolveClassificationHeight(834, 420, 1194, true, { width: 834, height: 1194 });
+  assert.equal(tabletPortrait.height, 1194);
+  const tabletState = resolveViewportState({ width: 834, height: tabletPortrait.height });
+  assert.equal(tabletState.windowClass, 'medium');
+  assert.equal(tabletState.orientation, 'portrait');
+  assert.equal(tabletState.shortViewport, false);
+
+  const phoneFallback = resolveClassificationHeight(412, 390, null, true, { width: 412, height: 860 });
+  assert.equal(phoneFallback.height, 860);
+  const phoneState = resolveViewportState({ width: 412, height: phoneFallback.height });
+  assert.equal(phoneState.shortViewport, false);
+  assert.equal(phoneState.orientation, 'portrait');
 });

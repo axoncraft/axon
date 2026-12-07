@@ -341,7 +341,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ connected, mobile = fals
           </Panel>
 
           <div className={mobile ? 'space-y-2' : 'flex flex-wrap items-center justify-between gap-3'}>
-            <div className={mobile ? '-mx-1 overflow-x-auto px-1 pb-1 scroll-visible' : ''}>
+            <div className={mobile ? '-mx-1 overflow-x-auto px-1 py-2 -my-2 scroll-visible' : ''}>
               <SegmentedControl
                 label="记忆类型"
                 options={kindOptions}

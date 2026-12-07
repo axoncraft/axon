@@ -256,6 +256,7 @@
 - [ ] 遮罩不得动画化 `backdrop-filter` 模糊半径。
 - [ ] `tokens.css` 必须包含 `.disable-transitions` 主题瞬切锁。
 - [ ] 两套主题的 WCAG AA 对比度实算全绿。
+- [ ] 移动端源码零硬编码十六进制色字面量与零 `@media (max-width: 767px)` 媒体查询断点。
 
 真机验收：
 

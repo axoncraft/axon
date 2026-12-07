@@ -1,4 +1,5 @@
 import type { ConnectionFact } from '@axon/ui-core/connectionState';
+import type { ViewportInsetsState } from '../layout/useViewportInsets';
 import type { MobileWindowClass, ViewportState } from '../layout/windowClass';
 
 /*
@@ -15,6 +16,8 @@ export interface MobileWorkspaceHomeProps {
   windowClass: MobileWindowClass;
   /** 完整五态与外设视口状态（未传时按 windowClass 兜底）。 */
   viewportState?: ViewportState;
+  /** 由根壳层统一订阅的安全区、软键盘与输入法状态。 */
+  viewportInsets?: ViewportInsetsState;
   /** 切换到新增连接建档页面。 */
   onOpenConnect: () => void;
 }

@@ -173,6 +173,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   /* 整页重开交给宿主：顶栏刷新键与「回到前台」共用，回调始终读最新控制器。 */
   useEffect(() => {
     reloadSessionHook?.(() => conversationRef.current.reloadSession());
+    return () => reloadSessionHook?.(() => {});
   }, [reloadSessionHook]);
 
   const actions = useConversationActionsValue(

@@ -23,6 +23,23 @@ const deviceCapabilitiesListeners = new Set<(caps: MobileDeviceCapabilities) => 
 let latestNativeInsets: NativeInsetsPayload | null = null;
 let latestDeviceCapabilities: MobileDeviceCapabilities | null = null;
 
+function insetsEqual(a: NativeInsetsPayload | null, b: NativeInsetsPayload | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.safeTop === b.safeTop &&
+    a.safeRight === b.safeRight &&
+    a.safeBottom === b.safeBottom &&
+    a.safeLeft === b.safeLeft &&
+    a.imeBottom === b.imeBottom &&
+    a.gestureLeft === b.gestureLeft &&
+    a.gestureRight === b.gestureRight &&
+    a.navMode === b.navMode &&
+    a.rootWidth === b.rootWidth &&
+    a.rootHeight === b.rootHeight
+  );
+}
+
 /** 同步 Android 顶部状态栏与底部导航栏图标极性（纸白用深色图标，黑曜石用浅色图标）。 */
 export function syncSystemBars(dark: boolean): void {
   void invoke('mobile_sync_system_bars', { dark }).catch(() => {
@@ -141,12 +158,17 @@ export function registerNativeInsetsHandler(
 /** 派发原生硬件键盘与导航模式探测结果。 */
 export function dispatchDeviceCapabilities(caps: MobileDeviceCapabilities): void {
   latestDeviceCapabilities = caps;
-  if (caps.insets !== null) {
+  if (caps.insets !== null && !insetsEqual(caps.insets, latestNativeInsets)) {
     dispatchNativeInsets(caps.insets);
   }
   for (const listener of deviceCapabilitiesListeners) {
     listener(caps);
   }
+}
+
+/** 读取最近一次原生安全区与 IME 高度快照（无宿主数据时返回 null）。 */
+export function readLatestNativeInsets(): NativeInsetsPayload | null {
+  return latestNativeInsets;
 }
 
 /** 注册设备能力变更回调（含外接键盘插拔与系统导航模式变化）。 */
@@ -179,4 +201,12 @@ export async function fetchDeviceCapabilities(): Promise<MobileDeviceCapabilitie
   } catch {
     return null;
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.__axonHandleBack = dispatchMobileBack;
+  window.__axonOnAppBackground = dispatchAppBackground;
+  window.__axonOnNewIntent = dispatchNewIntent;
+  window.__axonUpdateNativeInsets = dispatchNativeInsets;
+  window.__axonUpdateDeviceCapabilities = dispatchDeviceCapabilities;
 }

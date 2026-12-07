@@ -1804,7 +1804,7 @@
 
 - **安全区单一数据源**：在 `tokens.css` 的 `:root` 声明 `--safe-top`、`--safe-bottom`、`--safe-left`、`--safe-right`（取 `max(env(safe-area-inset-*), var(--native-safe-*, 0px))`），以及 `--app-viewport-height`、`--effective-safe-bottom`。移动端宿主仅透传 Insets 数据而不额外在原生根视图叠加三边内边距，防止与前端安全区双垫；软键盘弹起时 `--effective-safe-bottom` 自动归零，避免输入坞下方出现空白带。
 - **全面屏返回手势隔离**：Android 手势导航下读取左侧系统返回手势区宽度（`--native-gesture-left`），禁止在系统返回热区内拦截右滑触摸，仅在非横向滚动内容区由明确的水平右滑手势或顶栏按钮触发抽屉。
-- **触控热区令牌**：声明 `--touch-target-min: 44px`。在粗指针环境（`pointer: coarse` / `html[data-pointer='coarse']`）下，可交互按钮、图标按钮、分段控件、开关与列表行通过外扩透明命中区域或最小尺寸确保真实点击热区不小于 `44px x 44px`；细指针桌面或外接鼠标态恢复紧凑密度。
+- **触控热区令牌**：声明 `--touch-target-min: 44px`。在移动宿主粗指针环境（`html[data-pointer='coarse']`）下，可交互按钮、图标按钮、分段控件、开关与列表行通过外扩透明命中区域或最小尺寸确保真实点击热区不小于 `44px x 44px`；细指针桌面或外接鼠标态（`html[data-pointer='fine']`）恢复紧凑密度，避免桌面触摸屏误触发放大与密集按钮热区重叠。
 - **软键盘与中文 IME 防抖**：软键盘弹出时输入坞平滑锚定在视觉视口（`visualViewport`）上方，模态弹窗与候选浮层同步以 `--app-viewport-height` 约束最大高度；输入法组合态（`compositionstart` 至 `compositionend`）期间禁止重新计算输入坞高度，避免折行抖动。
-- **手势隔离与取消 Hover 依赖**：代码块、Diff 视图与宽表格启用独立横向滚动（`touch-action: pan-x`），避免与左滑呼出抽屉手势冲突；悬停样式抑制仅作用于 `@media (hover: none) and (pointer: coarse)`，连接鼠标或触控板时恢复悬停反馈；触屏候选列表通过按压位移阈值区分滑动与点击，时间轮在矮屏横屏（`height < 480px`）与减弱动效下自动降级为纵向滚动列表，竖屏手机保留触控时间轮并在首尾边界放行父级滚动。
+- **手势隔离与取消 Hover 依赖**：代码块、Diff 视图与宽表格启用独立横向滚动（`touch-action: pan-x pan-y`），既不阻断纵向页面滚动，又避免与右滑呼出抽屉手势冲突；悬停样式抑制仅作用于 `@media (hover: none) and (pointer: coarse)`，连接鼠标或触控板时恢复悬停反馈；触屏候选列表通过按压位移阈值区分滑动与点击，时间轮在矮屏横屏（`height < 480px`）与减弱动效下自动降级为纵向滚动列表，竖屏手机保留触控时间轮并在首尾边界放行父级滚动。
 - **平板 / iPad 生产态与外设适配**：支持折叠屏开合、Android 分屏 / 自由窗口、iPad Split View / Slide Over 与 Stage Manager 动态尺寸切换；检测到外接物理键盘或开启外接键盘回车发送偏好时，恢复 `Cmd/Ctrl + K`（打开全局会话搜索）、`Cmd/Ctrl + N`、`Cmd/Ctrl + B`、`Esc` 与 `Enter` 发送等快捷操作。

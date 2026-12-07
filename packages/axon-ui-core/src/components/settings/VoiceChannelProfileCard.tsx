@@ -206,12 +206,12 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
       </ListRow>
 
       {open && (
-        <div className="px-3 py-3 space-y-4 hairline-t border-border-hairline bg-surface">
+        <div className="@container px-3 py-3 space-y-4 hairline-t border-border-hairline bg-surface">
           {error !== null && (
             <Banner tone="danger" icon={<AlertCircleIcon size={13} />} title={error} />
           )}
 
-          <div className="@container grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
             <FormField label="供应商">
               <Select
                 label="语音供应商"
@@ -299,7 +299,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
               高级设置
             </Button>
             {advancedOpen && (
-              <div className="@container mt-2 grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
+              <div className="mt-2 grid grid-cols-1 @[480px]:grid-cols-2 gap-3">
                 <FormField label="优先级">
                   <NumberInput
                     label="供应商优先级"

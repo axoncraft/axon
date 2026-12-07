@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isImeComposingKey } from './useViewportInsets';
 
 export type MobileShortcutAction =
   | 'new-draft'
@@ -73,13 +74,16 @@ export function useMobileShortcuts(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) {
+        return;
+      }
       const action = matchMobileShortcut({
         key: event.key,
         metaKey: event.metaKey,
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
         shiftKey: event.shiftKey,
-        isComposing: composingRef.current || event.isComposing,
+        isComposing: composingRef.current || isImeComposingKey(event),
       });
       if (action === null) {
         return;

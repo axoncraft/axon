@@ -106,7 +106,13 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   }, []);
 
   useEffect(() => {
-    if (section !== 'automation' || !automationDetailOpen || hostWidth >= 780) return undefined;
+    if (section !== 'automation') {
+      setAutomationDetailOpen(false);
+    }
+  }, [section]);
+
+  useEffect(() => {
+    if (section !== 'automation' || !automationDetailOpen || hostWidth >= 808) return undefined;
     return registerBackHandler(() => {
       setAutomationCloseTrigger((value) => value + 1);
       return true;

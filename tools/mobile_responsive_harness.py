@@ -33,6 +33,11 @@ THEMES = ("paper", "obsidian")
 HARNESS_BRIDGE_JS = r"""
 (() => {
   if (window.__TAURI_INTERNALS__) return;
+  if (typeof window.name === 'string' && window.name.startsWith('__AXON_THEME__:')) {
+    try {
+      localStorage.setItem('axon.theme', window.name.slice('__AXON_THEME__:'.length));
+    } catch {}
+  }
   const nowMs = Date.now();
   const sampleProfile = {
     id: 'prof-1',
@@ -433,7 +438,11 @@ HARNESS_BRIDGE_JS = r"""
 
 
 def find_browser() -> str | None:
-    candidates: list[str] = []
+    candidates: list[str] = [
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ]
     for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
         base = os.environ.get(env_key)
         if not base:
@@ -488,7 +497,10 @@ class CdpClient:
             if not chunk:
                 raise RuntimeError("CDP websocket handshake failed")
             buf += chunk
-        self._rx_buf = buf.split(b"\r\n\r\n", 1)[1]
+        header, rest_buf = buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in header.split(b"\r\n", 1)[0]:
+            raise RuntimeError(f"CDP websocket upgrade rejected: {header!r}")
+        self._rx_buf = rest_buf
         self._seq = 0
         self.events: list[dict[str, Any]] = []
 
