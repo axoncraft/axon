@@ -6,22 +6,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 
-class AxonApplication : Application(), DefaultLifecycleObserver {
+class AxonApplication : Application() {
   override fun onCreate() {
     super.onCreate()
     AxonPushNativeBridge.ensureInitialized(this)
     val lifecycle = ProcessLifecycleOwner.get().lifecycle
     val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     AxonPushNativeBridge.setForeground(started)
-    lifecycle.addObserver(this)
-  }
+    lifecycle.addObserver(object : DefaultLifecycleObserver {
+      override fun onStart(owner: LifecycleOwner) {
+        AxonPushNativeBridge.setForeground(true)
+        AxonPushController.onAppForegrounded(this@AxonApplication)
+      }
 
-  override fun onStart(owner: LifecycleOwner) {
-    AxonPushNativeBridge.setForeground(true)
-    AxonPushController.onAppForegrounded(this)
-  }
-
-  override fun onStop(owner: LifecycleOwner) {
-    AxonPushNativeBridge.setForeground(false)
+      override fun onStop(owner: LifecycleOwner) {
+        AxonPushNativeBridge.setForeground(false)
+      }
+    })
   }
 }
