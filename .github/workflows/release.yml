@@ -532,21 +532,9 @@ jobs:
           cargo tauri android build --apk --target aarch64 \
             --config '{"build":{"beforeBuildCommand":""}}'
 
-      # 签名材料走仓库 Secrets。缺任何一项都退化为 unsigned：
-      # 宁可发布一个能装但需用户手动确认的包，也不要让整条发布流水线因为密钥缺失而卡死。
+      # 签名是发布硬门禁：缺任何一项密钥都直接失败。
+      # 一个装不上的 APK 比没有 APK 更糟——0.0.9 就是因为缺密钥静默发布了 unsigned 包。
       - name: 恢复签名密钥
-        shell: bash
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，将发布 unsigned 产物"
-            exit 0
-          fi
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
-
-      - name: 签名并规范命名 APK
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -555,26 +543,44 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少签名密钥 ${name}，拒绝发布无法安装的 unsigned APK"
+              missing=1
+            fi
+          done
+          if [ "${missing}" -ne 0 ]; then
+            exit 1
+          fi
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
+
+      - name: 签名并规范命名 APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          SOURCE=$(find crates/axon-mobile/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          # 只认 release 目录：debug 包自带 debug 签名，混进发布会让用户装到调试版。
+          SOURCE=$(find crates/axon-mobile/gen/android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
           if [ -z "${SOURCE}" ]; then
-            echo "::error::没有找到 APK 产物"
+            echo "::error::没有找到 release APK 产物"
             exit 1
           fi
           TARGET="dist/axon-${VERSION}-aarch64.apk"
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
-            "${APKSIGNER}" sign \
-              --ks "${RUNNER_TEMP}/axon-release.jks" \
-              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
-              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
-              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
-              --out "${TARGET}" "${SOURCE}"
-            "${APKSIGNER}" verify --verbose "${TARGET}"
-          else
-            cp -f "${SOURCE}" "${TARGET}"
-          fi
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          "${APKSIGNER}" sign \
+            --ks "${RUNNER_TEMP}/axon-release.jks" \
+            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+            --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+            --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+            --out "${TARGET}" "${SOURCE}"
+          # 签名后必须自证：v2/v3 任一缺失就中止发布。
+          "${APKSIGNER}" verify --verbose "${TARGET}"
           sha256sum "${TARGET}" | awk '{print $1}' > "${TARGET}.sha256"
           ls -l dist
 
