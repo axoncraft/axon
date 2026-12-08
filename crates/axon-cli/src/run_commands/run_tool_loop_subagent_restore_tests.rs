@@ -186,6 +186,7 @@ fn fixture_request() -> RunRequest {
         steer_inbox: None,
         workspace_files: std::sync::Arc::new(axon_agent_runtime::WorkspaceFileSession::default()),
         auto_compaction_threshold: 0.8,
+        post_turn_compact_threshold_percent: None,
         performance: None,
     }
 }

@@ -347,6 +347,11 @@ impl ProviderRunSubagentExecutor {
             subagent_cancel_tokens: self.environment.subagent_cancel_tokens.clone(),
             steer_inbox: None,
             auto_compaction_threshold: self.environment.config.agent.auto_compaction_threshold,
+            post_turn_compact_threshold_percent: self
+                .environment
+                .config
+                .agent
+                .post_turn_compact_threshold_percent,
             performance,
         }))
     }

@@ -91,6 +91,12 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "agent.max_subagent_active_turns" => Some(ConfigValue::Unsigned(
             u64::try_from(config.agent.max_subagent_active_turns).unwrap_or(u64::MAX),
         )),
+        "agent.post_turn_compact_threshold_percent" => Some(ConfigValue::Unsigned(u64::from(
+            config
+                .agent
+                .post_turn_compact_threshold_percent
+                .unwrap_or(0),
+        ))),
         "channel_balancer.failure_threshold" => Some(ConfigValue::Unsigned(u64::from(
             config.channel_balancer.failure_threshold,
         ))),
@@ -169,6 +175,17 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         }
         "agent.max_subagent_active_turns" => {
             config.agent.max_subagent_active_turns = parse_usize(raw_value)?;
+        }
+        "agent.post_turn_compact_threshold_percent" => {
+            let percent = parse_u32(raw_value)?;
+            if percent > 100 {
+                return Err(AxonError::config_invalid(
+                    "turn 收口压缩阈值必须在 0-100 之间",
+                ));
+            }
+            // 0 与「未配置」同义：都表示关闭，避免 UI 里出现两个等价的关闭态。
+            config.agent.post_turn_compact_threshold_percent =
+                (percent > 0).then(|| u8::try_from(percent).unwrap_or(0));
         }
         "channel_balancer.failure_threshold" => {
             config.channel_balancer.failure_threshold = parse_u32(raw_value)?;

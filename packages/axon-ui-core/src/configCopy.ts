@@ -43,6 +43,7 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
   'agent.log_level': { label: '日志级别', detail: '日志记录详细度' },
   'agent.max_subagent_threads': { label: '子代理线程', detail: '会话内并发上限' },
   'agent.max_subagent_active_turns': { label: '子代理轮次', detail: '同时运行上限' },
+  'agent.post_turn_compact_threshold_percent': { label: '空闲压缩', detail: '回复后自动压缩' },
 
   // 负载均衡
   'channel_balancer.failure_threshold': { label: '熔断阈值', detail: '连续失败次数' },

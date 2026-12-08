@@ -86,6 +86,7 @@ fn fixture_request(current_agent_path: AgentPath) -> RunRequest {
         subagent_cancel_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         steer_inbox: None,
         auto_compaction_threshold: 0.8,
+        post_turn_compact_threshold_percent: None,
         performance: None,
     }
 }

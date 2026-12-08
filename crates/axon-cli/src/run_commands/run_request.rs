@@ -111,6 +111,8 @@ pub(super) struct RunRequest {
     pub(super) user_question_port: Option<Arc<dyn axon_agent_runtime::UserQuestionPort>>,
     /// 循环内自动压缩阈值（占 context_window 的比例）。
     pub(super) auto_compaction_threshold: f64,
+    /// turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。
+    pub(super) post_turn_compact_threshold_percent: Option<u8>,
     pub(super) performance: Option<Arc<dyn TurnPerformanceRecorder>>,
 }
 

@@ -54,3 +54,30 @@ fn fallback_notice_lowers_the_rollover_threshold() {
         "提示已发过就必须由运行时自动换窗"
     );
 }
+
+#[test]
+fn post_turn_compaction_triggers_only_above_window_threshold() {
+    // 30% × 10_000 窗口 = 3_000 触发线。
+    let runtime =
+        WindowRolloverPolicyRuntime::new(policy(1_000)).with_post_turn_compaction(30, 10_000);
+    assert!(
+        !runtime.post_turn_should_compact(None),
+        "没有实测读数时不得触发"
+    );
+    assert!(!runtime.post_turn_should_compact(Some(2_999)));
+    assert!(runtime.post_turn_should_compact(Some(3_000)));
+    assert!(runtime.post_turn_should_compact(Some(9_000)));
+}
+
+#[test]
+fn post_turn_compaction_is_off_by_default_and_with_zero() {
+    let unset = WindowRolloverPolicyRuntime::new(policy(1_000));
+    assert!(!unset.post_turn_should_compact(Some(999_999)));
+
+    let zero = WindowRolloverPolicyRuntime::new(policy(1_000)).with_post_turn_compaction(0, 10_000);
+    assert!(!zero.post_turn_should_compact(Some(999_999)));
+
+    let out_of_range =
+        WindowRolloverPolicyRuntime::new(policy(1_000)).with_post_turn_compaction(101, 10_000);
+    assert!(!out_of_range.post_turn_should_compact(Some(999_999)));
+}

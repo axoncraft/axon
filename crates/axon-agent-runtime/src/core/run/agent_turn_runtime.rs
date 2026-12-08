@@ -514,6 +514,30 @@ impl AgentTurnRuntime {
                     final_history.push(AgentModelMessage::text("assistant", content.clone()));
                     publish_active_window_best_effort(active, &mut final_history);
                 }
+
+                // turn 已收口：按配置阈值提前换窗，让用户离开后的下一次开场就是小上下文。
+                // 判据只用本轮 Provider 实测；换窗失败不影响已完成的 turn。
+                if let Some(active) = compression.as_mut()
+                    && active
+                        .runtime
+                        .post_turn_should_compact(current_context_tokens)
+                {
+                    let mut idle_history = messages.clone();
+                    if !content.trim().is_empty() {
+                        idle_history.push(AgentModelMessage::text("assistant", content.clone()));
+                    }
+                    if matches!(
+                        active.maybe_compress_requested(
+                            &mut idle_history,
+                            current_context_tokens,
+                            turn_id,
+                            &mut turn_events,
+                        ),
+                        CompressionOutcome::Compressed
+                    ) {
+                        publish_active_window_best_effort(active, &mut idle_history);
+                    }
+                }
                 turn_reports.push(AgentTurnIterationReport {
                     turn_id,
                     transport_report: report,

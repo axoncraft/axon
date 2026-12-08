@@ -20,6 +20,9 @@ fn agent_key_detail(key: &str) -> Option<&'static str> {
         "agent.max_subagent_active_turns" => {
             Some("每个 run session 允许同时运行的子代理 turn 数，不能超过线程数。")
         }
+        "agent.post_turn_compact_threshold_percent" => {
+            Some("回复完成后上下文占比超过此值就自动压缩；填 0 关闭。")
+        }
         _ => None,
     }
 }

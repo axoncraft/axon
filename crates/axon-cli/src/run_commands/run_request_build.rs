@@ -162,6 +162,7 @@ impl RunRequest {
             subagent_cancel_tokens: subagents.subagent_cancel_tokens,
             steer_inbox: None,
             auto_compaction_threshold: config.agent.auto_compaction_threshold,
+            post_turn_compact_threshold_percent: config.agent.post_turn_compact_threshold_percent,
             performance,
         }))
     }

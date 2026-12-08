@@ -100,6 +100,7 @@ fn fixture_request_with_executor(subagent_executor: Arc<dyn RunSubagentExecutor>
         subagent_cancel_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         steer_inbox: None,
         auto_compaction_threshold: 0.8,
+        post_turn_compact_threshold_percent: None,
         performance: None,
     }
 }

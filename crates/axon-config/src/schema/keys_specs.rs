@@ -62,6 +62,16 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         depends_on: &["agent.max_subagent_threads"],
     },
     ConfigKeySpec {
+        key: "agent.post_turn_compact_threshold_percent",
+        kind: ConfigValueKind::Unsigned,
+        editable: true,
+        description: "回复完成后自动压缩的上下文占比；0 表示关闭",
+        setup_module: "agent",
+        default_value: "0",
+        options: &[],
+        depends_on: &[],
+    },
+    ConfigKeySpec {
         key: "channel_balancer.failure_threshold",
         kind: ConfigValueKind::Unsigned,
         editable: true,

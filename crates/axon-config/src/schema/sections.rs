@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DEFAULT_AFFINITY_TTL_MS, DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD, DEFAULT_AGENT_LOG_LEVEL,
     DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS, DEFAULT_AGENT_MAX_SUBAGENT_THREADS,
-    DEFAULT_AGENT_REASONING_EFFORT, DEFAULT_BREAKER_COOLDOWN_MS, DEFAULT_BREAKER_FAILURE_THRESHOLD,
-    DEFAULT_GATEWAY_HTTP_BIND,
+    DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT, DEFAULT_AGENT_REASONING_EFFORT,
+    DEFAULT_BREAKER_COOLDOWN_MS, DEFAULT_BREAKER_FAILURE_THRESHOLD, DEFAULT_GATEWAY_HTTP_BIND,
 };
 
 /// Agent 配置。
@@ -25,6 +25,8 @@ pub struct AgentConfig {
     pub max_subagent_active_turns: usize,
     /// 自动压缩触发阈值（context_window 的比例，0.0-1.0）。
     pub auto_compaction_threshold: f64,
+    /// turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。
+    pub post_turn_compact_threshold_percent: Option<u8>,
     /// 日志级别：debug、info、warning、error。
     pub log_level: String,
 }
@@ -43,6 +45,7 @@ impl Default for AgentConfig {
             max_subagent_threads: DEFAULT_AGENT_MAX_SUBAGENT_THREADS,
             max_subagent_active_turns: DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS,
             auto_compaction_threshold: DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD,
+            post_turn_compact_threshold_percent: DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT,
             log_level: DEFAULT_AGENT_LOG_LEVEL.to_owned(),
         }
     }

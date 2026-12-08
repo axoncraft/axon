@@ -44,6 +44,7 @@ Axon 使用以下用户级目录布局：
 | `agent.max_subagent_threads` | 无符号整数 | `>= 1` | `16` |
 | `agent.max_subagent_active_turns` | 无符号整数 | `>= 1` | `16` |
 | `agent.auto_compaction_threshold` | 浮点数 | `0.0..=1.0` | `0.8` |
+| `agent.post_turn_compact_threshold_percent` | 无符号整数（可省略） | `0..=100`；省略或 `0` 表示关闭 | 省略（关闭） |
 | `agent.log_level` | 字符串 | `trace`、`debug`、`info`、`warn`、`error` | `"warn"` |
 
 `agent.default_model` 是**没有更高优先级来源时**的兜底模型：优先级从高到低是「本轮显式模型」→「会话仍在运行时，最近一轮使用的模型」→ `agent.default_model`。本轮显式模型由入口在用户明确选择时随该轮下传（TUI 的 `/model`、桌面输入坞的模型选择器），优先级最高；桌面端还会把输入坞里选过的模型名称与思考强度记进客户端状态文件，新开会话时优先沿用它作为本轮显式模型，模型名称已不在 `[[models]]` 里时整份记录作废、回到配置默认值。未显式选择时，只有**会话仍在运行**（上一轮还没收口）才沿用最近一轮的模型，按模型**名称**匹配启用模型，同名的多条渠道交给渠道均衡重新选择；会话已完成、中断或失败之后再继续，一律从 `agent.default_model` 起步，不再继承历史模型。思考强度同一口径：本轮显式 → 运行中沿用最近一轮 → `agent.reasoning_effort`。
@@ -356,6 +357,8 @@ Provider streaming 的 WebSocket 当前只适用于 OpenAI Responses（`protocol
 换窗提交不再用本地 token 估算复查「新窗口是否仍超线」，只要求自动路径的消息数取得收敛（新窗口消息数少于旧窗口）；窗口体量以 Provider 上报的当前上下文为准。
 
 压缩 replacement history 会先做 Provider 工具历史归一化，再按工具单元分配尾部预算。已结算的 assistant tool call 与对应 tool result 必须整组保留或整组淘汰；活动 tool call 会连同稳定的中止回执保留，并继续由 canonical checkpoint 记录其调用 ID。提交前会拒绝重复 call、孤立 result 或未配对 call，避免把结构损坏的投影发布给 Provider。
+
+`[agent].post_turn_compact_threshold_percent` 控制 **turn 收口后的主动换窗**：本轮拿到最终答复、没有待续工具调用、也没有排队的会话输入时，如果 Provider 实测的当前上下文占模型窗口的比例达到该阈值，就直接执行一次换窗，让用户离开后下一次对话从一个很小的上下文开始。省略默认关闭，`0` 同义于关闭。它与 `auto_compaction_threshold` 分工不同：后者管「请求发出前是否必须换」，前者管「turn 已经结束、用户可能马上离开时要不要提前换掉」。与自动压缩一致，这里只认 Provider 上报的实测 usage，没有实测读数时不触发。换窗失败只记录告警，不改变已完成 turn 的结果。
 
 摘要请求或完整性门禁失败时，Axon 会记录当前模型可见历史的指纹。同一视图不重复发起压缩；Provider 产生新消息、工具回执或其他历史变化后，下一安全 turn 才恢复尝试，避免持续产生相同失败事件。
 

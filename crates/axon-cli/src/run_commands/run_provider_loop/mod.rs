@@ -243,6 +243,7 @@ pub(super) fn run_provider_single_channel(
     })?;
     let rollover_limit_tokens =
         compression_policy.map_or(channel_model.context_window, |policy| policy.trigger_tokens);
+    let post_turn_compact_percent = request.post_turn_compact_threshold_percent;
     let mut rollover = InlineWindowRollover::new(request, progress);
     /*
      * 换窗摘要的来源：只有这一层同时持有「本轮工具回执」和压缩运行时。
@@ -253,10 +254,12 @@ pub(super) fn run_provider_single_channel(
         std::rc::Rc::new(move || tool_receipt_digest::digest_from_receipts(&receipts.borrow()))
     };
     let compression = compression_policy.map(|policy| {
-        WindowRolloverRuntime::new(
-            WindowRolloverPolicyRuntime::new(policy).with_digest_source(digest_source),
-            &mut rollover,
-        )
+        let mut runtime =
+            WindowRolloverPolicyRuntime::new(policy).with_digest_source(digest_source);
+        if let Some(percent) = post_turn_compact_percent {
+            runtime = runtime.with_post_turn_compaction(percent, policy.context_window);
+        }
+        WindowRolloverRuntime::new(runtime, &mut rollover)
     });
     let steer_source = BackgroundJobGuardSteerSource::new(
         ProgressSteerSource::new(turn_inbox, progress),

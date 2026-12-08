@@ -41,6 +41,8 @@ pub const DEFAULT_AGENT_MAX_SUBAGENT_THREADS: usize = 16;
 pub const DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS: usize = 16;
 /// Agent 自动压缩触发阈值（context_window 的比例），默认 0.8 (80%)。
 pub const DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD: f64 = 0.8;
+/// Agent turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。
+pub const DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT: Option<u8> = None;
 /// Agent 默认日志级别；详细日志必须由配置显式开启。
 pub const DEFAULT_AGENT_LOG_LEVEL: &str = "warn";
 /// 日志级别的规范候选值，兼容别名不作为独立选项展示。

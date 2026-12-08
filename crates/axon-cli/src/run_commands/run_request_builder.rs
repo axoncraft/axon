@@ -58,6 +58,8 @@ pub(super) struct RunRequestAssemblyInput {
     pub(super) subagent_cancel_tokens: Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>,
     pub(super) steer_inbox: Option<RunSteerInbox>,
     pub(super) auto_compaction_threshold: f64,
+    /// turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。
+    pub(super) post_turn_compact_threshold_percent: Option<u8>,
     pub(super) performance: Option<Arc<dyn TurnPerformanceRecorder>>,
 }
 
@@ -117,6 +119,7 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
         steer_inbox: input.steer_inbox,
         user_question_port: None,
         auto_compaction_threshold: input.auto_compaction_threshold,
+        post_turn_compact_threshold_percent: input.post_turn_compact_threshold_percent,
         performance: input.performance,
     }
 }

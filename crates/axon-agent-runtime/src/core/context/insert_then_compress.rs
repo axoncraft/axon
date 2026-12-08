@@ -27,6 +27,8 @@ mod completion;
 mod digest;
 #[path = "budget_notice.rs"]
 mod notice;
+#[path = "post_turn_compact.rs"]
+mod post_turn_compact;
 use completion::{
     CompactionCompletionContext, CompactionFailureMetrics, complete_compaction,
     compression_failed_event,
@@ -147,6 +149,8 @@ pub struct WindowRolloverPolicyRuntime {
     digest_source: Option<std::rc::Rc<dyn Fn() -> Option<String>>>,
     /// 下一次换窗要注入的最近动作摘要。
     rollover_digest: Option<String>,
+    /// turn 收口后主动换窗的触发线（token）；None 表示关闭。
+    post_turn_trigger_tokens: Option<u64>,
 }
 
 impl WindowRolloverPolicyRuntime {
@@ -168,6 +172,7 @@ impl WindowRolloverPolicyRuntime {
             last_auto_rollover_failure_tokens: None,
             digest_source: None,
             rollover_digest: None,
+            post_turn_trigger_tokens: None,
         }
     }
 
