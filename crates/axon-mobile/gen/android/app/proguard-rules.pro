@@ -37,3 +37,15 @@
 -keep class com.axon.mobile.AxonPushWorker { *; }
 -keep class com.axon.mobile.AxonBootReceiver { *; }
 -keep class com.axon.mobile.MainActivity { *; }
+
+# WorkManager 的 Room 数据库实现在运行时按类名反射实例化
+# （Class.getDeclaredConstructor 找无参构造）。release 开启 R8 优化后，
+# 未被静态引用的 WorkDatabase_Impl 构造会被裁掉，冷启动时
+# androidx.startup.InitializationProvider 直接抛：
+#   NoSuchMethodException: androidx.work.impl.WorkDatabase_Impl.<init> []
+# 下面几条规则同时保住 Room 生成类与其反射入口。
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keep class * extends androidx.work.ListenableWorker { *; }
+-dontwarn androidx.room.paging.**
