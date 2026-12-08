@@ -6,6 +6,7 @@ import { Select } from '../ui/overlays';
 import { Chip, EmptyState, FormField, Panel, SectionHeading, Text } from '../ui/surfaces';
 import {
   EMPTY_VOICE_MODEL,
+  hasProtocolAsrTables,
   voiceModelIdPlaceholder,
   voiceRoleBadge,
   voiceRoleOptions,
@@ -99,8 +100,12 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
           <div className="divide-hairline divide-border-hairline">
             {models.map((model, index) => {
               const rowId = rowIds[index] ?? `voice-row-fallback-${index}`;
+              const hasTables = hasProtocolAsrTables(model, protocol);
               const showAdvanced =
-                expandedAdvanced[rowId] === true || model.priority !== 0 || model.weight !== 1;
+                expandedAdvanced[rowId] === true ||
+                model.priority !== 0 ||
+                model.weight !== 1 ||
+                hasTables;
               return (
                 <div key={rowId} className="px-3 py-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -167,6 +172,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                             min={-50}
                             max={100}
                             step={5}
+                            integer
                             disabled={disabled}
                             onChange={(next) => patch(index, { speechRate: next })}
                           />
@@ -195,6 +201,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                             label={`产品 ${index + 1} 优先级`}
                             value={model.priority}
                             step={1}
+                            integer
                             disabled={disabled}
                             onChange={(next) => patch(index, { priority: next })}
                           />
@@ -205,10 +212,47 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                             value={model.weight}
                             min={1}
                             step={1}
+                            integer
                             disabled={disabled}
                             onChange={(next) => patch(index, { weight: next })}
                           />
                         </FormField>
+                        {model.role === 'asr' && protocol === 'volcengine-ark-multimodal' && (
+                          <>
+                            <FormField label="热词表 ID">
+                              <Input
+                                value={model.boostingTableId ?? ''}
+                                disabled={disabled}
+                                placeholder="可选，自学习平台热词表 ID"
+                                onChange={(event) =>
+                                  patch(index, { boostingTableId: event.target.value })
+                                }
+                              />
+                            </FormField>
+                            <FormField label="替换词表 ID">
+                              <Input
+                                value={model.correctTableId ?? ''}
+                                disabled={disabled}
+                                placeholder="可选，云端替换纠错表 ID"
+                                onChange={(event) =>
+                                  patch(index, { correctTableId: event.target.value })
+                                }
+                              />
+                            </FormField>
+                          </>
+                        )}
+                        {model.role === 'asr' && protocol === 'dashscope' && (
+                          <FormField label="定制热词 ID" className="col-span-2">
+                            <Input
+                              value={model.vocabularyId ?? ''}
+                              disabled={disabled}
+                              placeholder="可选，百炼定制热词 vocabulary_id"
+                              onChange={(event) =>
+                                patch(index, { vocabularyId: event.target.value })
+                              }
+                            />
+                          </FormField>
+                        )}
                       </div>
                     )}
                   </div>

@@ -203,6 +203,11 @@ pub trait GatewayIngress: Send + Sync {
             "该网关实现不支持语音前脑轮次收口".to_owned(),
         ))
     }
+
+    /// 查询工作区根目录路径（用于语音热词与术语上下文提取）。
+    fn workspace_root(&self, _workspace_id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Adapter 使用的事件出口桥。

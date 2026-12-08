@@ -373,3 +373,103 @@ fn disabled_channels_disable_availability_and_zero_weights_fail_validation() {
         "模型权重为 0 必须拒绝"
     );
 }
+
+#[test]
+fn recognition_options_defaults_backward_compat_and_validation() {
+    let legacy: VoiceConfig = toml::from_str("").expect("空 voice 段应使用默认识别参数");
+    assert!(!legacy.uplink_denoise, "默认关闭本地二次降噪");
+    assert!(legacy.asr_correction, "默认开启轻量纠错");
+    assert_eq!(legacy.end_silence_ms, 1_100);
+    assert!(legacy.hot_words.is_empty());
+
+    let mut cfg = sample_config();
+    cfg.hot_words = vec![
+        "  Axon ".to_owned(),
+        "axon".to_owned(),
+        "Tauri".to_owned(),
+        "   ".to_owned(),
+    ];
+    assert_eq!(cfg.normalized_hot_words(), vec!["Axon", "Tauri"]);
+    assert!(cfg.validate().is_err(), "空热词条目必须校验失败");
+
+    cfg.hot_words = vec!["Axon".to_owned(), "x".repeat(65)];
+    assert!(cfg.validate().is_err(), "超长热词必须校验失败");
+
+    cfg.hot_words = vec!["Axon".to_owned(), "Tauri".to_owned()];
+    cfg.end_silence_ms = 399;
+    assert!(cfg.validate().is_err(), "判停窗口下限 400ms");
+    cfg.end_silence_ms = 3_001;
+    assert!(cfg.validate().is_err(), "判停窗口上限 3000ms");
+    cfg.end_silence_ms = 1_200;
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn upsert_channel_profile_normalizes_asr_table_ids_by_protocol_and_strips_tts_tables() {
+    let mut config = VoiceConfig::default();
+    let channel = VoiceChannelConfig {
+        name: "volc".to_owned(),
+        ..VoiceChannelConfig::default()
+    };
+    let models = vec![
+        VoiceModelConfig {
+            name: "asr-1".to_owned(),
+            id: "doubao-seed-asr-2.0".to_owned(),
+            role: VOICE_ROLE_ASR.to_owned(),
+            boosting_table_id: Some("  boost-123  ".to_owned()),
+            correct_table_id: Some("   ".to_owned()),
+            vocabulary_id: Some(" vocab-x ".to_owned()),
+            ..VoiceModelConfig::default()
+        },
+        VoiceModelConfig {
+            name: "tts-1".to_owned(),
+            id: "seed-tts-2.0".to_owned(),
+            role: VOICE_ROLE_TTS.to_owned(),
+            voice: "speaker-1".to_owned(),
+            boosting_table_id: Some("stale".to_owned()),
+            correct_table_id: Some("stale".to_owned()),
+            vocabulary_id: Some("stale".to_owned()),
+            ..VoiceModelConfig::default()
+        },
+    ];
+    config
+        .upsert_channel_profile(channel, models, None)
+        .expect("保存应成功");
+    assert_eq!(
+        config.models[0].boosting_table_id.as_deref(),
+        Some("boost-123")
+    );
+    assert_eq!(config.models[0].correct_table_id, None);
+    assert_eq!(
+        config.models[0].vocabulary_id, None,
+        "火山协议应清理百炼专用 vocabulary_id"
+    );
+    assert_eq!(config.models[1].boosting_table_id, None);
+    assert_eq!(config.models[1].correct_table_id, None);
+    assert_eq!(config.models[1].vocabulary_id, None);
+
+    // 切换协议到百炼：自动清理火山专用的 boosting/correct 表 ID，仅保留百炼 vocabulary_id。
+    let dashscope = VoiceChannelConfig {
+        name: "volc".to_owned(),
+        protocol: crate::PROVIDER_PROTOCOL_DASHSCOPE.to_owned(),
+        ..VoiceChannelConfig::default()
+    };
+    let switched_models = vec![VoiceModelConfig {
+        name: "asr-1".to_owned(),
+        id: "qwen-audio-3.1-asr-flash-streaming".to_owned(),
+        role: VOICE_ROLE_ASR.to_owned(),
+        boosting_table_id: Some("boost-123".to_owned()),
+        correct_table_id: Some("corr-456".to_owned()),
+        vocabulary_id: Some("  vocab-dash ".to_owned()),
+        ..VoiceModelConfig::default()
+    }];
+    config
+        .upsert_channel_profile(dashscope, switched_models, Some("volc"))
+        .expect("切换为百炼协议应成功");
+    assert_eq!(config.models[0].boosting_table_id, None);
+    assert_eq!(config.models[0].correct_table_id, None);
+    assert_eq!(
+        config.models[0].vocabulary_id.as_deref(),
+        Some("vocab-dash")
+    );
+}

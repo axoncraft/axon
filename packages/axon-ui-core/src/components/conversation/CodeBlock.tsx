@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckIcon, CopyIcon } from '../../icons';
+import { AlertCircleIcon, CheckIcon, CopyIcon } from '../../icons';
 import * as ipc from '../../ipc';
 import { highlightCode, tokenStyle } from './codeHighlight';
 import { MermaidDiagram } from './MermaidDiagram';
@@ -84,6 +84,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
 }) => {
   const [diagramError, setDiagramError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
+  const [copyFailed, setCopyFailed] = React.useState(false);
   const receiptTimer = React.useRef<number | null>(null);
   /*
    * 高亮按帧节流、未闭合围栏先退回纯文本：见 useThrottledHighlight。
@@ -99,14 +100,20 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
   );
 
   const copy = () => {
-    // 复制走原生剪贴板：网页剪贴板要求窗口处于焦点，复制会时灵时不灵。
+    // 复制走原生剪贴板，非桌面端在桥接不可用时自动回退网页剪贴板。
     void ipc.clipboardWriteText(code).then(
       () => {
+        setCopyFailed(false);
         setCopied(true);
         if (receiptTimer.current !== null) window.clearTimeout(receiptTimer.current);
         receiptTimer.current = window.setTimeout(() => setCopied(false), COPY_RECEIPT_MS);
       },
-      () => undefined,
+      () => {
+        setCopied(false);
+        setCopyFailed(true);
+        if (receiptTimer.current !== null) window.clearTimeout(receiptTimer.current);
+        receiptTimer.current = window.setTimeout(() => setCopyFailed(false), COPY_RECEIPT_MS);
+      },
     );
   };
 
@@ -146,14 +153,16 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
         </span>
         <button
           type="button"
-          aria-label={copied ? '已复制代码' : '复制代码'}
-          title={copied ? '已复制' : '复制代码'}
+          aria-label={copyFailed ? '复制代码失败' : copied ? '已复制代码' : '复制代码'}
+          title={copyFailed ? '复制失败，请重试' : copied ? '已复制' : '复制代码'}
           onClick={copy}
-          className={`shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-xs transition-colors duration-100 hover:bg-hover hover:text-text-primary ${
-            copied ? 'text-ok-ink' : 'text-text-tertiary'
+          className={`axon-touch-target shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-xs transition-colors duration-100 hover:bg-hover hover:text-text-primary ${
+            copyFailed ? 'text-danger' : copied ? 'text-ok-ink' : 'text-text-tertiary'
           }`}
         >
-          {copied ? (
+          {copyFailed ? (
+            <AlertCircleIcon size={13} className="confirm-pop" />
+          ) : copied ? (
             <CheckIcon size={13} className="confirm-pop" />
           ) : (
             <CopyIcon size={13} />

@@ -24,6 +24,8 @@ const VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE: &str =
 const VOICE_BACKEND_MODE_HINT_TEMPLATE: &str =
     include_str!("../templates/voice/backend_voice_mode.md");
 const VOICE_HANDOFF_CONTEXT_TEMPLATE: &str = include_str!("../templates/voice/handoff_context.md");
+const VOICE_ASR_CORRECTION_SYSTEM_TEMPLATE: &str =
+    include_str!("../templates/voice/asr_correction_system.md");
 
 /// 语音提示词模板类型，供审计与快照校验使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,8 @@ pub enum VoiceTemplateKind {
     BackendVoiceModeHint,
     /// 前脑委派主会话时附带的近期语音对话近况。
     HandoffContext,
+    /// 语音转写轻量后处理纠错系统提示词。
+    AsrCorrectionSystem,
 }
 
 /// 渲染尾部主会话委派快照的单条描述输入。
@@ -84,6 +88,7 @@ pub fn voice_template_source(kind: VoiceTemplateKind) -> Cow<'static, str> {
         VoiceTemplateKind::AnnouncementQuestion => VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE,
         VoiceTemplateKind::BackendVoiceModeHint => VOICE_BACKEND_MODE_HINT_TEMPLATE,
         VoiceTemplateKind::HandoffContext => VOICE_HANDOFF_CONTEXT_TEMPLATE,
+        VoiceTemplateKind::AsrCorrectionSystem => VOICE_ASR_CORRECTION_SYSTEM_TEMPLATE,
     })
 }
 
@@ -104,17 +109,49 @@ pub fn render_voice_front_brain_system_prompt(persona_instructions: &str) -> Str
     format!("{persona}\n\n{rules}")
 }
 
+/// 渲染语音转写轻量纠错系统提示词。
+#[must_use]
+pub fn render_voice_asr_correction_system_prompt() -> String {
+    normalize_line_endings(VOICE_ASR_CORRECTION_SYSTEM_TEMPLATE.trim())
+}
+
 /// 将当前绑定主会话标识渲染为尾部动态注入上下文；空串返回 `None`。
 #[must_use]
 pub fn render_voice_front_brain_session_context(session_id: &str) -> Option<String> {
+    render_voice_front_brain_session_context_with_terms(session_id, &[])
+}
+
+/// 将当前绑定主会话标识及工作区高频术语渲染为同会话不变的上下文；空串返回 `None`。
+#[must_use]
+pub fn render_voice_front_brain_session_context_with_terms(
+    session_id: &str,
+    terms: &[String],
+) -> Option<String> {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
         return None;
     }
+    let clean_terms: Vec<&str> = terms
+        .iter()
+        .map(|term| term.trim())
+        .filter(|term| !term.is_empty())
+        .take(80)
+        .collect();
+    let terms_block = if clean_terms.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n工作区常见术语（用于同音纠偏）：{}",
+            clean_terms.join("、")
+        )
+    };
     Some(normalize_line_endings(
         render_template(
             VOICE_SESSION_CONTEXT_TEMPLATE,
-            &[("session_id", trimmed.to_owned())],
+            &[
+                ("session_id", trimmed.to_owned()),
+                ("workspace_terms_block", terms_block),
+            ],
         )
         .trim(),
     ))
@@ -287,6 +324,7 @@ mod tests {
             VoiceTemplateKind::AnnouncementQuestion,
             VoiceTemplateKind::BackendVoiceModeHint,
             VoiceTemplateKind::HandoffContext,
+            VoiceTemplateKind::AsrCorrectionSystem,
         ];
         for kind in kinds {
             let source = voice_template_source(kind);
@@ -362,5 +400,13 @@ mod tests {
         assert!(!question.contains("{{ "));
 
         assert!(render_voice_mode_environment_hint().contains("voice_mode: true"));
+        assert!(render_voice_asr_correction_system_prompt().contains("语音转写纠错器"));
+        let ctx_with_terms = render_voice_front_brain_session_context_with_terms(
+            "sess-01",
+            &["Axon".to_owned(), "Tauri".to_owned()],
+        )
+        .expect("带术语的会话上下文");
+        assert!(ctx_with_terms.contains("Axon、Tauri"));
+        assert!(!ctx_with_terms.contains("{{ "));
     }
 }

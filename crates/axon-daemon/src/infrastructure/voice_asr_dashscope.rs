@@ -33,8 +33,8 @@ const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 /// 句尾收口最长等待时长。
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
-/// 句尾静音判停阈值（ms）：开启服务端 VAD 自动断句以支撑免提连续对话。
-const DEFAULT_MAX_SENTENCE_SILENCE_MS: u32 = 800;
+/// 句尾静音判停阈值（ms）：开启服务端 VAD 自动断句并适度放宽以减少句中误断。
+const DEFAULT_MAX_SENTENCE_SILENCE_MS: u32 = 1_100;
 /// 音频输入采样率（Hz）。
 const SAMPLE_RATE: u32 = 16_000;
 
@@ -49,6 +49,10 @@ pub struct DashscopeAsrConfig {
     pub model: String,
     /// 转写语言提示。
     pub language: String,
+    /// 句末静音判停阈值（毫秒）。
+    pub max_sentence_silence_ms: u32,
+    /// 定制热词 ID（可选）。
+    pub vocabulary_id: Option<String>,
 }
 
 impl DashscopeAsrConfig {
@@ -77,7 +81,25 @@ impl DashscopeAsrConfig {
             api_key: token.into(),
             model: model.into().trim().to_owned(),
             language,
+            max_sentence_silence_ms: DEFAULT_MAX_SENTENCE_SILENCE_MS,
+            vocabulary_id: None,
         }
+    }
+
+    /// 覆盖句末静音判停阈值（毫秒）。
+    #[must_use]
+    pub fn with_max_sentence_silence_ms(mut self, max_sentence_silence_ms: u32) -> Self {
+        self.max_sentence_silence_ms = max_sentence_silence_ms;
+        self
+    }
+
+    /// 配置可选的阿里百炼定制热词 `vocabulary_id`。
+    #[must_use]
+    pub fn with_vocabulary_id(mut self, vocabulary_id: Option<String>) -> Self {
+        self.vocabulary_id = vocabulary_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        self
     }
 }
 
@@ -141,7 +163,13 @@ impl DashscopeAsrTransport {
         self.drop_socket();
         let request = build_handshake_request(&self.config.endpoint, &self.config.api_key)?;
         let task_id = Uuid::new_v4().simple().to_string();
-        let run_task = run_task_payload(&task_id, &self.config.model, &self.language);
+        let run_task = run_task_payload(
+            &task_id,
+            &self.config.model,
+            &self.language,
+            self.config.max_sentence_silence_ms,
+            self.config.vocabulary_id.as_deref(),
+        );
         ensure_rustls_crypto_provider();
         let socket = self.runtime.block_on(async {
             let (mut socket, _) =
@@ -490,15 +518,33 @@ fn build_handshake_request(
     Ok(request)
 }
 
-fn run_task_payload(task_id: &str, model: &str, language: &str) -> String {
+fn is_chinese_language(lang: &str) -> bool {
+    let lower = lang.trim().to_ascii_lowercase();
+    lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_")
+}
+
+fn run_task_payload(
+    task_id: &str,
+    model: &str,
+    language: &str,
+    max_sentence_silence_ms: u32,
+    vocabulary_id: Option<&str>,
+) -> String {
     let mut parameters = serde_json::json!({
         "format": "pcm",
         "sample_rate": SAMPLE_RATE,
         "semantic_punctuation_enabled": false,
-        "max_sentence_silence": DEFAULT_MAX_SENTENCE_SILENCE_MS,
+        "disfluency_removal_enabled": true,
+        "max_sentence_silence": max_sentence_silence_ms,
     });
-    if !language.eq_ignore_ascii_case("auto") && !language.trim().is_empty() {
-        parameters["language_hints"] = serde_json::json!([language]);
+    let trimmed_lang = language.trim();
+    if is_chinese_language(trimmed_lang) {
+        parameters["language_hints"] = serde_json::json!(["zh", "en"]);
+    } else if !trimmed_lang.eq_ignore_ascii_case("auto") && !trimmed_lang.is_empty() {
+        parameters["language_hints"] = serde_json::json!([trimmed_lang]);
+    }
+    if let Some(vocab_id) = vocabulary_id.map(str::trim).filter(|s| !s.is_empty()) {
+        parameters["vocabulary_id"] = serde_json::json!(vocab_id);
     }
     serde_json::json!({
         "header": {

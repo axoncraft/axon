@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use axon_config::voice::{
-    DEFAULT_VOICE_PROTOCOL, VOICE_CHANNEL_PROTOCOLS, VOICE_ROLES, describe_voice_error,
+    DEFAULT_ASR_END_SILENCE_MS, DEFAULT_VOICE_PROTOCOL, VOICE_CHANNEL_PROTOCOLS, VOICE_ROLES,
+    describe_voice_error,
 };
 use axon_config::{ConfigLoader, VoiceChannelConfig, VoiceConfig, VoiceModelConfig};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,23 @@ pub struct VoiceModelDto {
     pub priority: i32,
     /// 同优先级模型的权重。
     pub weight: u32,
+    /// 火山引擎云端热词表 ID（仅 asr 使用）。
+    #[serde(default)]
+    pub boosting_table_id: Option<String>,
+    /// 火山引擎云端替换纠错表 ID（仅 asr 使用）。
+    #[serde(default)]
+    pub correct_table_id: Option<String>,
+    /// 阿里百炼定制热词 ID（仅 asr 使用）。
+    #[serde(default)]
+    pub vocabulary_id: Option<String>,
+}
+
+fn default_asr_correction() -> bool {
+    true
+}
+
+fn default_asr_end_silence_ms() -> u32 {
+    DEFAULT_ASR_END_SILENCE_MS
 }
 
 /// 整段语音配置 DTO：读取时附带权威候选清单，写回时忽略只读候选。
@@ -72,6 +90,18 @@ pub struct VoiceConfigDto {
     /// 双脑前脑模型；留空表示自动回退至 `agent.default_model`。
     #[serde(default)]
     pub front_model: Option<String>,
+    /// 用户自定义热词清单。
+    #[serde(default)]
+    pub hot_words: Vec<String>,
+    /// 是否在服务端叠加本地神经降噪。
+    #[serde(default)]
+    pub uplink_denoise: bool,
+    /// 是否启用轻量文本模型进行转写后处理纠错。
+    #[serde(default = "default_asr_correction")]
+    pub asr_correction: bool,
+    /// 句末静音判停窗口（毫秒）。
+    #[serde(default = "default_asr_end_silence_ms")]
+    pub end_silence_ms: u32,
     /// 语音渠道目录。
     pub channels: Vec<VoiceChannelDto>,
     /// 语音模型目录。
@@ -143,6 +173,12 @@ pub struct VoiceModelInput {
     pub priority: i32,
     /// 模型权重。
     pub weight: u32,
+    /// 火山引擎云端热词表 ID（仅 asr 使用）。
+    pub boosting_table_id: Option<String>,
+    /// 火山引擎云端替换纠错表 ID（仅 asr 使用）。
+    pub correct_table_id: Option<String>,
+    /// 阿里百炼定制热词 ID（仅 asr 使用）。
+    pub vocabulary_id: Option<String>,
 }
 
 impl Default for VoiceModelInput {
@@ -156,6 +192,9 @@ impl Default for VoiceModelInput {
             speech_rate: base.speech_rate,
             priority: base.priority,
             weight: base.weight,
+            boosting_table_id: base.boosting_table_id,
+            correct_table_id: base.correct_table_id,
+            vocabulary_id: base.vocabulary_id,
         }
     }
 }
@@ -207,6 +246,10 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
 
     VoiceConfigDto {
         front_model: config.normalized_front_model().map(str::to_owned),
+        hot_words: config.normalized_hot_words(),
+        uplink_denoise: config.uplink_denoise,
+        asr_correction: config.asr_correction,
+        end_silence_ms: config.end_silence_ms,
         channels: config
             .channels
             .iter()
@@ -240,6 +283,9 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
                 speech_rate: model.speech_rate,
                 priority: model.priority,
                 weight: model.weight,
+                boosting_table_id: model.boosting_table_id.clone(),
+                correct_table_id: model.correct_table_id.clone(),
+                vocabulary_id: model.vocabulary_id.clone(),
             })
             .collect(),
         protocols: VOICE_CHANNEL_PROTOCOLS
@@ -252,7 +298,35 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
     }
 }
 
+fn normalize_optional_field(raw: Option<String>) -> Option<String> {
+    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> VoiceConfig {
+    let channels: Vec<VoiceChannelConfig> = input
+        .channels
+        .into_iter()
+        .map(|channel| {
+            let name = channel.name.trim().to_owned();
+            VoiceChannelConfig {
+                api_key: keys.get(&name).cloned().flatten(),
+                name,
+                enabled: channel.enabled,
+                protocol: channel.protocol.trim().to_owned(),
+                base_url: channel.base_url.trim().to_owned(),
+                api_key_env: channel
+                    .api_key_env
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                priority: channel.priority,
+                weight: channel.weight.max(1),
+            }
+        })
+        .collect();
+    let protocols_by_channel: BTreeMap<&str, &str> = channels
+        .iter()
+        .map(|channel| (channel.name.as_str(), channel.protocol.as_str()))
+        .collect();
     VoiceConfig {
         front_model: input
             .front_model
@@ -260,40 +334,42 @@ fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> V
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
-        channels: input
-            .channels
+        hot_words: input
+            .hot_words
             .into_iter()
-            .map(|channel| {
-                let name = channel.name.trim().to_owned();
-                VoiceChannelConfig {
-                    api_key: keys.get(&name).cloned().flatten(),
-                    name,
-                    enabled: channel.enabled,
-                    protocol: channel.protocol.trim().to_owned(),
-                    base_url: channel.base_url.trim().to_owned(),
-                    api_key_env: channel
-                        .api_key_env
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty()),
-                    priority: channel.priority,
-                    weight: channel.weight.max(1),
-                }
-            })
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty())
             .collect(),
+        uplink_denoise: input.uplink_denoise,
+        asr_correction: input.asr_correction,
+        end_silence_ms: input.end_silence_ms,
         models: input
             .models
             .into_iter()
-            .map(|model| VoiceModelConfig {
-                name: model.name.trim().to_owned(),
-                channel: model.channel.trim().to_owned(),
-                id: model.id.trim().to_owned(),
-                role: model.role.trim().to_owned(),
-                voice: model.voice.trim().to_owned(),
-                speech_rate: model.speech_rate,
-                priority: model.priority,
-                weight: model.weight.max(1),
+            .map(|model| {
+                let channel_name = model.channel.trim().to_owned();
+                let protocol = protocols_by_channel
+                    .get(channel_name.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                let mut built = VoiceModelConfig {
+                    name: model.name.trim().to_owned(),
+                    channel: channel_name,
+                    id: model.id.trim().to_owned(),
+                    role: model.role.trim().to_owned(),
+                    voice: model.voice.trim().to_owned(),
+                    speech_rate: model.speech_rate,
+                    priority: model.priority,
+                    weight: model.weight.max(1),
+                    boosting_table_id: normalize_optional_field(model.boosting_table_id),
+                    correct_table_id: normalize_optional_field(model.correct_table_id),
+                    vocabulary_id: normalize_optional_field(model.vocabulary_id),
+                };
+                axon_config::voice::normalize_asr_table_ids_for_protocol(protocol, &mut built);
+                built
             })
             .collect(),
+        channels,
     }
 }
 
@@ -333,7 +409,11 @@ fn build_channel(input: &VoiceChannelInput) -> Result<VoiceChannelConfig, String
     })
 }
 
-fn build_model(input: &VoiceModelInput, channel_name: &str) -> Result<VoiceModelConfig, String> {
+fn build_model(
+    input: &VoiceModelInput,
+    channel_name: &str,
+    channel_protocol: &str,
+) -> Result<VoiceModelConfig, String> {
     let name = input.name.trim();
     if name.is_empty() {
         return Err("语音模型名称不能为空".to_owned());
@@ -343,12 +423,13 @@ fn build_model(input: &VoiceModelInput, channel_name: &str) -> Result<VoiceModel
         return Err(format!("语音模型 {name} 缺少产品 ID 或 Resource-Id"));
     }
     let role = input.role.trim();
-    let (voice, speech_rate) = if role == axon_config::voice::VOICE_ROLE_ASR {
+    let is_asr = role == axon_config::voice::VOICE_ROLE_ASR;
+    let (voice, speech_rate) = if is_asr {
         (String::new(), 0)
     } else {
         (input.voice.trim().to_owned(), input.speech_rate)
     };
-    Ok(VoiceModelConfig {
+    let mut built = VoiceModelConfig {
         name: name.to_owned(),
         channel: channel_name.to_owned(),
         id: id.to_owned(),
@@ -357,7 +438,12 @@ fn build_model(input: &VoiceModelInput, channel_name: &str) -> Result<VoiceModel
         speech_rate,
         priority: input.priority,
         weight: input.weight.max(1),
-    })
+        boosting_table_id: normalize_optional_field(input.boosting_table_id.clone()),
+        correct_table_id: normalize_optional_field(input.correct_table_id.clone()),
+        vocabulary_id: normalize_optional_field(input.vocabulary_id.clone()),
+    };
+    axon_config::voice::normalize_asr_table_ids_for_protocol(channel_protocol, &mut built);
+    Ok(built)
 }
 
 fn upsert_voice_profile_into(
@@ -369,7 +455,7 @@ fn upsert_voice_profile_into(
     let channel = build_channel(&input)?;
     let mut built_models = Vec::with_capacity(models.len());
     for entry in &models {
-        built_models.push(build_model(entry, &channel.name)?);
+        built_models.push(build_model(entry, &channel.name, &channel.protocol)?);
     }
     config
         .voice

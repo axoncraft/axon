@@ -102,12 +102,33 @@ pub struct VoiceSetupCommand {
     /// 产品调度权重（高级选项），同优先级内权重越大越优先（至少为 1）。
     #[arg(long)]
     pub model_weight: Option<u32>,
+    /// 火山引擎云端热词表 ID（仅 asr 使用，传 "none" 清空）。
+    #[arg(long)]
+    pub boosting_table_id: Option<String>,
+    /// 火山引擎云端替换纠错表 ID（仅 asr 使用，传 "none" 清空）。
+    #[arg(long)]
+    pub correct_table_id: Option<String>,
+    /// 阿里百炼定制热词 vocabulary_id（仅 asr 使用，传 "none" 清空）。
+    #[arg(long)]
+    pub vocabulary_id: Option<String>,
     /// 移除指定语音产品。
     #[arg(long)]
     pub remove_model: Option<String>,
     /// 指定语音双脑前脑模型（引用 [[models]] 路由名；传 "none"/"default"/空串恢复自动回退默认模型）。
     #[arg(long)]
     pub front_model: Option<String>,
+    /// 是否在服务端叠加本地神经降噪（true / false）。
+    #[arg(long)]
+    pub uplink_denoise: Option<bool>,
+    /// 是否启用轻量文本模型做语音转写纠错（true / false）。
+    #[arg(long)]
+    pub asr_correction: Option<bool>,
+    /// 云端 ASR 句末静音判停阈值（毫秒，范围 400..=3000）。
+    #[arg(long)]
+    pub end_silence_ms: Option<u32>,
+    /// 用户自定义热词清单，逗号分隔（传 "none" 或空串清空）。
+    #[arg(long)]
+    pub hot_words: Option<String>,
     /// 重置整个 `[voice]` 段为默认值。
     #[arg(long)]
     pub reset: bool,
@@ -137,6 +158,9 @@ impl VoiceSetupCommand {
             || self.rate.is_some()
             || self.model_priority.is_some()
             || self.model_weight.is_some()
+            || self.boosting_table_id.is_some()
+            || self.correct_table_id.is_some()
+            || self.vocabulary_id.is_some()
     }
 
     /// 是否带有任何写入意图。
@@ -148,6 +172,10 @@ impl VoiceSetupCommand {
             || self.model.is_some()
             || self.remove_model.is_some()
             || self.front_model.is_some()
+            || self.uplink_denoise.is_some()
+            || self.asr_correction.is_some()
+            || self.end_silence_ms.is_some()
+            || self.hot_words.is_some()
             || self.has_channel_field_mutation()
             || self.has_model_field_mutation()
     }

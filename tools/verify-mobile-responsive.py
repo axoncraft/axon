@@ -403,6 +403,36 @@ def run_audit() -> int:
                           const sessionOverflow = document.documentElement.scrollWidth > window.innerWidth;
                           const isShort = document.documentElement.dataset.shortViewport === 'true';
                           const isExpanded = document.documentElement.dataset.layoutClass === 'expanded';
+
+                          const codeCopyBtn = document.querySelector('button[aria-label="复制代码"]');
+                          let codeCopyOk = false;
+                          if (codeCopyBtn) {
+                            const r = codeCopyBtn.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0 && getComputedStyle(codeCopyBtn).display !== 'none') {
+                              codeCopyBtn.click();
+                              await sleep(40);
+                              codeCopyOk =
+                                window.__axonLastClipboardText === 'ping -n 3 10.99.0.1' &&
+                                document.querySelector('button[aria-label="已复制代码"]') !== null;
+                            }
+                          }
+
+                          const proseCopyBtn = document.querySelector('button[aria-label="复制正文"]');
+                          let proseCopyOk = false;
+                          if (proseCopyBtn) {
+                            const r = proseCopyBtn.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0 && getComputedStyle(proseCopyBtn).display !== 'none') {
+                              proseCopyBtn.click();
+                              await sleep(40);
+                              proseCopyOk =
+                                typeof window.__axonLastClipboardText === 'string' &&
+                                window.__axonLastClipboardText.includes('已为手机、折叠屏与平板横屏完成五态自适应与右侧停靠面板验证。') &&
+                                window.__axonLastClipboardText.includes('ping -n 3 10.99.0.1') &&
+                                document.querySelector('button[aria-label="已复制正文"]') !== null;
+                            }
+                          }
+
+                          const downloadHiddenOk = document.querySelector('button[aria-label="下载为 Markdown 文件"]') === null;
                           const topMetricsBtn = document.querySelector('header button[aria-label="指标详情"]');
                           const barMetricsBtn = Array.from(document.querySelectorAll('main button')).find((b) => (b.textContent || '').includes('指标详情') && !b.closest('header'));
                           let metricsModalOk = false;
@@ -441,6 +471,9 @@ def run_audit() -> int:
                           return {
                             entered: true,
                             sessionOverflow,
+                            codeCopyOk,
+                            proseCopyOk,
+                            downloadHiddenOk,
                             shortOk: isShort ? (topMetricsBtn !== null && barMetricsBtn === undefined) : (barMetricsBtn !== undefined),
                             metricsModalOk,
                             inspectorOk,
@@ -457,6 +490,9 @@ def run_audit() -> int:
                         if (
                             not sv.get("entered")
                             or sv.get("sessionOverflow")
+                            or not sv.get("codeCopyOk")
+                            or not sv.get("proseCopyOk")
+                            or not sv.get("downloadHiddenOk")
                             or not sv.get("shortOk")
                             or not sv.get("metricsModalOk")
                             or not sv.get("inspectorOk")

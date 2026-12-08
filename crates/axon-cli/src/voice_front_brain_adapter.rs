@@ -21,10 +21,10 @@ use axon_agent_runtime::{
 use axon_client_identity::ClientChannel;
 use axon_config::{AxonConfig, ConfigLoader, REASONING_EFFORT_NONE, ThinkingOffWire};
 use axon_daemon::{
-    FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainRequest, FrontBrainRole,
-    FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput, VoiceFrontBrain,
+    AsrCorrectionRequest, FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainRequest,
+    FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput, VoiceFrontBrain,
     VoiceSessionControl, build_front_brain_system_prompt, format_front_brain_handoff_snapshot,
-    format_front_brain_session_context, front_brain_tools,
+    format_front_brain_session_context_with_terms, front_brain_tools,
 };
 use axon_domain::{ToolCallInput, ToolInputFormat, UserQuestionItem};
 use axon_provider_transport::{
@@ -41,6 +41,8 @@ use crate::run_commands::run_model_routing::{
 use crate::run_commands::run_steer::ActivePrimaryTurnRegistry;
 use crate::user_question::UserQuestionAnswerService;
 
+#[path = "voice_front_brain_correction.rs"]
+mod correction;
 #[path = "voice_front_brain_question.rs"]
 mod question;
 use question::{map_spoken_answer_to_items, resolve_target_question};
@@ -102,6 +104,11 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         };
         ProviderStreamProtocol::from_code(&balanced.provider.protocol).is_ok()
             && provider_has_front_brain_credential(&balanced.provider)
+    }
+
+    fn correct_asr_transcript(&self, request: AsrCorrectionRequest) -> Option<String> {
+        let config = self.current_config();
+        correction::run_asr_correction(&config, request)
     }
 
     fn prewarm(&self, persona_instructions: &str) {
@@ -208,6 +215,7 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         let messages = build_model_messages(
             &static_system,
             &request.session_id,
+            &request.workspace_terms,
             request.checkpoint.as_deref(),
             &request.history,
             &request.user_utterance,
@@ -463,6 +471,7 @@ pub(crate) fn front_brain_reasoning_effort(
 pub(crate) fn build_model_messages(
     static_system_prompt: &str,
     session_id: &str,
+    workspace_terms: &[String],
     checkpoint: Option<&str>,
     history: &[FrontBrainMessage],
     user_utterance: &str,
@@ -471,7 +480,9 @@ pub(crate) fn build_model_messages(
 ) -> Vec<AgentModelMessage> {
     let mut messages = Vec::with_capacity(history.len() + 6);
     messages.push(AgentModelMessage::context("system", static_system_prompt));
-    if let Some(session_ctx) = format_front_brain_session_context(session_id) {
+    if let Some(session_ctx) =
+        format_front_brain_session_context_with_terms(session_id, workspace_terms)
+    {
         messages.push(AgentModelMessage::injected_context("user", session_ctx));
     }
     if let Some(summary) = checkpoint.map(str::trim).filter(|value| !value.is_empty()) {

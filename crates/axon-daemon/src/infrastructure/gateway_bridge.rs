@@ -344,6 +344,10 @@ where
     ) -> Result<(), GatewayKernelError> {
         self.complete_voice_front_turn_inner(session_id, interaction_id, final_text)
     }
+
+    fn workspace_root(&self, workspace_id: &str) -> Option<String> {
+        self.workspace_root_inner(workspace_id)
+    }
 }
 
 impl<S, C> DaemonGatewayBridge<S, C>
@@ -662,10 +666,6 @@ fn ingress_rejected(error: ExternalEventIngressError) -> GatewayKernelError {
     }
 }
 
-/// 根目录归一：统一分隔符并去掉尾部分隔符。
-///
-/// 只做路径形态归一，不解析符号链接，也不做大小写折叠：注册表里的根目录来自
-/// `WorkspaceResolver` 的规范化结果，两侧同源才谈得上「精确匹配」。
 /// 根目录归一：统一分隔符并去掉尾部分隔符。
 ///
 /// 只做路径形态归一，不解析符号链接，也不做大小写折叠：注册表里的根目录来自

@@ -5,6 +5,7 @@ import {
   encodePcm16,
   MAX_QUEUED_FRAMES,
   resampleLinear,
+  StreamingResampler,
   VOICE_FRAME_SAMPLES,
 } from '../src/speech/pcm.ts';
 import {
@@ -31,6 +32,54 @@ test('重采样把 48 kHz 缩到 16 kHz，长度按比例收敛', () => {
   assert.ok(output[0] >= 0 && output[0] < 0.01);
   // 相同采样率不做无谓拷贝。
   assert.equal(resampleLinear(input, 16_000, 16_000), input);
+
+  // 降采样具备抗混叠抑制：48 kHz 高频交替噪波缩至 16 kHz 后幅值应被显著衰减。
+  const nyquist = new Float32Array(480);
+  for (let index = 0; index < nyquist.length; index += 1) {
+    nyquist[index] = index % 2 === 0 ? 1 : -1;
+  }
+  const attenuated = resampleLinear(nyquist, 48_000, 16_000);
+  const maxAbs = Math.max(...Array.from(attenuated, (v) => Math.abs(v)));
+  assert.ok(maxAbs < 0.4, `降采样应抑制高频混叠，实际 maxAbs=${maxAbs}`);
+});
+
+test('流式重采样在 48 kHz 下 512 采样分块零速率漂移，且跨块连续正弦波无跳变', () => {
+  const totalIn = 512 * 3; // 1536 samples @ 48 kHz -> 精确 512 samples @ 16 kHz
+  const full = new Float32Array(totalIn);
+  for (let i = 0; i < totalIn; i += 1) {
+    full[i] = Math.sin((2 * Math.PI * 440 * i) / 48_000);
+  }
+  const reference = resampleLinear(full, 48_000, 16_000);
+
+  const resampler = new StreamingResampler(48_000, 16_000);
+  const chunks = [];
+  for (let offset = 0; offset < totalIn; offset += 512) {
+    const out = resampler.process(full.subarray(offset, offset + 512));
+    for (let i = 0; i < out.length; i += 1) chunks.push(out[i]);
+  }
+  // 最后一个完整窗受 trailingLookahead(3) 约束会留待下一块，与前面全部点保持严格一致、无 0.2% 漂移。
+  assert.equal(chunks.length, 511);
+  for (let i = 0; i < chunks.length; i += 1) {
+    assert.ok(
+      Math.abs(chunks[i] - reference[i]) < 1e-5,
+      `样本 ${i} 出现边界跳变：stream=${chunks[i]}, ref=${reference[i]}`,
+    );
+  }
+
+  // 44.1 kHz 分数比率下 100 块连续送入不累积速率漂移
+  const fractional = new StreamingResampler(44_100, 16_000);
+  let outTotal = 0;
+  const zeroBlock = new Float32Array(512);
+  for (let k = 0; k < 100; k += 1) {
+    outTotal += fractional.process(zeroBlock).length;
+  }
+  const expectedTotal = (100 * 512 * 16_000) / 44_100;
+  assert.ok(
+    Math.abs(outTotal - expectedTotal) <= 3,
+    `44.1 kHz 分数重采样不得产生累计漂移：got=${outTotal}, expected≈${expectedTotal}`,
+  );
+  fractional.reset();
+  assert.equal(fractional.process(new Float32Array(0)).length, 0);
 });
 
 test('s16le 编码在正负半轴分别夹紧到 32767 与 -32768', () => {

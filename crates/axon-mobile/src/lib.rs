@@ -29,6 +29,7 @@ use commands::automation::{
     cron_config, cron_create, cron_history, cron_list, cron_pause, cron_remove, cron_resume,
     cron_run, cron_update,
 };
+use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::connection::{
     connection_complete_onboarding, connection_delete_profile, connection_pair_from_qr,
     connection_rename_profile, connection_retry_probe, connection_save_profile,
@@ -284,6 +285,8 @@ pub fn run() {
             mobile_sync_system_bars,
             mobile_haptic,
             mobile_device_capabilities,
+            clipboard_read_text,
+            clipboard_write_text,
             check_update,
             update_download,
             update_cancel,

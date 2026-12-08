@@ -29,11 +29,21 @@ export interface VoiceModelDto {
   priority: number;
   /** 同优先级模型的权重。 */
   weight: number;
+  /** 火山引擎云端热词表 ID（仅 asr 使用）。 */
+  boostingTableId?: string | null;
+  /** 火山引擎云端替换纠错表 ID（仅 asr 使用）。 */
+  correctTableId?: string | null;
+  /** 阿里百炼定制热词 ID（仅 asr 使用）。 */
+  vocabularyId?: string | null;
 }
 
 /** 独立 `[voice]` 段 DTO：读取时附带后端权威候选清单，写回时忽略只读候选。 */
 export interface VoiceConfigDto {
   frontModel?: string | null;
+  hotWords?: string[];
+  uplinkDenoise?: boolean;
+  asrCorrection?: boolean;
+  endSilenceMs?: number;
   channels: VoiceChannelDto[];
   models: VoiceModelDto[];
   protocols?: string[];
@@ -62,4 +72,7 @@ export interface VoiceModelInput {
   speechRate: number;
   priority: number;
   weight: number;
+  boostingTableId?: string | null;
+  correctTableId?: string | null;
+  vocabularyId?: string | null;
 }

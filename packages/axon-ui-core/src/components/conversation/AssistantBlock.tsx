@@ -32,18 +32,32 @@ export const AssistantBlock: React.FC<{
    * 而操作按钮本来就悬浮才出现，因此整块不渲染。
    */
   footer?: boolean;
-}> = ({ text, streaming, atMs, source: _source, footer = true }) => {
+  /** 移动端常显正文复制按钮，并隐藏桌面专属文件保存入口。 */
+  mobile?: boolean;
+}> = ({ text, streaming, atMs, source: _source, footer = true, mobile = false }) => {
   const [copied, setCopied] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
+  const receiptTimer = React.useRef<number | null>(null);
+  const savedTimer = React.useRef<number | null>(null);
+
+  React.useEffect(
+    () => () => {
+      if (receiptTimer.current !== null) window.clearTimeout(receiptTimer.current);
+      if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+    },
+    [],
+  );
+
   const copy = () => {
     setFailure(null);
-    // 复制走原生剪贴板：网页剪贴板要求窗口处于焦点，复制会时灵时不灵。
+    // 复制走原生剪贴板，非桌面端在桥接不可用时自动回退网页剪贴板。
     void ipc.clipboardWriteText(text).then(
       () => {
         setCopied(true);
-        window.setTimeout(() => setCopied(false), 1500);
+        if (receiptTimer.current !== null) window.clearTimeout(receiptTimer.current);
+        receiptTimer.current = window.setTimeout(() => setCopied(false), 1500);
       },
       () => setFailure('复制失败：系统剪贴板不可用'),
     );
@@ -66,12 +80,16 @@ export const AssistantBlock: React.FC<{
         (path) => {
           if (path === null) return;
           setSaved(path);
-          window.setTimeout(() => setSaved(null), 2600);
+          if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+          savedTimer.current = window.setTimeout(() => setSaved(null), 2600);
         },
         (error: unknown) => setFailure(error instanceof Error ? error.message : '导出失败'),
       )
       .finally(() => setSaving(false));
   };
+
+  const copyLabel = mobile ? (copied ? '已复制正文' : '复制正文') : '复制 Markdown';
+  const copyTitle = mobile ? (copied ? '已复制' : '复制正文') : '复制为 Markdown';
 
   return (
     <div data-copyable="" className="group w-full">
@@ -80,6 +98,7 @@ export const AssistantBlock: React.FC<{
       {footer && !streaming && text.trim().length > 0 && (
         <MessageFooter
           atMs={atMs}
+          revealActions={mobile}
           status={
             saved !== null ? (
               <span className="ml-1 min-w-0 truncate text-meta text-text-tertiary confirm-pop">
@@ -87,24 +106,29 @@ export const AssistantBlock: React.FC<{
               </span>
             ) : failure !== null ? (
               <span className="ml-1 text-meta text-danger">{failure}</span>
+            ) : mobile && copied ? (
+              <span className="ml-0.5 text-meta text-ok-ink confirm-pop">已复制</span>
             ) : undefined
           }
         >
-          <MessageActionButton label="复制 Markdown" title="复制为 Markdown" onClick={copy}>
-            {copied ? (
-              <CheckIcon size={14} className="text-ok-ink confirm-pop" />
-            ) : (
-              <CopyIcon size={14} />
-            )}
-          </MessageActionButton>
           <MessageActionButton
-            label="下载为 Markdown 文件"
-            title="下载为 Markdown 文件"
-            onClick={save}
-            disabled={saving}
+            label={copyLabel}
+            title={copyTitle}
+            onClick={copy}
+            tone={copied ? 'ok' : 'default'}
           >
-            <DownloadIcon size={14} />
+            {copied ? <CheckIcon size={14} className="confirm-pop" /> : <CopyIcon size={14} />}
           </MessageActionButton>
+          {!mobile && (
+            <MessageActionButton
+              label="下载为 Markdown 文件"
+              title="下载为 Markdown 文件"
+              onClick={save}
+              disabled={saving}
+            >
+              <DownloadIcon size={14} />
+            </MessageActionButton>
+          )}
         </MessageFooter>
       )}
     </div>

@@ -106,7 +106,12 @@ pub(super) fn open(
     } else {
         None
     };
-    let transport: BoxedTransport = Box::new(DuplexVoiceTransport::new(asr, tts, metrics));
+    let transport: BoxedTransport = Box::new(DuplexVoiceTransport::with_uplink_denoise(
+        asr,
+        tts,
+        metrics,
+        runtime.uplink_denoise(),
+    ));
     Ok(ProviderSession {
         transport,
         family: "asr",
@@ -115,12 +120,31 @@ pub(super) fn open(
 }
 
 /// 语音运行参数快照：由 `[voice]` 配置段映射产生，支持经 [`VoiceRuntimeHandle`] 热替换。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceRuntime {
     tts_catalog: Vec<VoiceTtsCatalogEntry>,
     asr: Option<VoiceAsrConfig>,
     /// `SOUL.md` 路径：语音人格的唯一来源；为空时退回中性默认提示。
     soul_path: Option<std::path::PathBuf>,
+    /// 是否在服务端叠加本地神经降噪（默认 `false`）。
+    uplink_denoise: bool,
+    /// 是否启用轻量文本模型进行语音转写后处理纠错（默认 `true`）。
+    asr_correction: bool,
+    /// 用户配置的领域热词清单。
+    hot_words: Vec<String>,
+}
+
+impl Default for VoiceRuntime {
+    fn default() -> Self {
+        Self {
+            tts_catalog: Vec::new(),
+            asr: None,
+            soul_path: None,
+            uplink_denoise: false,
+            asr_correction: true,
+            hot_words: Vec::new(),
+        }
+    }
 }
 
 impl VoiceRuntime {
@@ -130,7 +154,7 @@ impl VoiceRuntime {
         Self {
             tts_catalog,
             asr,
-            soul_path: None,
+            ..Self::default()
         }
     }
 
@@ -139,6 +163,38 @@ impl VoiceRuntime {
     pub fn with_soul(mut self, soul_path: std::path::PathBuf) -> Self {
         self.soul_path = Some(soul_path);
         self
+    }
+
+    /// 配置识别增强参数：服务端二次降噪开关、轻量文本纠错开关及用户热词。
+    #[must_use]
+    pub fn with_recognition_options(
+        mut self,
+        uplink_denoise: bool,
+        asr_correction: bool,
+        hot_words: Vec<String>,
+    ) -> Self {
+        self.uplink_denoise = uplink_denoise;
+        self.asr_correction = asr_correction;
+        self.hot_words = hot_words;
+        self
+    }
+
+    /// 是否在服务端叠加本地神经降噪。
+    #[must_use]
+    pub const fn uplink_denoise(&self) -> bool {
+        self.uplink_denoise
+    }
+
+    /// 是否启用轻量文本模型做 ASR 定稿纠错。
+    #[must_use]
+    pub const fn asr_correction(&self) -> bool {
+        self.asr_correction
+    }
+
+    /// 用户配置的领域热词清单。
+    #[must_use]
+    pub fn hot_words(&self) -> &[String] {
+        &self.hot_words
     }
 
     /// 本次会话的语音人格：优先从 `SOUL.md` 抽茧，缺失时退回 `axon-prompts` 中性兜底提示。

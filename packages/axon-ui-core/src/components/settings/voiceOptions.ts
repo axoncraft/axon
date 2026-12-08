@@ -88,6 +88,61 @@ export const EMPTY_VOICE_CHANNEL: VoiceChannelInput = {
   weight: 1,
 };
 
+/** 句末静音判停默认与边界值（ms）。 */
+export const DEFAULT_END_SILENCE_MS = 1_100;
+export const MIN_END_SILENCE_MS = 400;
+export const MAX_END_SILENCE_MS = 3_000;
+export const MAX_HOT_WORDS = 200;
+export const MAX_HOT_WORD_CHARS = 64;
+
+/** 规范化句末静音判停毫秒数：取整并钳制到 400..=3000 区间，避免向后端 u32 字段提交小数。 */
+export function normalizeEndSilenceMs(raw: number): number {
+  const rounded = Number.isFinite(raw) ? Math.round(raw) : DEFAULT_END_SILENCE_MS;
+  return Math.min(MAX_END_SILENCE_MS, Math.max(MIN_END_SILENCE_MS, rounded));
+}
+
+export interface HotWordsAnalysis {
+  words: string[];
+  tooLongCount: number;
+  overflowCount: number;
+}
+
+/** 按 Unicode 码点数分析用户输入热词，区分超长项与超额截断项，口径与 Rust `chars().count()` 一致。 */
+export function analyzeHotWordsInput(raw: string): HotWordsAnalysis {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  let tooLongCount = 0;
+  let overflowCount = 0;
+  for (const part of raw.split(/[,，、\r\n]+/)) {
+    const trimmed = part.trim();
+    const charLen = Array.from(trimmed).length;
+    if (charLen === 0) continue;
+    if (charLen > MAX_HOT_WORD_CHARS) {
+      tooLongCount += 1;
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (words.length >= MAX_HOT_WORDS) {
+      overflowCount += 1;
+      continue;
+    }
+    words.push(trimmed);
+  }
+  return { words, tooLongCount, overflowCount };
+}
+
+/** 解析用户热词输入（支持中英文逗号、顿号、换行分隔，去重且最多 200 条）。 */
+export function parseHotWordsInput(raw: string): string[] {
+  return analyzeHotWordsInput(raw).words;
+}
+
+/** 格式化热词列表为多词展示文本。 */
+export function formatHotWordsInput(words?: readonly string[]): string {
+  return (words ?? []).join(', ');
+}
+
 /** 新建语音产品的初始值。 */
 export const EMPTY_VOICE_MODEL: VoiceModelInput = {
   name: '',
@@ -97,6 +152,9 @@ export const EMPTY_VOICE_MODEL: VoiceModelInput = {
   speechRate: 0,
   priority: 0,
   weight: 1,
+  boostingTableId: null,
+  correctTableId: null,
+  vocabularyId: null,
 };
 
 /** 合并权威候选与当前已存值，避免下拉受控值失配。 */
@@ -243,6 +301,9 @@ export function toVoiceModelInput(model: VoiceModelDto): VoiceModelInput {
     speechRate: model.speechRate,
     priority: model.priority,
     weight: Math.max(1, model.weight),
+    boostingTableId: model.boostingTableId ?? null,
+    correctTableId: model.correctTableId ?? null,
+    vocabularyId: model.vocabularyId ?? null,
   };
 }
 
@@ -310,31 +371,90 @@ export function validateVoiceChannelDraft(
   return null;
 }
 
-/** 规范化提交载荷：修剪空白，空可选字段归为 null，ASR 清理无效 TTS 参数。 */
+function normalizeOptionalId(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeModelTablesForProtocol(
+  model: VoiceModelInput,
+  protocol: string,
+): Pick<VoiceModelInput, 'boostingTableId' | 'correctTableId' | 'vocabularyId'> {
+  if (model.role.trim() !== 'asr') {
+    return { boostingTableId: null, correctTableId: null, vocabularyId: null };
+  }
+  const trimmedProtocol = protocol.trim();
+  if (trimmedProtocol === 'volcengine-ark-multimodal') {
+    return {
+      boostingTableId: normalizeOptionalId(model.boostingTableId),
+      correctTableId: normalizeOptionalId(model.correctTableId),
+      vocabularyId: null,
+    };
+  }
+  if (trimmedProtocol === 'dashscope') {
+    return {
+      boostingTableId: null,
+      correctTableId: null,
+      vocabularyId: normalizeOptionalId(model.vocabularyId),
+    };
+  }
+  return { boostingTableId: null, correctTableId: null, vocabularyId: null };
+}
+
+/** 判断某条 ASR 产品是否在当前供应商协议下配有可见表 ID。 */
+export function hasProtocolAsrTables(model: VoiceModelInput, protocol: string): boolean {
+  if (model.role.trim() !== 'asr') return false;
+  const trimmedProtocol = protocol.trim();
+  if (trimmedProtocol === 'volcengine-ark-multimodal') {
+    return Boolean(model.boostingTableId?.trim() || model.correctTableId?.trim());
+  }
+  if (trimmedProtocol === 'dashscope') {
+    return Boolean(model.vocabularyId?.trim());
+  }
+  return false;
+}
+
+/** 切换供应商协议时清理非当前厂商专用的 ASR 表 ID，避免隐藏残留触发校验或锁死展开区。 */
+export function stripForeignVoiceModelTables(
+  models: readonly VoiceModelInput[],
+  protocol: string,
+): VoiceModelInput[] {
+  return models.map((model) => ({
+    ...model,
+    ...sanitizeModelTablesForProtocol(model, protocol),
+  }));
+}
+
+/** 规范化提交载荷：修剪空白，空可选字段归为 null，按协议清理非当前厂商表 ID 与无效 TTS 参数。 */
 export function normalizeVoiceSubmission(
   channel: VoiceChannelInput,
   models: readonly VoiceModelInput[],
 ): { channel: VoiceChannelInput; models: VoiceModelInput[] } {
   const apiKeyEnv = (channel.apiKeyEnv ?? '').trim();
+  const protocol = channel.protocol.trim();
   return {
     channel: {
       ...channel,
       name: channel.name.trim(),
-      protocol: channel.protocol.trim(),
+      protocol,
       baseUrl: channel.baseUrl.trim(),
       apiKeyEnv: apiKeyEnv.length > 0 ? apiKeyEnv : null,
-      weight: Math.max(1, channel.weight),
+      weight: Math.max(1, Math.round(channel.weight)),
     },
     models: models.map((model) => {
       const role = model.role.trim();
+      const isAsr = role === 'asr';
+      const normalizedTables = sanitizeModelTablesForProtocol(model, protocol);
       return {
         ...model,
         name: model.name.trim(),
         id: model.id.trim(),
         role,
-        voice: role === 'asr' ? '' : model.voice.trim(),
-        speechRate: role === 'asr' ? 0 : model.speechRate,
-        weight: Math.max(1, model.weight),
+        voice: isAsr ? '' : model.voice.trim(),
+        speechRate: isAsr ? 0 : Math.round(model.speechRate),
+        priority: Math.round(model.priority),
+        weight: Math.max(1, Math.round(model.weight)),
+        ...normalizedTables,
       };
     }),
   };

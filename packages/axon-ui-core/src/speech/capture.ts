@@ -4,7 +4,7 @@ import {
   BoundedFrameQueue,
   encodePcm16,
   MAX_QUEUED_FRAMES,
-  resampleLinear,
+  StreamingResampler,
   VOICE_FRAME_SAMPLES,
   VOICE_SAMPLE_RATE,
 } from './pcm';
@@ -111,6 +111,7 @@ export function createVoiceCapture(
   /** 尚未凑满一帧的采样点（复用定型浮点缓冲，避免热路径装箱）。 */
   let staging = new Float32Array(STAGING_INITIAL_SAMPLES);
   let stagingLen = 0;
+  let resampler: StreamingResampler | null = null;
   /** 上一次上报电平的时刻。 */
   let lastLevelAt = 0;
 
@@ -179,6 +180,7 @@ export function createVoiceCapture(
       stream = null;
     }
     stagingLen = 0;
+    resampler = null;
     lastLevelAt = 0;
     resetLevel();
   };
@@ -224,14 +226,16 @@ export function createVoiceCapture(
         return;
       }
       source = ctx.createMediaStreamSource(media);
+      resampler =
+        ctx.sampleRate === VOICE_SAMPLE_RATE
+          ? null
+          : new StreamingResampler(ctx.sampleRate, VOICE_SAMPLE_RATE);
       processor = ctx.createScriptProcessor(PROCESSOR_BUFFER, 1, 1);
       processor.onaudioprocess = (event) => {
         if (stopped || (!forwarding && !preroll)) return;
         const input = event.inputBuffer.getChannelData(0);
-        const samples =
-          ctx.sampleRate === VOICE_SAMPLE_RATE
-            ? input
-            : resampleLinear(input, ctx.sampleRate, VOICE_SAMPLE_RATE);
+        const samples = resampler === null ? input : resampler.process(input);
+        if (samples.length === 0) return;
         if (stagingLen + samples.length > staging.length) {
           flushFrames();
           if (stagingLen + samples.length > staging.length) {
@@ -282,11 +286,13 @@ export function createVoiceCapture(
     if (enabled) {
       if (!keepBuffered) {
         stagingLen = 0;
+        resampler?.reset();
         queue.clear();
       }
       void drain();
     } else {
       stagingLen = 0;
+      resampler?.reset();
       queue.clear();
       resetLevel();
     }

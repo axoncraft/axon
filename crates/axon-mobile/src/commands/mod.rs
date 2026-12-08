@@ -2,6 +2,8 @@
 
 /// 自动化任务（Cron）网关转发命令。
 pub mod automation;
+/// 移动端系统剪贴板读写命令。
+pub mod clipboard;
 /// 连接档案、探活、二维码配对与移动端运行态信息命令。
 pub mod connection;
 /// 会话提交、流式订阅、历史翻页与交互式问答命令。

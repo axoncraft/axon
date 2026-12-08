@@ -19,6 +19,8 @@ use super::super::gateway_voice_turn::{
 };
 use super::super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
 use super::super::gateway_voice_worker::VoiceWorker;
+use super::super::voice_front_brain::AsrCorrectionRequest;
+use super::super::voice_vocabulary::collect_voice_hot_words;
 use super::GatewayHttpState;
 
 /// RAII 活跃会话计数守卫：确保 `session_started()` 后任意路径退出（含 panic unwind）必递减。
@@ -243,4 +245,151 @@ pub(super) async fn send_tts_failure_once(
 
 pub(super) async fn close(socket: &mut WebSocket) {
     let _ = socket.send(Message::Close(None)).await;
+}
+
+/// 在阻塞线程池中汇总本会话使用的热词清单：用户配置热词 + 工作区提取术语 + 内置技术词。
+pub(super) async fn collect_session_hot_words(
+    state: &GatewayHttpState,
+    workspace_id: &str,
+) -> Vec<String> {
+    let hot_words = state.voice_runtime.snapshot().hot_words().to_vec();
+    let workspace_root = state.context.workspace_root(workspace_id);
+    tokio::task::spawn_blocking(move || {
+        collect_voice_hot_words(
+            &hot_words,
+            workspace_root.as_deref().map(std::path::Path::new),
+        )
+    })
+    .await
+    .unwrap_or_default()
+}
+
+const LOW_AMBIGUITY_SHORT_UTTERANCES: &[&str] = &[
+    "好",
+    "好的",
+    "好吧",
+    "行",
+    "行吧",
+    "对",
+    "对的",
+    "是",
+    "是的",
+    "嗯",
+    "嗯嗯",
+    "哦",
+    "哦哦",
+    "收到",
+    "明白",
+    "明白了",
+    "知道",
+    "知道了",
+    "可以",
+    "可以的",
+    "没问题",
+    "继续",
+    "继续吧",
+    "停",
+    "停止",
+    "取消",
+    "算了",
+    "不用了",
+    "谢谢",
+    "谢谢你",
+    "不客气",
+    "再见",
+    "拜拜",
+    "你好",
+    "您好",
+    "ok",
+    "okay",
+    "yes",
+    "yeah",
+    "no",
+    "nope",
+    "sure",
+    "thanks",
+    "stop",
+    "cancel",
+];
+
+fn trim_outer_punctuation(raw: &str) -> &str {
+    const PUNCT: &[char] = &[
+        ' ', '\t', '\r', '\n', '。', '，', '！', '？', '.', ',', '!', '?', '、', '；', ';', '…',
+        '~', '～', '：', ':',
+    ];
+    raw.trim_matches(PUNCT)
+}
+
+/// 判断是否应跳过轻量纠错：单字、纯数字/标点或低歧义高频短语无需再走一次 LLM。
+pub fn should_skip_asr_correction(raw_text: &str) -> bool {
+    let core = trim_outer_punctuation(raw_text.trim());
+    if core.chars().count() < 2 {
+        return true;
+    }
+    if core
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || ch.is_ascii_punctuation() || ch.is_whitespace())
+    {
+        return true;
+    }
+    let normalized = core.to_ascii_lowercase();
+    LOW_AMBIGUITY_SHORT_UTTERANCES.contains(&normalized.as_str())
+}
+
+/// 启用时通过前脑轻量文本模型纠正 ASR 定稿的同音错别字与中英混说误识；失败或低歧义短语直接沿用原文。
+pub(super) async fn maybe_correct_final_text(
+    state: &Arc<GatewayHttpState>,
+    hot_words: &[String],
+    recent_context: Option<String>,
+    raw_text: &str,
+) -> String {
+    if should_skip_asr_correction(raw_text) {
+        return raw_text.to_owned();
+    }
+    let trimmed = raw_text.trim();
+    if !state.voice_runtime.snapshot().asr_correction() {
+        return raw_text.to_owned();
+    }
+    let Some(front_brain) = state.voice_front_brain.as_ref().map(Arc::clone) else {
+        return raw_text.to_owned();
+    };
+    if !front_brain.is_available() {
+        return raw_text.to_owned();
+    }
+    let request = AsrCorrectionRequest {
+        raw_text: trimmed.to_owned(),
+        hot_words: hot_words.to_vec(),
+        recent_context,
+    };
+    /*
+     * 纠错是锦上添花，绝不能拖住收口：外层给硬超时，到点直接放行原始文本。
+     *
+     * `spawn_blocking` 的线程不可中断，超时后它在后台自行结束、结果被丢弃，
+     * 调用方最多等这么久，停播与后续回合不会再被它拖住。
+     * 预算：云端 ASR 收尾 5s + 这里 2.5s < 前端 `FINALIZE_TIMEOUT_MS` 8s。
+     */
+    match tokio::time::timeout(
+        std::time::Duration::from_millis(2_500),
+        tokio::task::spawn_blocking(move || front_brain.correct_asr_transcript(request)),
+    )
+    .await
+    {
+        Ok(Ok(Some(corrected))) if !corrected.trim().is_empty() => corrected,
+        _ => raw_text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_asr_correction;
+
+    #[test]
+    fn skips_low_ambiguity_short_utterances_and_keeps_normal_sentences() {
+        for sample in ["嗯", "好的。", "OK!", "继续", "1234", "  停止！ "] {
+            assert!(should_skip_asr_correction(sample), "应跳过：{sample}");
+        }
+        for sample in ["帮我看下卡狗配置", "特瑞", "查看 Cargo.toml"] {
+            assert!(!should_skip_asr_correction(sample), "不应跳过：{sample}");
+        }
+    }
 }

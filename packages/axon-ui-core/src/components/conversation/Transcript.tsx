@@ -21,13 +21,13 @@ import {
   type AttachmentRef,
   type TranscriptCell,
 } from '../../conversation/transcript';
-import { stripSpeechTag } from '../../conversation/speechTag';
 import * as ipc from '../../ipc';
 import type { RetryPrompt } from '../../conversation/transcript/retryPrompt';
 import { Text } from '../ui/surfaces';
 import { useConversationActions, useUnfoldingInteractionId } from './actions';
 import { AssistantBlock } from './AssistantBlock';
 import { AttachmentTile } from './AttachmentTile';
+import { stripTranscriptHeads } from '../../conversation/speechTag';
 import { BUBBLE_RADIUS } from './chatChrome';
 import { DiffStat, DisclosureBody, DisclosureRow, DISCLOSURE_TITLE_COLUMN } from './DisclosureRow';
 import { FailureCard } from './FailureCard';
@@ -579,7 +579,9 @@ export const TranscriptCellView: React.FC<{
   repeats?: number;
   /** 这些读取的耗时合计；取不到耗时时为空。 */
   repeatsMs?: number | null;
-}> = React.memo(({ cell, retryPrompt = null, repeats = 1, repeatsMs = null }) => {
+  /** 移动端阅读模式：常显正文复制按钮并隐藏文件导出入口。 */
+  mobile?: boolean;
+}> = React.memo(({ cell, retryPrompt = null, repeats = 1, repeatsMs = null, mobile = false }) => {
   switch (cell.role) {
     case 'user':
       return (
@@ -600,13 +602,13 @@ export const TranscriptCellView: React.FC<{
     case 'assistant':
       return (
         <AssistantBlock
-          text={stripSpeechTag(cell.text)}
+          text={stripTranscriptHeads(cell.text)}
           streaming={cell.streaming}
           atMs={cell.atMs}
           source={cell.id}
-          // 时间事实缺席时页脚只剩一条空白横条（操作按钮本来就悬浮才出现），
-          // 索引轮因此不渲染它。
-          footer={cell.atMs !== null}
+          mobile={mobile}
+          // 时间事实缺席时桌面页脚只剩空白横条（按钮默认悬浮才显示），移动端则需常驻正文复制按钮。
+          footer={mobile || cell.atMs !== null}
         />
       );
     case 'reasoning':

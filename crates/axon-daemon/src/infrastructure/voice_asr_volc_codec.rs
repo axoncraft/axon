@@ -97,6 +97,111 @@ pub(super) fn result_text(value: &serde_json::Value) -> String {
         .to_owned()
 }
 
+/// 热词内联 JSON 字符串字节上限，避免超出大模型 `corpus.context` token 预算。
+const MAX_INLINE_CONTEXT_BYTES: usize = 1_500;
+/// 单次内联热词最大条数。
+const MAX_INLINE_HOTWORDS: usize = 80;
+
+pub(super) fn is_chinese_language(lang: &str) -> bool {
+    let lower = lang.trim().to_ascii_lowercase();
+    lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_")
+}
+
+/// 构造火山方舟 `FullClientRequest` JSON 载荷（含二遍精修、判停窗口与热词/替换表配置）。
+pub(super) fn build_full_request_payload(
+    language: &str,
+    end_window_ms: u32,
+    hot_words: &[String],
+    boosting_table_id: Option<&str>,
+    correct_table_id: Option<&str>,
+) -> serde_json::Value {
+    let mut request = serde_json::json!({
+        "model_name": "bigmodel",
+        "enable_itn": true,
+        "enable_punc": true,
+        "enable_ddc": true,
+        "enable_nonstream": true,
+        "show_utterances": true,
+        "end_window_size": end_window_ms,
+        "result_type": "full",
+    });
+    let trimmed_lang = language.trim();
+    if !trimmed_lang.is_empty()
+        && !trimmed_lang.eq_ignore_ascii_case("auto")
+        && !is_chinese_language(trimmed_lang)
+    {
+        request["language"] = serde_json::json!(trimmed_lang);
+    }
+    if let Some(corpus) = build_corpus_json(hot_words, boosting_table_id, correct_table_id) {
+        request["corpus"] = corpus;
+    }
+    serde_json::json!({
+        "user": { "uid": "axon" },
+        "audio": { "format": "pcm", "codec": "raw", "rate": 16_000, "bits": 16, "channel": 1 },
+        "request": request,
+    })
+}
+
+fn build_corpus_json(
+    hot_words: &[String],
+    boosting_table_id: Option<&str>,
+    correct_table_id: Option<&str>,
+) -> Option<serde_json::Value> {
+    let mut corpus = serde_json::Map::new();
+    if let Some(context) = build_hotwords_context(hot_words) {
+        corpus.insert("context".to_owned(), serde_json::Value::String(context));
+    }
+    if let Some(id) = boosting_table_id.map(str::trim).filter(|s| !s.is_empty()) {
+        corpus.insert(
+            "boosting_table_id".to_owned(),
+            serde_json::Value::String(id.to_owned()),
+        );
+    }
+    if let Some(id) = correct_table_id.map(str::trim).filter(|s| !s.is_empty()) {
+        corpus.insert(
+            "correct_table_id".to_owned(),
+            serde_json::Value::String(id.to_owned()),
+        );
+    }
+    (!corpus.is_empty()).then_some(serde_json::Value::Object(corpus))
+}
+
+fn build_hotwords_context(hot_words: &[String]) -> Option<String> {
+    const PREFIX: &str = "{\"hotwords\":[";
+    const SUFFIX: &str = "]}";
+    const ITEM_PREFIX: &str = "{\"word\":";
+    const ITEM_SUFFIX: &str = "}";
+
+    let mut out = String::from(PREFIX);
+    let mut count = 0usize;
+    for word in hot_words.iter().take(MAX_INLINE_HOTWORDS) {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(encoded_word) = serde_json::to_string(trimmed) else {
+            continue;
+        };
+        let sep_len = usize::from(count > 0);
+        let item_len = ITEM_PREFIX.len() + encoded_word.len() + ITEM_SUFFIX.len();
+        if out.len() + sep_len + item_len + SUFFIX.len() > MAX_INLINE_CONTEXT_BYTES {
+            break;
+        }
+        if count > 0 {
+            out.push(',');
+        }
+        out.push_str(ITEM_PREFIX);
+        out.push_str(&encoded_word);
+        out.push_str(ITEM_SUFFIX);
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    out.push_str(SUFFIX);
+    Some(out)
+}
+
 /// gzip 压缩。
 pub(super) fn gzip(bytes: &[u8]) -> Result<Vec<u8>, TransportError> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -177,6 +282,69 @@ pub(super) fn utterance_span(value: &serde_json::Value) -> (u64, u64) {
         .find_map(|item| item.get("end_time").and_then(serde_json::Value::as_u64))
         .unwrap_or(start);
     (start, end)
+}
+
+pub(super) enum ParsedServerPacket {
+    Ack,
+    Error(u32),
+    Response {
+        value: serde_json::Value,
+        is_last: bool,
+    },
+    Ignored,
+}
+
+/// 解码服务端二进制消息帧，提取 ACK、错误码或解压后的 JSON 载荷。
+pub(super) fn decode_server_packet(bytes: &[u8]) -> Result<ParsedServerPacket, TransportError> {
+    if bytes.len() < 4 {
+        return Err(TransportError::Read("识别帧过短".to_owned()));
+    }
+    let header_size = usize::from(bytes[0] & 0x0F) * 4;
+    let message_type = bytes[1] >> 4;
+    let flags = bytes[1] & 0x0F;
+    let compression = bytes[2] & 0x0F;
+    if header_size < 4 || header_size > bytes.len() {
+        return Err(TransportError::Read("识别帧头越界".to_owned()));
+    }
+    let mut offset = header_size;
+    if matches!(flags, FLAG_POSITIVE_SEQ | FLAG_LAST_WITH_SEQ) {
+        let Some(next) = offset.checked_add(4) else {
+            return Ok(ParsedServerPacket::Ignored);
+        };
+        offset = next;
+    }
+    if message_type == MT_SERVER_ACK {
+        return Ok(ParsedServerPacket::Ack);
+    }
+    if message_type == MT_SERVER_ERROR {
+        let (code, _message) = read_error(bytes, offset, compression);
+        return Ok(ParsedServerPacket::Error(code));
+    }
+    if message_type != MT_SERVER_RESPONSE {
+        return Ok(ParsedServerPacket::Ignored);
+    }
+    let Some(size) = read_u32(bytes, offset) else {
+        return Ok(ParsedServerPacket::Ignored);
+    };
+    let Some(body_start) = offset.checked_add(4) else {
+        return Ok(ParsedServerPacket::Ignored);
+    };
+    let Some(end) = body_start.checked_add(size as usize) else {
+        return Ok(ParsedServerPacket::Ignored);
+    };
+    let Some(body) = bytes.get(body_start..end) else {
+        return Ok(ParsedServerPacket::Ignored);
+    };
+    let raw = if compression == COMPRESSION_GZIP && !body.is_empty() {
+        decompress_gzip_limited(body)?
+    } else {
+        body.to_vec()
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Ok(ParsedServerPacket::Ignored);
+    };
+    let is_last = matches!(flags, FLAG_LAST_NO_SEQ | FLAG_LAST_WITH_SEQ);
+    Ok(ParsedServerPacket::Response { value, is_last })
 }
 
 #[cfg(test)]

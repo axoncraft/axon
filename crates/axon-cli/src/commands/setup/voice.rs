@@ -242,6 +242,15 @@ pub(super) fn apply_voice_mutation(
         if let Some(weight) = command.model_weight {
             model.weight = weight.max(1);
         }
+        if let Some(val) = &command.boosting_table_id {
+            model.boosting_table_id = normalize_clearable_arg(val);
+        }
+        if let Some(val) = &command.correct_table_id {
+            model.correct_table_id = normalize_clearable_arg(val);
+        }
+        if let Some(val) = &command.vocabulary_id {
+            model.vocabulary_id = normalize_clearable_arg(val);
+        }
         changed.push(format!("voice.model.{name}"));
     }
 
@@ -258,11 +267,62 @@ pub(super) fn apply_voice_mutation(
             changed.push(format!("voice.front_model:{trimmed}"));
         }
     }
+    if let Some(denoise) = command.uplink_denoise {
+        config.voice.uplink_denoise = denoise;
+        changed.push(format!("voice.uplink_denoise:{denoise}"));
+    }
+    if let Some(correction) = command.asr_correction {
+        config.voice.asr_correction = correction;
+        changed.push(format!("voice.asr_correction:{correction}"));
+    }
+    if let Some(silence) = command.end_silence_ms {
+        config.voice.end_silence_ms = silence;
+        changed.push(format!("voice.end_silence_ms:{silence}"));
+    }
+    if let Some(raw_hot_words) = &command.hot_words {
+        let trimmed = raw_hot_words.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            config.voice.hot_words.clear();
+            changed.push("voice.hot_words.cleared".to_owned());
+        } else {
+            config.voice.hot_words = raw_hot_words
+                .split([',', '，', '、'])
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect();
+            config.voice.hot_words = config.voice.normalized_hot_words();
+            changed.push(format!("voice.hot_words:{}", config.voice.hot_words.len()));
+        }
+    }
+
+    let protocols_by_channel: std::collections::BTreeMap<String, String> = config
+        .voice
+        .channels
+        .iter()
+        .map(|channel| (channel.name.clone(), channel.protocol.clone()))
+        .collect();
+    for model in &mut config.voice.models {
+        let protocol = protocols_by_channel
+            .get(&model.channel)
+            .map(String::as_str)
+            .unwrap_or_default();
+        axon_config::voice::normalize_asr_table_ids_for_protocol(protocol, model);
+    }
 
     config
         .validate()
         .map_err(|error| format!("语音配置校验失败：{}", describe_voice_error(&error)))?;
     Ok((changed, env_changes))
+}
+
+fn normalize_clearable_arg(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 fn resolve_channel_env_name(channel: &mut VoiceChannelConfig) -> Result<String, String> {
@@ -376,6 +436,10 @@ struct RedactedVoiceChannel {
 #[serde(rename_all = "camelCase")]
 struct RedactedVoiceConfig {
     front_model: Option<String>,
+    hot_words: Vec<String>,
+    uplink_denoise: bool,
+    asr_correction: bool,
+    end_silence_ms: u32,
     channels: Vec<RedactedVoiceChannel>,
     models: Vec<VoiceModelConfig>,
 }
@@ -406,6 +470,10 @@ impl RedactedVoiceConfig {
             .collect();
         Self {
             front_model: voice.normalized_front_model().map(str::to_owned),
+            hot_words: voice.normalized_hot_words(),
+            uplink_denoise: voice.uplink_denoise,
+            asr_correction: voice.asr_correction,
+            end_silence_ms: voice.end_silence_ms,
             channels,
             models: voice.models.clone(),
         }
@@ -485,6 +553,21 @@ fn render_text(report: &VoiceSetupReport) -> String {
             .front_model
             .as_deref()
             .unwrap_or("自动回退默认模型")
+    ));
+    text.push_str(&format!(
+        "  识别优化：智能纠错={}，本地二次降噪={}，判停窗口={}ms，热词={}条\n",
+        if report.voice.asr_correction {
+            "开启"
+        } else {
+            "关闭"
+        },
+        if report.voice.uplink_denoise {
+            "开启"
+        } else {
+            "关闭"
+        },
+        report.voice.end_silence_ms,
+        report.voice.hot_words.len()
     ));
     text.push_str(&format!(
         "  供应商：{} 个，语音产品：{} 个\n",

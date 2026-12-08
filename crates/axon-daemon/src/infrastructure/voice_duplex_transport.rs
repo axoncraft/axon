@@ -26,7 +26,7 @@ pub(super) struct DuplexVoiceTransport {
     asr: BoxedTransport,
     tts: Option<TtsStreamHandle>,
     metrics: Arc<VoiceMetrics>,
-    denoiser: VoiceUplinkDenoiser,
+    denoiser: Option<VoiceUplinkDenoiser>,
     denoised_pcm: Vec<u8>,
     asr_frame_buf: Vec<u8>,
     pending: VecDeque<Frame>,
@@ -37,19 +37,39 @@ pub(super) struct DuplexVoiceTransport {
 }
 
 impl DuplexVoiceTransport {
-    /// 构建双工语音传输；`tts` 为空时仅保留语音识别，播报收尾自动退回纯 `AudioEnd`。
+    /// 构建双工语音传输（默认开启上行降噪）；`tts` 为空时仅保留语音识别。
+    #[cfg(test)]
     pub(super) fn new(
         asr: BoxedTransport,
         tts: Option<TtsStreamHandle>,
         metrics: Arc<VoiceMetrics>,
     ) -> Self {
+        Self::with_uplink_denoise(asr, tts, metrics, true)
+    }
+
+    /// 构建双工语音传输，并按配置决定是否在服务端对上行音频做二次本地降噪；关闭时不分配降噪器与暂存缓冲。
+    pub(super) fn with_uplink_denoise(
+        asr: BoxedTransport,
+        tts: Option<TtsStreamHandle>,
+        metrics: Arc<VoiceMetrics>,
+        denoise_enabled: bool,
+    ) -> Self {
+        let (denoiser, denoised_pcm, asr_frame_buf) = if denoise_enabled {
+            (
+                Some(VoiceUplinkDenoiser::new()),
+                Vec::with_capacity(UPLINK_SCRATCH_BYTES),
+                Vec::with_capacity(UPLINK_SCRATCH_BYTES + 1),
+            )
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
         Self {
             asr,
             tts,
             metrics,
-            denoiser: VoiceUplinkDenoiser::new(),
-            denoised_pcm: Vec::with_capacity(UPLINK_SCRATCH_BYTES),
-            asr_frame_buf: Vec::with_capacity(UPLINK_SCRATCH_BYTES + 1),
+            denoiser,
+            denoised_pcm,
+            asr_frame_buf,
             pending: VecDeque::new(),
             tts_active_epoch: None,
             tts_failed_epoch: None,
@@ -189,22 +209,29 @@ impl HostTransport for DuplexVoiceTransport {
                 }
                 self.tts_active_epoch = None;
                 if cancel.reason != "turn_end" {
-                    self.denoiser.reset();
+                    if let Some(denoiser) = self.denoiser.as_mut() {
+                        denoiser.reset();
+                    }
                     let _ = self.asr.send_control(control);
                 }
                 Ok(())
             }
             Control::SessionStart(_) => {
-                self.denoiser.reset();
+                if let Some(denoiser) = self.denoiser.as_mut() {
+                    denoiser.reset();
+                }
                 self.asr.send_control(control)
             }
             Control::UtteranceEnd(_) => {
-                self.denoised_pcm.clear();
-                self.denoiser.flush_remainder(&mut self.denoised_pcm);
-                if !self.denoised_pcm.is_empty() {
-                    encode_audio_in_into(&self.denoised_pcm, &mut self.asr_frame_buf)
-                        .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
-                    self.asr.send_bytes(&self.asr_frame_buf)?;
+                if let Some(denoiser) = self.denoiser.as_mut() {
+                    self.denoised_pcm.clear();
+                    denoiser.flush_remainder(&mut self.denoised_pcm);
+                    if !self.denoised_pcm.is_empty() {
+                        encode_audio_in_into(&self.denoised_pcm, &mut self.asr_frame_buf).map_err(
+                            |error| TransportError::Write(format!("管道帧非法：{error}")),
+                        )?;
+                        self.asr.send_bytes(&self.asr_frame_buf)?;
+                    }
                 }
                 self.asr.send_control(control)
             }
@@ -224,10 +251,13 @@ impl HostTransport for DuplexVoiceTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
+        let Some(denoiser) = self.denoiser.as_mut() else {
+            return self.asr.send_bytes(bytes);
+        };
         let pcm = decode_audio_in_slice(bytes)
             .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
         self.denoised_pcm.clear();
-        self.denoiser.process_pcm(pcm, &mut self.denoised_pcm);
+        denoiser.process_pcm(pcm, &mut self.denoised_pcm);
         if self.denoised_pcm.is_empty() {
             return Ok(());
         }
@@ -420,5 +450,54 @@ mod tests {
             transport.recv(Duration::from_millis(10)).unwrap(),
             Frame::Control(Control::AudioEnd(AudioEnd { epoch: 1 }))
         ));
+    }
+
+    #[test]
+    fn disabled_uplink_denoise_forwards_pcm_bytes_verbatim() {
+        struct RawCaptureAsr(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl HostTransport for RawCaptureAsr {
+            fn send_control(&mut self, _control: &Control) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+                if let Frame::AudioIn(pcm) =
+                    axon_voice_bridge::axon_voice_protocol::decode_frame(bytes).unwrap()
+                {
+                    self.0.lock().unwrap().extend_from_slice(&pcm);
+                }
+                Ok(())
+            }
+            fn recv(&mut self, _timeout: Duration) -> Result<Frame, TransportError> {
+                Err(TransportError::Timeout)
+            }
+            fn heartbeat_ok(&self, _now: Instant) -> bool {
+                true
+            }
+            fn alive(&mut self) -> bool {
+                true
+            }
+            fn terminate(&mut self) -> Option<i32> {
+                None
+            }
+            fn shutdown(&mut self) {}
+        }
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut transport = DuplexVoiceTransport::with_uplink_denoise(
+            Box::new(RawCaptureAsr(Arc::clone(&captured))),
+            None,
+            Arc::new(VoiceMetrics::default()),
+            false,
+        );
+        assert!(
+            transport.denoiser.is_none(),
+            "关闭降噪时不分配 RNNoise 状态"
+        );
+        assert_eq!(transport.denoised_pcm.capacity(), 0);
+        assert_eq!(transport.asr_frame_buf.capacity(), 0);
+        let pcm: Vec<u8> = (0..640u32).map(|i| (i & 0xFF) as u8).collect();
+        let frame = axon_voice_bridge::axon_voice_protocol::encode_audio_in(&pcm).unwrap();
+        transport.send_bytes(&frame).unwrap();
+        assert_eq!(&*captured.lock().unwrap(), &pcm);
     }
 }

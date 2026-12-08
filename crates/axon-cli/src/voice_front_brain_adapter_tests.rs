@@ -249,6 +249,7 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
         let m_empty = build_model_messages(
             &static_system,
             "sess-alpha",
+            &[],
             None,
             &history_turn1,
             "帮我看看项目单测",
@@ -258,6 +259,7 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
         let m_running = build_model_messages(
             &static_system,
             "sess-alpha",
+            &[],
             None,
             &history_turn1,
             "跑得怎么样",
@@ -267,6 +269,7 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
         let m_waiting = build_model_messages(
             &static_system,
             "sess-beta",
+            &[],
             None,
             &history_turn2,
             "覆盖吧",
@@ -276,6 +279,7 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
         let m_same_sess_turn2 = build_model_messages(
             &static_system,
             "sess-alpha",
+            &[],
             None,
             &history_turn2,
             "覆盖吧",

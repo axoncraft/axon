@@ -1,19 +1,170 @@
 /*
- * 语音回合的「播报文本」标记。
+ * 语音协议标记的剥离工具（`[tone:…]` / `[text]` / `[voice]`）。
  *
- * 连续语音里，一轮回复可能同时有「给人看的正文」和「给耳朵听的那一句」；
- * 后者由模型用 `[text]` 前缀单独标出。这个标记属于传输约定，不是给用户看的
- * 内容：凡是把正文渲染到界面上（或送进播报）的地方，都应该先剥掉它。
+ * 只服务语音链路：通话字幕（`useVoiceCallBridge`）与语音回合收口。普通文字
+ * 对话的正文**不要**过这里：助手回复里合法存在 TOML 表头（`[workspace]`）、
+ * 行首 Markdown 链接（`[Axon](url)`）、日志标签（`[INFO]`/`[ERROR]`），任何
+ * 开放式方括号正则都会把它们吃成残缺内容，复制与导出也跟着坏。
+ *
+ * 因此判定是**封闭白名单**：只认 `tone` / `text` / `voice` 三个已知协议名，
+ * 允许 `name:detail` 形式与全角 `【tone:…】`；并且**围栏代码块（``` / ~~~）
+ * 内部一律不剥**，代码块内容按原样保留。
  */
 
-const SPEECH_TAG = /^\s*\[text\]\s*/i;
+/** 语音链路的协议标签名（含 `[voice]`）；新增协议头必须同步登记在这里。 */
+const PROTOCOL_NAMES = new Set(['tone', 'text', 'voice']);
 
-/** 去掉行首的 `[text]` 标记；没有标记时原样返回。 */
-export function stripSpeechTag(text: string): string {
-  return text.replace(SPEECH_TAG, '');
+/**
+ * 主对话气泡的清洗白名单：只剥语气头与 `[text]`。
+ *
+ * 刻意不含 `[voice]`：TOML / INI 里 `[voice]` 是很常见的表头，而助手正文会原样
+ * 贴配置片段。`[tone:…]` 与 `[text]` 不可能是配置表头，剥这两个才安全。
+ */
+const TRANSCRIPT_NAMES = new Set(['tone', 'text']);
+
+/** 行首一枚标签：半角 `[...]` 或全角 `【...】`，不跨行。 */
+const LEADING_TAG =
+  /^\uFEFF?[\s\u3000]*(?:\[([^\]\n]{0,64})\]|【([^】\n]{0,64})】)[\s\u3000]*/;
+
+/** 围栏代码块定界行（允许至多三格缩进）。 */
+const FENCE_LINE = /^\s{0,3}(?:```|~~~)/;
+
+/** 同一行最多叠这么多枚标签；超出说明不是协议头，停止剥离。 */
+const MAX_TAGS_PER_LINE = 4;
+
+/** 判定标签内容；只有落在给定名字集合里才返回 true。 */
+function isTagInner(inner: string, names: ReadonlySet<string>): boolean {
+  const colon = inner.indexOf(':');
+  const name = (colon >= 0 ? inner.slice(0, colon) : inner).trim().toLowerCase();
+  if (!names.has(name)) return false;
+  if (colon < 0) return true;
+  // 说明部分不参与判定，但不能跨行或带控制字符。
+  return !/[\u0000-\u001f\u007f]/.test(inner.slice(colon + 1));
 }
 
-/** 判断一条正文是不是「播报文本」。 */
+/** 读出行首一枚标签；不在给定名字集合里时返回 null。 */
+function takeLeadingTag(
+  line: string,
+  names: ReadonlySet<string>,
+): { inner: string; rest: string } | null {
+  const match = LEADING_TAG.exec(line);
+  if (!match) return null;
+  const inner = match[1] ?? match[2] ?? '';
+  if (!isTagInner(inner, names)) return null;
+  return { inner, rest: line.slice(match[0].length) };
+}
+
+/** 行首是不是语气控制头（`[tone:…]` / `【tone:…】`）。 */
+function isToneInner(inner: string): boolean {
+  return /^tone\s*:/i.test(inner.trim());
+}
+
+/** 按给定名字集合逐行剥掉行首标签；围栏代码块内部原样保留。 */
+function stripTagsByName(text: string, names: ReadonlySet<string>): string {
+  if (!text.includes('[') && !text.includes('【')) return text;
+  let inFence = false;
+  return text
+    .split('\n')
+    .map((line) => {
+      if (FENCE_LINE.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      let next = line;
+      for (let round = 0; round < MAX_TAGS_PER_LINE; round += 1) {
+        const tag = takeLeadingTag(next, names);
+        if (!tag) break;
+        next = tag.rest;
+      }
+      return next;
+    })
+    .join('\n');
+}
+
+/**
+ * 去掉行首的语音协议标记（`[tone:…]` / `[text]` / `[voice]`）；围栏代码块与正文
+ * 普通方括号原样保留。只给语音链路用（字幕、语音回合收口）。
+ */
+export function stripSpeechTag(text: string): string {
+  return stripTagsByName(text, PROTOCOL_NAMES);
+}
+
+/**
+ * 主对话气泡用的轻量清洗：只剥行首语气头与 `[text]`，不碰 `[voice]`。
+ *
+ * 历史会话或降级路径里可能残留语音控制头，直接显示就是协议原文；但主对话正文
+ * 会原样贴 TOML，所以这里比 `stripSpeechTag` 更窄一层，避免吃掉 `[voice]` 表头。
+ */
+export function stripTranscriptHeads(text: string): string {
+  return stripTagsByName(text, TRANSCRIPT_NAMES);
+}
+
+/** 剥掉行首叠着的语气头，剩下的第一个标记交回调用方判定。 */
+function stripToneHeaders(line: string): string {
+  let next = line;
+  for (let round = 0; round < MAX_TAGS_PER_LINE; round += 1) {
+    const tag = takeLeadingTag(next, PROTOCOL_NAMES);
+    if (!tag || !isToneInner(tag.inner)) break;
+    next = tag.rest;
+  }
+  return next;
+}
+
+/** 行首的播报标记。 */
+const SPEECH_TAG = /^\s*\[text\]/i;
+
+/**
+ * 这条回复里是否存在「播报行」（`[text]`）。
+ *
+ * 与 `isSpeechText` 的单行语义不同：这里逐行扫描并跳过围栏代码块，用于通话字幕
+ * 判断「这一轮该念哪一种文本」，避免只看首行时把「首行 `[voice]`、次行 `[text]`」
+ * 误判成口语回复。
+ */
+export function hasSpeechLine(reply: string): boolean {
+  if (!reply.includes('[')) return false;
+  let inFence = false;
+  for (const line of reply.split('\n')) {
+    if (FENCE_LINE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (SPEECH_TAG.test(stripToneHeaders(line))) return true;
+  }
+  return false;
+}
+
+/** 判断一条正文是不是「播报文本」：语气头允许在前。 */
 export function isSpeechText(text: string): boolean {
-  return SPEECH_TAG.test(text);
+  return SPEECH_TAG.test(stripToneHeaders(text));
+}
+
+/**
+ * 取出一条回复里「该念出来的正文」。
+ *
+ * 有 `[text]` 行时只取这些行（`[voice]` 行只给眼睛看，不该进字幕），
+ * 没有时退回整条正文。两条来源都已剥掉协议标记，返回值可直接上屏送播报。
+ * 与 Rust 侧 `voice_tone::speech_text_from_reply` 同义。
+ */
+export function speechTextFromReply(reply: string): string {
+  const spoken: string[] = [];
+  /*
+   * 与 `hasSpeechLine` 保持一致：围栏代码块里的 `[text]` 只是示例，不是播报指令。
+   * 少了这段跳过，正文本身没有 `[text]` 时回退路径会把代码块内的示例当成整段正文。
+   */
+  let inFence = false;
+  for (const line of reply.split('\n')) {
+    if (FENCE_LINE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const withoutTone = stripToneHeaders(line);
+    if (!SPEECH_TAG.test(withoutTone)) continue;
+    const body = withoutTone.replace(SPEECH_TAG, '').trim();
+    if (body.length > 0) spoken.push(body);
+  }
+  if (spoken.length > 0) return spoken.join('\n');
+  return stripSpeechTag(reply).trim();
 }

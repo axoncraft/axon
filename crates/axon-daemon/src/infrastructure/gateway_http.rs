@@ -65,6 +65,8 @@ mod voice_tts_stream;
 mod voice_tts_volc;
 #[path = "voice_uplink_denoiser.rs"]
 mod voice_uplink_denoiser;
+#[path = "voice_vocabulary.rs"]
+mod voice_vocabulary;
 pub use super::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
 pub use gateway_http_notifications::{
     DEFAULT_NOTIFICATION_ICON, DEFAULT_NOTIFICATION_STATUS, GatewayNotificationBackend,
@@ -74,18 +76,20 @@ pub use gateway_http_notifications::{
     NotificationListReceipt, NotificationRateLimiter, NotificationSource, NotificationSubmission,
     NotificationSubmitBody, NotificationSubmitReceipt, backend_error_response, parse_submission,
 };
-pub use gateway_voice::VoiceTimeouts;
+pub use gateway_voice::{VoiceTimeouts, should_skip_asr_correction};
 pub use gateway_voice_provider::{
     VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry, VoiceTtsConfig,
 };
 pub use voice_asr_dashscope::DashscopeAsrConfig;
 pub use voice_asr_volc::VolcAsrConfig;
 pub use voice_front_brain::{
-    FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainPendingQuestion, FrontBrainRequest,
-    FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput,
-    TOOL_ANSWER_QUESTION, TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT, TOOL_HANDOFF_TO_AGENT,
-    TOOL_QUERY_HANDOFF, VoiceFrontBrain, VoiceSessionControl, build_front_brain_system_prompt,
-    format_front_brain_handoff_snapshot, format_front_brain_session_context, front_brain_tools,
+    AsrCorrectionRequest, FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainPendingQuestion,
+    FrontBrainRequest, FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec,
+    FrontBrainTurnOutput, TOOL_ANSWER_QUESTION, TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT,
+    TOOL_HANDOFF_TO_AGENT, TOOL_QUERY_HANDOFF, VoiceFrontBrain, VoiceSessionControl,
+    build_asr_correction_system_prompt, build_front_brain_system_prompt,
+    format_front_brain_handoff_snapshot, format_front_brain_session_context,
+    format_front_brain_session_context_with_terms, front_brain_tools,
 };
 pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;

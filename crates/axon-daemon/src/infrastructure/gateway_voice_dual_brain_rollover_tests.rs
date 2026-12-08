@@ -258,7 +258,7 @@ async fn next_json(socket: &mut Socket) -> serde_json::Value {
     }
 }
 
-async fn connect_start(server: &TestServer, ws_id: &str) -> Socket {
+async fn connect_start_mode(server: &TestServer, ws_id: &str, submit: bool) -> Socket {
     let url = format!(
         "ws://{}/api/v1/voice?api_token={TEST_AUTH_TOKEN}",
         server.address
@@ -280,7 +280,8 @@ async fn connect_start(server: &TestServer, ws_id: &str) -> Socket {
         "sessionId": "01J8XQ7K3M4N5P6Q7R8S9T0V1W",
         "mode": "full_duplex",
         "lang": "zh",
-        "tts": true,
+        "tts": submit,
+        "submit": submit,
     });
     socket
         .send(Message::Text(start.to_string().into()))
@@ -292,6 +293,10 @@ async fn connect_start(server: &TestServer, ws_id: &str) -> Socket {
             return socket;
         }
     }
+}
+
+async fn connect_start(server: &TestServer, ws_id: &str) -> Socket {
+    connect_start_mode(server, ws_id, true).await
 }
 
 async fn send_audio(socket: &mut Socket) {
@@ -594,4 +599,99 @@ async fn front_brain_tone_header_is_stripped_and_forwarded_as_tts_style() {
             .all(|style| style.as_deref().is_some_and(|s| s.contains("轻快愉悦"))),
         "情绪头应映射为轻快语气并透传至全部朗读句：{captured_styles:?}"
     );
+}
+
+struct CorrectingFrontBrain {
+    captured_correction: Mutex<Vec<crate::infrastructure::gateway_http::AsrCorrectionRequest>>,
+    captured_terms: Mutex<Vec<Vec<String>>>,
+}
+
+impl VoiceFrontBrain for CorrectingFrontBrain {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn correct_asr_transcript(
+        &self,
+        request: crate::infrastructure::gateway_http::AsrCorrectionRequest,
+    ) -> Option<String> {
+        self.captured_correction.lock().unwrap().push(request);
+        Some("帮我看下 Axon 的 Cargo 配置".to_owned())
+    }
+
+    fn stream_turn(
+        &self,
+        request: FrontBrainRequest,
+        mut on_delta: Box<dyn FnMut(&str) + Send>,
+    ) -> Result<FrontBrainTurnOutput, String> {
+        self.captured_terms
+            .lock()
+            .unwrap()
+            .push(request.workspace_terms);
+        on_delta("好的，我看看。");
+        Ok(FrontBrainTurnOutput {
+            spoken_text: "好的，我看看。".to_owned(),
+            tool_calls: Vec::new(),
+            model_used: "front-mini".to_owned(),
+            ttft_ms: Some(8),
+        })
+    }
+}
+
+#[tokio::test]
+async fn dual_brain_skips_serial_correction_while_dictation_runs_it() {
+    let ingress = RecordingIngress::idle();
+    let front_brain = Arc::new(CorrectingFrontBrain {
+        captured_correction: Mutex::new(Vec::new()),
+        captured_terms: Mutex::new(Vec::new()),
+    });
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host(),
+        Some(Arc::clone(&front_brain) as Arc<dyn VoiceFrontBrain>),
+        None,
+    );
+
+    // 1. 双脑对话（submit=true 且前脑可用）：跳过前置串行纠错，直接将 workspace_terms 传给前脑。
+    let mut socket = connect_start(&server, "ws-asr-correct").await;
+    send_audio(&mut socket).await;
+    let mut final_text = String::new();
+    loop {
+        let frame = next_json(&mut socket).await;
+        if frame["type"] == "final" {
+            final_text = frame["text"].as_str().unwrap_or_default().to_owned();
+        } else if frame["type"] == "stopAudio" {
+            let drained = serde_json::json!({ "type": "playbackDrained", "epoch": frame["epoch"] });
+            socket
+                .send(Message::Text(drained.to_string().into()))
+                .await
+                .unwrap();
+        } else if frame["type"] == "state" && frame["phase"] == "listening" {
+            break;
+        }
+    }
+    assert_eq!(final_text, "轮次-1");
+    assert_eq!(front_brain.captured_correction.lock().unwrap().len(), 0);
+    {
+        let terms = front_brain.captured_terms.lock().unwrap();
+        assert!(!terms[0].is_empty(), "应向语音前脑注入内置/工作区术语");
+        assert!(terms[0].iter().any(|t| t == "Axon"));
+    }
+    let _ = socket.close(None).await;
+
+    // 2. 听写模式（submit=false）：走前置轻量纠错。
+    let mut dictation = connect_start_mode(&server, "ws-asr-dictate", false).await;
+    send_audio(&mut dictation).await;
+    let mut dictated_final = String::new();
+    loop {
+        let frame = next_json(&mut dictation).await;
+        if frame["type"] == "final" {
+            dictated_final = frame["text"].as_str().unwrap_or_default().to_owned();
+        } else if frame["type"] == "state" && frame["phase"] == "listening" {
+            break;
+        }
+    }
+    assert_eq!(dictated_final, "帮我看下 Axon 的 Cargo 配置");
+    assert_eq!(front_brain.captured_correction.lock().unwrap().len(), 1);
 }

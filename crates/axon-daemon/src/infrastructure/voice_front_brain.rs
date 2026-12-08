@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicBool;
 
 use axon_agent_runtime::{AgentModelMessage, estimated_history_tokens};
 use axon_prompts::{
-    VoiceHandoffSnapshotItem, render_voice_front_brain_budget_warning,
-    render_voice_front_brain_handoff_snapshot, render_voice_front_brain_session_context,
+    VoiceHandoffSnapshotItem, render_voice_asr_correction_system_prompt,
+    render_voice_front_brain_budget_warning, render_voice_front_brain_handoff_snapshot,
+    render_voice_front_brain_session_context, render_voice_front_brain_session_context_with_terms,
     render_voice_front_brain_system_prompt,
 };
 
@@ -137,11 +138,24 @@ pub struct FrontBrainHandoffSnapshot {
     pub outcome: Option<String>,
 }
 
+/// 语音转写轻量后处理纠错请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsrCorrectionRequest {
+    /// 云端 ASR 返回的原始转写定稿。
+    pub raw_text: String,
+    /// 用户热词与当前工作区提取的高频术语。
+    pub hot_words: Vec<String>,
+    /// 最近数轮对话摘录（用于同音消歧）。
+    pub recent_context: Option<String>,
+}
+
 /// 前脑单轮流式请求。
 #[derive(Debug, Clone)]
 pub struct FrontBrainRequest {
     /// 绑定的主会话 ID。
     pub session_id: String,
+    /// 当前会话所在工作区的高频术语（同会话不变，用于同音意图还原且保住前缀缓存）。
+    pub workspace_terms: Vec<String>,
     /// 从 `SOUL.md` 抽茧得到的人格提示（静态前缀，用于保住前缀缓存）。
     pub persona_instructions: String,
     /// 上一次换窗压缩留下的交接摘要（进入新窗口起始 checkpoint）。
@@ -189,6 +203,11 @@ pub trait VoiceFrontBrain: Send + Sync {
 
     /// 预热前脑模型连接与静态前缀（守护进程启动、配置变更或语音 `arming` 时调用，失败静默忽略）。
     fn prewarm(&self, _persona_instructions: &str) {}
+
+    /// 对 ASR 定稿文本做轻量同音错字与中英术语纠偏；失败或未启用时返回 `None` 沿用原文。
+    fn correct_asr_transcript(&self, _request: AsrCorrectionRequest) -> Option<String> {
+        None
+    }
 
     /// 流式执行单轮前脑推理，通过 `on_delta` 增量回调可朗读文本片段。
     fn stream_turn(
@@ -317,10 +336,25 @@ pub fn build_front_brain_system_prompt(persona_instructions: &str) -> String {
     render_voice_front_brain_system_prompt(persona_instructions)
 }
 
+/// 组装语音转写轻量纠错器系统提示词：委托 `axon_prompts` 统一模板渲染。
+#[must_use]
+pub fn build_asr_correction_system_prompt() -> String {
+    render_voice_asr_correction_system_prompt()
+}
+
 /// 将当前绑定的主会话标识渲染为尾部动态注入上下文，供前脑感知且不破坏静态前缀缓存。
 #[must_use]
 pub fn format_front_brain_session_context(session_id: &str) -> Option<String> {
     render_voice_front_brain_session_context(session_id)
+}
+
+/// 将当前绑定的主会话标识与工作区高频术语渲染为同会话不变的上下文片段。
+#[must_use]
+pub fn format_front_brain_session_context_with_terms(
+    session_id: &str,
+    terms: &[String],
+) -> Option<String> {
+    render_voice_front_brain_session_context_with_terms(session_id, terms)
 }
 
 /// 将实时主会话委派快照委托 `axon_prompts` 格式化为尾部动态注入片段（`cache_excluded`）。

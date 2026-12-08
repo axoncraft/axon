@@ -28,7 +28,13 @@ const DEFAULT_LANGUAGE: &str = "zh";
 /// 不承载人格文本，避免出现第二份可漂移的真源。
 #[must_use]
 pub fn voice_runtime_from_config(voice: &VoiceConfig, axon_root: &Path) -> VoiceRuntime {
-    VoiceRuntime::new(tts_catalog(voice), asr_config(voice)).with_soul(axon_root.join("SOUL.md"))
+    VoiceRuntime::new(tts_catalog(voice), asr_config(voice))
+        .with_soul(axon_root.join("SOUL.md"))
+        .with_recognition_options(
+            voice.uplink_denoise,
+            voice.asr_correction,
+            voice.normalized_hot_words(),
+        )
 }
 
 /// 构造语音运行态句柄与热刷新回调：配置或 `.env` 密钥写入后立刻重新解析 `[voice]`。
@@ -142,16 +148,25 @@ fn asr_config(voice: &VoiceConfig) -> Option<VoiceAsrConfig> {
                     } else {
                         ""
                     };
-                    Some(VoiceAsrConfig::Volc(VolcAsrConfig::new(
-                        endpoint,
-                        api_key,
-                        resource_id,
-                        display_model,
-                        DEFAULT_LANGUAGE,
-                    )))
+                    Some(VoiceAsrConfig::Volc(
+                        VolcAsrConfig::new(
+                            endpoint,
+                            api_key,
+                            resource_id,
+                            display_model,
+                            DEFAULT_LANGUAGE,
+                        )
+                        .with_end_window_ms(voice.end_silence_ms)
+                        .with_tables(
+                            model.boosting_table_id.clone(),
+                            model.correct_table_id.clone(),
+                        ),
+                    ))
                 }
                 PROVIDER_PROTOCOL_DASHSCOPE => Some(VoiceAsrConfig::Dashscope(
-                    DashscopeAsrConfig::new(endpoint, api_key, &model.id, DEFAULT_LANGUAGE),
+                    DashscopeAsrConfig::new(endpoint, api_key, &model.id, DEFAULT_LANGUAGE)
+                        .with_max_sentence_silence_ms(voice.end_silence_ms)
+                        .with_vocabulary_id(model.vocabulary_id.clone()),
                 )),
                 _ => None,
             }
@@ -202,6 +217,7 @@ mod tests {
                 voice: "speaker".to_owned(),
                 ..VoiceModelConfig::default()
             }],
+            ..VoiceConfig::default()
         };
         assert!(
             voice_runtime_from_config(&voice).tts().is_none(),
@@ -238,6 +254,7 @@ mod tests {
                     ..VoiceModelConfig::default()
                 },
             ],
+            ..VoiceConfig::default()
         };
         let runtime = voice_runtime_from_config(&voice);
         let Some(VoiceTtsConfig::Volc(tts)) = runtime.tts() else {
@@ -310,6 +327,7 @@ mod tests {
                     ..VoiceModelConfig::default()
                 },
             ],
+            ..VoiceConfig::default()
         };
         let runtime = voice_runtime_from_config(&voice);
         assert_eq!(runtime.tts_catalog().len(), 2);
@@ -356,6 +374,7 @@ mod tests {
                 role: VOICE_ROLE_ASR.to_owned(),
                 ..VoiceModelConfig::default()
             }],
+            ..VoiceConfig::default()
         };
         let runtime = voice_runtime_from_config(&voice);
         let Some(VoiceAsrConfig::Volc(asr)) = runtime.asr() else {
@@ -366,5 +385,41 @@ mod tests {
             "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async"
         );
         assert_eq!(asr.api_key, "ark-from-env-store");
+    }
+
+    #[test]
+    fn runtime_maps_recognition_tuning_and_provider_table_ids() {
+        let voice = VoiceConfig {
+            hot_words: vec!["Axon".to_owned(), "Tauri".to_owned()],
+            uplink_denoise: true,
+            asr_correction: false,
+            end_silence_ms: 1_350,
+            channels: vec![VoiceChannelConfig {
+                name: "volc".to_owned(),
+                protocol: PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL.to_owned(),
+                api_key: Some("ark-key".to_owned()),
+                ..VoiceChannelConfig::default()
+            }],
+            models: vec![VoiceModelConfig {
+                name: "volc-asr".to_owned(),
+                channel: "volc".to_owned(),
+                id: "doubao-seed-asr-2.0".to_owned(),
+                role: VOICE_ROLE_ASR.to_owned(),
+                boosting_table_id: Some("boost-99".to_owned()),
+                correct_table_id: Some("correct-77".to_owned()),
+                ..VoiceModelConfig::default()
+            }],
+            ..VoiceConfig::default()
+        };
+        let runtime = voice_runtime_from_config(&voice);
+        assert!(runtime.uplink_denoise());
+        assert!(!runtime.asr_correction());
+        assert_eq!(runtime.hot_words(), &["Axon", "Tauri"]);
+        let Some(VoiceAsrConfig::Volc(asr)) = runtime.asr() else {
+            panic!("必须映射火山 ASR");
+        };
+        assert_eq!(asr.end_window_ms, 1_350);
+        assert_eq!(asr.boosting_table_id.as_deref(), Some("boost-99"));
+        assert_eq!(asr.correct_table_id.as_deref(), Some("correct-77"));
     }
 }

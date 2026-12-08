@@ -19,7 +19,7 @@ use super::gateway_voice_turn::{
 };
 use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::{
-    MAX_AUDIO_FRAME_BYTES, PushOutcome, VoiceOut, VoiceOutSender, VoiceWorker,
+    MAX_AUDIO_FRAME_BYTES, PushOutcome, VoiceOut, VoiceOutSender, VoiceWorker, WorkerSessionOptions,
 };
 use crate::infrastructure::gateway_auth::query_token;
 use axum::extract::State;
@@ -33,10 +33,11 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 #[path = "gateway_voice_helpers.rs"]
 mod helpers;
+pub use helpers::should_skip_asr_correction;
 use helpers::{
-    ActiveSessionGuard, FinalTurn, close, encode_audio_frame_into, error_family,
-    force_drain_cleanup, handle_final, handle_turn_signal, reject, send_json,
-    send_tts_failure_once, stop_subscription,
+    ActiveSessionGuard, FinalTurn, close, collect_session_hot_words, encode_audio_frame_into,
+    error_family, force_drain_cleanup, handle_final, handle_turn_signal, maybe_correct_final_text,
+    reject, send_json, send_tts_failure_once, stop_subscription,
 };
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
@@ -135,6 +136,7 @@ async fn serve_session(
     send_json(&mut socket, ready_json(&initial_runtime)).await;
     let mut started = false;
     let mut request: Option<StartRequest> = None;
+    let mut session_hot_words: Vec<String> = Vec::new();
     let mut connection_session_id = String::new();
     let mut last_activity = Instant::now();
     // 120 s 上限只约束单轮连续收音阶段，多轮连续对话切回 listening 时清零重计。
@@ -308,6 +310,10 @@ async fn serve_session(
                                 let session_id = connection_session_id.clone();
                                 let worker_lang = request_wire.lang.clone();
                                 let worker_tts = request_wire.tts;
+                                session_hot_words =
+                                    collect_session_hot_words(state, &request_wire.workspace_id)
+                                        .await;
+                                dual.set_workspace_terms(session_hot_words.clone());
                                 request = Some(request_wire);
                                 spawn_front_brain_prewarm(state, metrics);
                                 let Some(sender) = out_sender.take() else {
@@ -315,9 +321,12 @@ async fn serve_session(
                                     break;
                                 };
                                 match state.spawn_voice_worker(
-                                    &session_id,
-                                    &worker_lang,
-                                    worker_tts,
+                                    WorkerSessionOptions {
+                                        session_id: &session_id,
+                                        lang: &worker_lang,
+                                        hot_words: session_hot_words.clone(),
+                                        tts_enabled: worker_tts,
+                                    },
                                     sender,
                                     timeouts.warmup,
                                     Arc::clone(metrics),
@@ -473,6 +482,41 @@ async fn serve_session(
                         end_ms,
                         finalize_ms,
                     } => {
+                        let dual_brain_active = request.as_ref().is_some_and(|req| req.submit)
+                            && DualBrainSession::is_available(state);
+                        /*
+                         * 先停播、再纠错。
+                         *
+                         * 这一段只看「当前是否在播 / 前脑是否活跃」，与纠错结果无关。此前它排在
+                         * `maybe_correct_final_text` 之后，而纠错要等云端 ASR 收尾加内部重试，最长能拖到
+                         * 数秒；这段时间 `tokio::select!` 停摆，用户再说一句也停不下来，表现为 TTS 卡着不停。
+                         */
+                        if request.as_ref().is_some_and(|req| req.submit)
+                            && (voice.phase() != TurnPhase::Listening || dual.has_active_front())
+                        {
+                            dual.cancel_front_and_settle(state);
+                            stop_subscription(&mut subscription);
+                            if let Some(handle) = worker.as_ref() {
+                                handle.cancel("barge");
+                            }
+                            if let CancelOutcome::StopAudio(stop) =
+                                voice.on_client_cancel(Instant::now())
+                            {
+                                send_json(&mut socket, stop_audio_json(&stop)).await;
+                            }
+                        }
+                        // 双脑对话由前脑结合 workspace_terms 直接还原意图，仅听写或 M3 直投再走前置纠错。
+                        let text = if dual_brain_active {
+                            text
+                        } else {
+                            maybe_correct_final_text(
+                                state,
+                                &session_hot_words,
+                                dual.recent_context_for_correction(),
+                                &text,
+                            )
+                            .await
+                        };
                         dual.clear_speaking();
                         send_json(
                             &mut socket,
@@ -485,18 +529,6 @@ async fn serve_session(
                                 send_json(&mut socket, state_json(TurnPhase::Listening.as_str()))
                                     .await;
                                 continue;
-                            }
-                            if voice.phase() != TurnPhase::Listening || dual.has_active_front() {
-                                dual.cancel_front_and_settle(state);
-                                stop_subscription(&mut subscription);
-                                if let Some(handle) = worker.as_ref() {
-                                    handle.cancel("barge");
-                                }
-                                if let CancelOutcome::StopAudio(stop) =
-                                    voice.on_client_cancel(Instant::now())
-                                {
-                                    send_json(&mut socket, stop_audio_json(&stop)).await;
-                                }
                             }
                             let phase_events = if DualBrainSession::is_available(state) {
                                 dual.start_user_turn(

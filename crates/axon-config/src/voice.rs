@@ -43,6 +43,70 @@ pub const DEFAULT_VOICE_PROTOCOL: &str = PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIM
 pub const VOICE_SPEECH_RATE_MIN: i32 = -50;
 /// 语速上限。
 pub const VOICE_SPEECH_RATE_MAX: i32 = 100;
+/// 句末静音判停默认阈值（毫秒）。
+pub const DEFAULT_ASR_END_SILENCE_MS: u32 = 1_100;
+/// 句末静音判停下限（毫秒）。
+pub const VOICE_END_SILENCE_MIN_MS: u32 = 400;
+/// 句末静音判停上限（毫秒）。
+pub const VOICE_END_SILENCE_MAX_MS: u32 = 3_000;
+/// 热词表条数上限（与协议控制帧一致）。
+pub const VOICE_HOT_WORDS_MAX: usize = 200;
+/// 单条热词最大字符数（与协议控制帧一致）。
+pub const VOICE_HOT_WORD_MAX_CHARS: usize = 64;
+
+fn default_asr_correction() -> bool {
+    true
+}
+
+fn default_asr_end_silence_ms() -> u32 {
+    DEFAULT_ASR_END_SILENCE_MS
+}
+
+fn normalize_optional_id(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// 按供应商协议与角色清理 ASR 云端热词/纠错表 ID，防止切换厂商协议后旧表 ID 残留。
+pub fn normalize_asr_table_ids_for_protocol(protocol: &str, model: &mut VoiceModelConfig) {
+    if model.role != VOICE_ROLE_ASR {
+        model.boosting_table_id = None;
+        model.correct_table_id = None;
+        model.vocabulary_id = None;
+        return;
+    }
+    match protocol.trim() {
+        PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL => {
+            model.boosting_table_id = normalize_optional_id(model.boosting_table_id.as_deref());
+            model.correct_table_id = normalize_optional_id(model.correct_table_id.as_deref());
+            model.vocabulary_id = None;
+        }
+        PROVIDER_PROTOCOL_DASHSCOPE => {
+            model.boosting_table_id = None;
+            model.correct_table_id = None;
+            model.vocabulary_id = normalize_optional_id(model.vocabulary_id.as_deref());
+        }
+        _ => {
+            model.boosting_table_id = None;
+            model.correct_table_id = None;
+            model.vocabulary_id = None;
+        }
+    }
+}
+
+fn is_default_asr_end_silence(value: &u32) -> bool {
+    *value == DEFAULT_ASR_END_SILENCE_MS
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// 按供应商协议推导默认密钥环境变量名；未知协议返回 None。
 #[must_use]
@@ -176,6 +240,15 @@ pub struct VoiceModelConfig {
     pub priority: i32,
     /// 同优先级模型的权重，权重越大越优先。
     pub weight: u32,
+    /// 火山引擎云端热词表 ID（仅 asr 使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boosting_table_id: Option<String>,
+    /// 火山引擎云端替换纠错表 ID（仅 asr 使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct_table_id: Option<String>,
+    /// 阿里百炼定制热词 ID（仅 asr 使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocabulary_id: Option<String>,
 }
 
 impl Default for VoiceModelConfig {
@@ -189,6 +262,9 @@ impl Default for VoiceModelConfig {
             speech_rate: 0,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
+            boosting_table_id: None,
+            correct_table_id: None,
+            vocabulary_id: None,
         }
     }
 }
@@ -197,17 +273,46 @@ impl Default for VoiceModelConfig {
 ///
 /// 没有总开关：有可用模型即可用。车道也不落配置，运行时按模型角色推导，
 /// 避免让用户维护一个「应该由代码决定」的字段。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConfig {
     /// 语音双脑前脑模型（引用 `[[models]]` 中的路由名或模型 ID）；
     /// 留空时优先自动回退至 `agent.default_model`（配轻量提示词与无/低思考强度）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_model: Option<String>,
+    /// 用户自定义热词清单（领域术语、专有名词、人名等），会与工作区术语合并送往 ASR 与纠错模型。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hot_words: Vec<String>,
+    /// 是否在服务端叠加本地神经降噪（默认关闭，避免与采集端 WebRTC 降噪双重削弱辅音细节）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uplink_denoise: bool,
+    /// 是否启用轻量文本模型进行语音转写后处理纠错（默认开启）。
+    #[serde(default = "default_asr_correction", skip_serializing_if = "is_true")]
+    pub asr_correction: bool,
+    /// 云端 ASR 句末静音判停窗口（ms，范围 400..=3000，默认 1100）。
+    #[serde(
+        default = "default_asr_end_silence_ms",
+        skip_serializing_if = "is_default_asr_end_silence"
+    )]
+    pub end_silence_ms: u32,
     /// 语音渠道目录。
     pub channels: Vec<VoiceChannelConfig>,
     /// 语音模型目录。
     pub models: Vec<VoiceModelConfig>,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            front_model: None,
+            hot_words: Vec::new(),
+            uplink_denoise: false,
+            asr_correction: true,
+            end_silence_ms: DEFAULT_ASR_END_SILENCE_MS,
+            channels: Vec::new(),
+            models: Vec::new(),
+        }
+    }
 }
 
 /// 候选的合成权重：渠道权重 × 模型权重，用于同优先级内排序。
@@ -223,6 +328,26 @@ impl VoiceConfig {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
+    }
+
+    /// 归一化后的用户自定义热词列表（修剪空白、去空、大小写无关去重并保留首次拼写）。
+    #[must_use]
+    pub fn normalized_hot_words(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::with_capacity(self.hot_words.len());
+        for word in &self.hot_words {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(trimmed.to_ascii_lowercase()) {
+                out.push(trimmed.to_owned());
+            }
+            if out.len() >= VOICE_HOT_WORDS_MAX {
+                break;
+            }
+        }
+        out
     }
 
     /// 是否有可用于语音会话的配置。
@@ -270,6 +395,30 @@ impl VoiceConfig {
     /// 渠道/模型名称缺失或重复、协议或链路非法、角色/轮次检测非法、音色缺失、
     /// 语速越界、渠道引用不存在时报错。
     pub fn validate(&self) -> AxonResult<()> {
+        if !(VOICE_END_SILENCE_MIN_MS..=VOICE_END_SILENCE_MAX_MS).contains(&self.end_silence_ms) {
+            return Err(AxonError::config_invalid(format!(
+                "voice.end_silence_ms 超出 {VOICE_END_SILENCE_MIN_MS}..={VOICE_END_SILENCE_MAX_MS}"
+            )));
+        }
+        if self.hot_words.len() > VOICE_HOT_WORDS_MAX {
+            return Err(AxonError::config_invalid(format!(
+                "voice.hot_words 条数不能超过 {VOICE_HOT_WORDS_MAX}"
+            )));
+        }
+        for (index, word) in self.hot_words.iter().enumerate() {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                return Err(AxonError::config_invalid(format!(
+                    "voice.hot_words[{index}] 不能为空"
+                )));
+            }
+            if trimmed.chars().count() > VOICE_HOT_WORD_MAX_CHARS {
+                return Err(AxonError::config_invalid(format!(
+                    "voice.hot_words[{index}] 长度不能超过 {VOICE_HOT_WORD_MAX_CHARS} 个字符"
+                )));
+            }
+        }
+
         let mut channel_names = BTreeSet::new();
         for channel in &self.channels {
             if channel.name.trim().is_empty() {
@@ -366,6 +515,7 @@ impl VoiceConfig {
         if channel.name.is_empty() {
             return Err(AxonError::config_invalid("语音渠道名称不能为空"));
         }
+        let channel_protocol = channel.protocol.trim().to_owned();
         let final_name = channel.name.clone();
         let previous_name = original_name
             .map(str::trim)
@@ -424,6 +574,7 @@ impl VoiceConfig {
             model.name = model.name.trim().to_owned();
             model.id = model.id.trim().to_owned();
             model.voice = model.voice.trim().to_owned();
+            normalize_asr_table_ids_for_protocol(&channel_protocol, &mut model);
             model.channel = final_name.clone();
             if model.name.is_empty() {
                 return Err(AxonError::config_invalid("语音模型名称不能为空"));

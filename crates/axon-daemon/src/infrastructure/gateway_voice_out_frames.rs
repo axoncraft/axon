@@ -2,7 +2,54 @@
 //!
 //! 所有文案与错误码都从 [`VoiceFailure`] 取，禁止在调用点另写一套字符串。
 
+use super::gateway_voice_worker::VoiceOut;
 use axon_voice::VoiceFailure;
+
+/// 将底层 `VoiceEvent` 映射为工作线程对外输出。
+pub(super) fn event_out(event: axon_voice_bridge::VoiceEvent) -> Option<VoiceOut> {
+    use axon_voice_bridge::VoiceEvent;
+    match event {
+        VoiceEvent::Partial(partial) => Some(VoiceOut::Text(
+            serde_json::json!({
+                "type": "partial",
+                "utteranceSeq": partial.utterance_seq,
+                "text": partial.text,
+            })
+            .to_string(),
+        )),
+        VoiceEvent::Final(final_message) => Some(VoiceOut::Final {
+            utterance_seq: final_message.utterance_seq,
+            text: final_message.text,
+            start_ms: final_message.start_ms,
+            end_ms: final_message.end_ms,
+            finalize_ms: final_message.finalize_ms,
+        }),
+        VoiceEvent::Audio { epoch, seq, audio } => Some(VoiceOut::Audio {
+            epoch,
+            seq,
+            pcm: audio,
+        }),
+        VoiceEvent::AudioEnd { epoch } => Some(VoiceOut::AudioEnd { epoch }),
+        VoiceEvent::CueAudio { cue_id, seq, audio } => Some(VoiceOut::CueAudio {
+            cue_id,
+            seq,
+            pcm: audio,
+        }),
+        VoiceEvent::Error(error) => Some(VoiceOut::Text(error_json_with_family(
+            &error.code,
+            &error.stage,
+            error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.family.as_deref()),
+        ))),
+        VoiceEvent::CueStatus(_)
+        | VoiceEvent::Heartbeat(_)
+        | VoiceEvent::Warm(_)
+        | VoiceEvent::Closed
+        | VoiceEvent::Ignored(_) => None,
+    }
+}
 
 /// `state` 帧。
 pub(super) fn state_json(phase: &str) -> String {

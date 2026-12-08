@@ -61,6 +61,14 @@ disabled = []
 # 双脑前脑模型：引用 [[models]] 中的路由名或模型 ID，用于语音随问随答与异步 handoff 调度。
 # 留空或省略时优先自动回退至 agent.default_model（配轻量系统提示词与无/低思考强度）；默认值：无。
 # front_model = "gpt-5.4-mini"
+# 用户自定义热词清单（与当前工作区术语及内置技术词合并送往云端 ASR 与纠错模型）；默认值：[]。
+# hot_words = ["Axon", "Tauri", "Cargo"]
+# 是否在服务端叠加本地神经降噪（采集端已开启系统降噪，仅极嘈杂环境建议开启）；默认值：false。
+# uplink_denoise = false
+# 是否启用轻量文本模型对语音转写结果做同音错字与中英混说后处理纠错；默认值：true。
+# asr_correction = true
+# 云端 ASR 句末静音判停窗口（毫秒，范围 400..=3000）；默认值：1100。
+# end_silence_ms = 1100
 
 # 语音供应商（同构于 [[providers]]；统一走双向流式 WebSocket，单张火山引擎渠道可同时承载 ASR 与 TTS，共用一把 ARK_KEY）。
 [[voice.channels]]

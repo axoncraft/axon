@@ -101,6 +101,7 @@ fn streaming_definite_utterances_increment_sequence_without_closing() {
         has_uncommitted_audio: true,
         frame_buf: Vec::new(),
         language: "zh".to_owned(),
+        hot_words: Vec::new(),
         request_open: true,
         socket_finalized: false,
         closed: false,
@@ -345,6 +346,7 @@ fn idle_transport(has_uncommitted_audio: bool) -> super::VolcAsrTransport {
         has_uncommitted_audio,
         frame_buf: Vec::new(),
         language: "zh".to_owned(),
+        hot_words: Vec::new(),
         request_open: true,
         socket_finalized: false,
         closed: false,
@@ -397,4 +399,65 @@ fn wait_packet_timeout_is_benign_even_with_trailing_audio_but_other_errors_stay_
         matches!(&parsed, Some(Frame::Control(Control::Error(error))) if error.code == "asr_45000001"),
         "其他服务端错误不得被吞掉：{parsed:?}"
     );
+}
+
+#[test]
+fn full_request_payload_enables_nonstream_corpus_and_mixed_lang_auto() {
+    let hot_words = vec!["Axon".to_owned(), "Tauri".to_owned(), "知微".to_owned()];
+    let payload = super::codec::build_full_request_payload(
+        "zh",
+        1_250,
+        &hot_words,
+        Some("boost-1"),
+        Some("correct-2"),
+    );
+    assert_eq!(payload["request"]["enable_nonstream"], true);
+    assert_eq!(payload["request"]["end_window_size"], 1_250);
+    assert!(
+        payload["request"].get("language").is_none(),
+        "zh 下省略 language 以开启中英混合自动识别"
+    );
+    assert_eq!(payload["request"]["corpus"]["boosting_table_id"], "boost-1");
+    assert_eq!(
+        payload["request"]["corpus"]["correct_table_id"],
+        "correct-2"
+    );
+    let ctx: serde_json::Value = serde_json::from_str(
+        payload["request"]["corpus"]["context"]
+            .as_str()
+            .expect("context 为 JSON 字符串"),
+    )
+    .unwrap();
+    assert_eq!(ctx["hotwords"][0]["word"], "Axon");
+    assert_eq!(ctx["hotwords"][2]["word"], "知微");
+
+    let en_payload = super::codec::build_full_request_payload("en", 900, &[], None, None);
+    assert_eq!(en_payload["request"]["language"], "en");
+    assert!(en_payload["request"].get("corpus").is_none());
+
+    let many_words: Vec<String> = (0..120)
+        .map(|i| format!("LongTechTermName_{i:03}"))
+        .collect();
+    let bounded = super::codec::build_full_request_payload("zh", 1_100, &many_words, None, None);
+    let ctx_str = bounded["request"]["corpus"]["context"].as_str().unwrap();
+    assert!(
+        ctx_str.len() <= 1_500,
+        "内联热词必须有字节上限，实际 {}",
+        ctx_str.len()
+    );
+    let parsed_bounded: serde_json::Value = serde_json::from_str(ctx_str).unwrap();
+    assert!(
+        parsed_bounded["hotwords"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+
+    for zh_variant in ["zh-CN", "zh_CN", "ZH-Hans"] {
+        let variant_payload =
+            super::codec::build_full_request_payload(zh_variant, 1_100, &[], None, None);
+        assert!(
+            variant_payload["request"].get("language").is_none(),
+            "{zh_variant} 同样应省略 language 以开启中英混合识别"
+        );
+    }
 }

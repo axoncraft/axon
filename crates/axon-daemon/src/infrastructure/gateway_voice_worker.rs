@@ -4,7 +4,7 @@
 //! 控制命令（`stop`/`cancel`/`shutdown`）永不被丢弃，保证会话一定能收尾。
 
 use super::gateway_voice_metrics::VoiceMetrics;
-use super::gateway_voice_out_frames::{error_json, error_json_with_family, state_json};
+use super::gateway_voice_out_frames::{error_json, error_json_with_family, event_out, state_json};
 #[cfg(test)]
 use super::gateway_voice_provider::ProviderSession;
 use super::gateway_voice_provider::{VoiceRuntime, open};
@@ -352,11 +352,17 @@ impl VoiceWorker {
     }
 }
 
+/// 会话工作线程的识别与合成启动参数。
+pub(super) struct WorkerSessionOptions<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) lang: &'a str,
+    pub(super) hot_words: Vec<String>,
+    pub(super) tts_enabled: bool,
+}
+
 /// 拉起工作线程；返回可推音频与收线的句柄。
 pub(super) fn spawn_worker(
-    session_id: &str,
-    lang: &str,
-    tts_enabled: bool,
+    options: WorkerSessionOptions<'_>,
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
@@ -365,13 +371,15 @@ pub(super) fn spawn_worker(
     if runtime.asr().is_none() {
         return Err((error_json("provider_unavailable", "arming"), false));
     }
+    let source = WorkerSessionSource::OpenFromRuntime {
+        runtime,
+        tts_enabled: options.tts_enabled,
+    };
     Ok(spawn_worker_from_source(
-        WorkerSessionSource::OpenFromRuntime {
-            runtime,
-            tts_enabled,
-        },
-        session_id.to_owned(),
-        lang.to_owned(),
+        source,
+        options.session_id.to_owned(),
+        options.lang.to_owned(),
+        options.hot_words,
         out,
         warmup,
         metrics,
@@ -398,6 +406,7 @@ pub(super) fn spawn_worker_with(
         WorkerSessionSource::Ready(session),
         session_id,
         "zh".to_owned(),
+        Vec::new(),
         out,
         warmup,
         metrics,
@@ -408,6 +417,7 @@ fn spawn_worker_from_source(
     source: WorkerSessionSource,
     session_id: String,
     lang: String,
+    hot_words: Vec<String>,
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
@@ -415,17 +425,13 @@ fn spawn_worker_from_source(
     let queue = Arc::new(CommandQueue::new(AUDIO_QUEUE_CAPACITY));
     let worker = Arc::new(VoiceWorker::new(Arc::clone(&queue), Arc::clone(&metrics)));
     std::thread::spawn(move || {
-        run_worker(
-            WorkerConfig {
-                source,
-                session_id,
-                lang,
-            },
-            queue,
-            out,
-            warmup,
-            metrics,
-        );
+        let cfg = WorkerConfig {
+            source,
+            session_id,
+            lang,
+            hot_words,
+        };
+        run_worker(cfg, queue, out, warmup, metrics);
     });
     worker
 }
@@ -434,9 +440,7 @@ impl super::GatewayHttpState {
     /// 按运行态拉起本会话的工作线程；测试可注入进程内脚本提供方。
     pub(super) fn spawn_voice_worker(
         &self,
-        session_id: &str,
-        lang: &str,
-        tts_enabled: bool,
+        options: WorkerSessionOptions<'_>,
         out: VoiceOutSender,
         warmup: Duration,
         metrics: Arc<VoiceMetrics>,
@@ -451,14 +455,14 @@ impl super::GatewayHttpState {
                     family: "asr",
                     model: "scripted".to_owned(),
                 },
-                session_id.to_owned(),
+                options.session_id.to_owned(),
                 out,
                 warmup,
                 metrics,
             ));
         }
         let runtime = self.voice_runtime.snapshot();
-        spawn_worker(session_id, lang, tts_enabled, out, warmup, metrics, runtime)
+        spawn_worker(options, out, warmup, metrics, runtime)
     }
 }
 
@@ -475,6 +479,7 @@ struct WorkerConfig {
     source: WorkerSessionSource,
     session_id: String,
     lang: String,
+    hot_words: Vec<String>,
 }
 
 fn run_worker(
@@ -488,6 +493,7 @@ fn run_worker(
         source,
         session_id,
         lang,
+        hot_words,
     } = config;
     let session = match source {
         #[cfg(test)]
@@ -530,7 +536,7 @@ fn run_worker(
         }
     }
     if bridge
-        .start(&session_id, "full_duplex", &lang, &[])
+        .start(&session_id, "full_duplex", &lang, &hot_words)
         .is_err()
     {
         metrics.record_error("protocol_sequence");
@@ -645,51 +651,6 @@ fn run_worker(
         }
     }
     bridge.shutdown();
-}
-
-fn event_out(event: axon_voice_bridge::VoiceEvent) -> Option<VoiceOut> {
-    use axon_voice_bridge::VoiceEvent;
-    match event {
-        VoiceEvent::Partial(partial) => Some(VoiceOut::Text(
-            serde_json::json!({
-                "type": "partial",
-                "utteranceSeq": partial.utterance_seq,
-                "text": partial.text,
-            })
-            .to_string(),
-        )),
-        VoiceEvent::Final(final_message) => Some(VoiceOut::Final {
-            utterance_seq: final_message.utterance_seq,
-            text: final_message.text,
-            start_ms: final_message.start_ms,
-            end_ms: final_message.end_ms,
-            finalize_ms: final_message.finalize_ms,
-        }),
-        VoiceEvent::Audio { epoch, seq, audio } => Some(VoiceOut::Audio {
-            epoch,
-            seq,
-            pcm: audio,
-        }),
-        VoiceEvent::AudioEnd { epoch } => Some(VoiceOut::AudioEnd { epoch }),
-        VoiceEvent::CueAudio { cue_id, seq, audio } => Some(VoiceOut::CueAudio {
-            cue_id,
-            seq,
-            pcm: audio,
-        }),
-        VoiceEvent::Error(error) => Some(VoiceOut::Text(error_json_with_family(
-            &error.code,
-            &error.stage,
-            error
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.family.as_deref()),
-        ))),
-        VoiceEvent::CueStatus(_)
-        | VoiceEvent::Heartbeat(_)
-        | VoiceEvent::Warm(_)
-        | VoiceEvent::Closed
-        | VoiceEvent::Ignored(_) => None,
-    }
 }
 
 #[cfg(test)]

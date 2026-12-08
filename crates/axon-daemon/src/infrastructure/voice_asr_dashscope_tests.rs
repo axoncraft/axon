@@ -11,20 +11,49 @@ use super::*;
 
 #[test]
 fn dashscope_asr_run_task_and_finish_task_payloads_match_duplex_protocol() {
-    let run: serde_json::Value =
-        serde_json::from_str(&run_task_payload("t-1", "paraformer-realtime-v2", "zh"))
-            .expect("合法 JSON");
+    let run: serde_json::Value = serde_json::from_str(&run_task_payload(
+        "t-1",
+        "paraformer-realtime-v2",
+        "zh",
+        1_100,
+        Some("vocab-123"),
+    ))
+    .expect("合法 JSON");
     assert_eq!(run["header"]["action"], "run-task");
     assert_eq!(run["header"]["task_id"], "t-1");
     assert_eq!(run["header"]["streaming"], "duplex");
     assert_eq!(run["payload"]["model"], "paraformer-realtime-v2");
     assert_eq!(run["payload"]["parameters"]["sample_rate"], 16_000);
-    assert_eq!(run["payload"]["parameters"]["language_hints"][0], "zh");
+    assert_eq!(
+        run["payload"]["parameters"]["language_hints"],
+        serde_json::json!(["zh", "en"])
+    );
     assert_eq!(
         run["payload"]["parameters"]["semantic_punctuation_enabled"],
         false
     );
-    assert_eq!(run["payload"]["parameters"]["max_sentence_silence"], 800);
+    assert_eq!(
+        run["payload"]["parameters"]["disfluency_removal_enabled"],
+        true
+    );
+    assert_eq!(run["payload"]["parameters"]["max_sentence_silence"], 1_100);
+    assert_eq!(run["payload"]["parameters"]["vocabulary_id"], "vocab-123");
+
+    for zh_variant in ["zh-CN", "zh_CN"] {
+        let variant: serde_json::Value = serde_json::from_str(&run_task_payload(
+            "t-var",
+            "paraformer-realtime-v2",
+            zh_variant,
+            1_100,
+            None,
+        ))
+        .expect("合法 JSON");
+        assert_eq!(
+            variant["payload"]["parameters"]["language_hints"],
+            serde_json::json!(["zh", "en"]),
+            "{zh_variant} 应启用中英双语提示"
+        );
+    }
 
     let finish: serde_json::Value =
         serde_json::from_str(&finish_task_payload("t-1")).expect("合法 JSON");

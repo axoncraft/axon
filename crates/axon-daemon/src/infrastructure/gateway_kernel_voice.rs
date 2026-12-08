@@ -29,7 +29,7 @@ impl GatewayContext {
         }
     }
 
-    /// 持久化前脑语音回复定稿并广播 `turn_completed` 与 `Understood` 状态。
+    /// 持久化前脑语音回复定稿并通知轮次收口与 `Understood` 状态。
     pub fn complete_voice_front_turn(
         &self,
         session_id: &axon_domain::DaemonSessionId,
@@ -39,5 +39,11 @@ impl GatewayContext {
         self.ensure_running()?;
         self.ingress
             .complete_voice_front_turn(session_id, interaction_id, final_text)
+    }
+
+    /// 查询指定工作区的根目录路径；未就绪或不存在时返回 `None`。
+    pub fn workspace_root(&self, workspace_id: &str) -> Option<String> {
+        self.ensure_running().ok()?;
+        self.ingress.workspace_root(workspace_id)
     }
 }

@@ -74,6 +74,7 @@ fn voice_channel_profile_lifecycle_add_edit_rename_and_remove() {
         speech_rate: 0,
         priority: 10,
         weight: 1,
+        ..VoiceModelInput::default()
     };
     let asr_model = VoiceModelInput {
         name: "doubao-asr".to_owned(),
@@ -83,6 +84,9 @@ fn voice_channel_profile_lifecycle_add_edit_rename_and_remove() {
         speech_rate: 0,
         priority: 10,
         weight: 1,
+        boosting_table_id: Some("boost-x".to_owned()),
+        correct_table_id: Some("correct-y".to_owned()),
+        ..VoiceModelInput::default()
     };
 
     // 1. 单张供应商卡片同时新增 TTS 与 ASR 产品
@@ -203,6 +207,54 @@ fn front_model_is_projected_preserved_and_listed_in_text_models() {
     assert_eq!(dto.front_model.as_deref(), Some("fast-chat"));
     assert_eq!(dto.default_model, "fast-chat");
     assert_eq!(dto.text_models, vec!["fast-chat".to_owned()]);
+    assert!(dto.asr_correction);
+    assert!(!dto.uplink_denoise);
+    assert_eq!(dto.end_silence_ms, 1_100);
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn protocol_switch_strips_foreign_asr_table_ids_in_dto_and_profile_upsert() {
+    let dto = VoiceConfigDto {
+        front_model: None,
+        hot_words: Vec::new(),
+        uplink_denoise: false,
+        asr_correction: true,
+        end_silence_ms: 1_100,
+        channels: vec![VoiceChannelDto {
+            name: "bailian".to_owned(),
+            enabled: true,
+            protocol: "dashscope".to_owned(),
+            base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/inference".to_owned(),
+            api_key_env: Some("DASHSCOPE_API_KEY".to_owned()),
+            api_key_configured: false,
+            priority: 100,
+            weight: 1,
+        }],
+        models: vec![VoiceModelDto {
+            name: "asr-1".to_owned(),
+            channel: "bailian".to_owned(),
+            id: "qwen-audio-3.1-asr-flash-streaming".to_owned(),
+            role: "asr".to_owned(),
+            voice: String::new(),
+            speech_rate: 0,
+            priority: 0,
+            weight: 1,
+            boosting_table_id: Some("stale-boost".to_owned()),
+            correct_table_id: Some("stale-correct".to_owned()),
+            vocabulary_id: Some("  vocab-keep  ".to_owned()),
+        }],
+        protocols: Vec::new(),
+        roles: Vec::new(),
+        text_models: Vec::new(),
+        default_model: String::new(),
+    };
+    let restored = from_dto(dto, &BTreeMap::new());
+    assert_eq!(restored.models[0].boosting_table_id, None);
+    assert_eq!(restored.models[0].correct_table_id, None);
+    assert_eq!(
+        restored.models[0].vocabulary_id.as_deref(),
+        Some("vocab-keep")
+    );
 }

@@ -321,3 +321,68 @@ fn setup_voice_front_model_sets_validates_and_clears() {
             .any(|item| item == "voice.front_model.cleared")
     );
 }
+
+#[test]
+fn setup_voice_recognition_tuning_and_asr_tables_roundtrip() {
+    let mut config = AxonConfig::default();
+    let cmd = voice_command(&[
+        "--channel",
+        "volcengine",
+        "--protocol",
+        "volcengine-ark-multimodal",
+        "--model",
+        "doubao-asr",
+        "--role",
+        "asr",
+        "--boosting-table-id",
+        "boost-1",
+        "--correct-table-id",
+        "correct-2",
+        "--uplink-denoise",
+        "true",
+        "--asr-correction",
+        "false",
+        "--end-silence-ms",
+        "1400",
+        "--hot-words",
+        "Axon, Tauri，知微",
+    ]);
+    apply_voice_mutation(&mut config, &cmd).unwrap();
+    assert!(config.voice.uplink_denoise);
+    assert!(!config.voice.asr_correction);
+    assert_eq!(config.voice.end_silence_ms, 1_400);
+    assert_eq!(config.voice.hot_words, vec!["Axon", "Tauri", "知微"]);
+    assert_eq!(
+        config.voice.models[0].boosting_table_id.as_deref(),
+        Some("boost-1")
+    );
+    assert_eq!(
+        config.voice.models[0].correct_table_id.as_deref(),
+        Some("correct-2")
+    );
+
+    let clear_words = voice_command(&["--hot-words", "none"]);
+    apply_voice_mutation(&mut config, &clear_words).unwrap();
+    assert!(config.voice.hot_words.is_empty());
+
+    // 切换渠道协议到百炼并误传火山表 ID：自动剥离异构表 ID，仅保留百炼 vocabulary_id。
+    let switch_to_dashscope = voice_command(&[
+        "--channel",
+        "volcengine",
+        "--protocol",
+        "dashscope",
+        "--model",
+        "doubao-asr",
+        "--boosting-table-id",
+        "stale-volc",
+        "--vocabulary-id",
+        "vocab-99",
+    ]);
+    apply_voice_mutation(&mut config, &switch_to_dashscope).unwrap();
+    assert_eq!(config.voice.models[0].boosting_table_id, None);
+    assert_eq!(config.voice.models[0].correct_table_id, None);
+    assert_eq!(
+        config.voice.models[0].vocabulary_id.as_deref(),
+        Some("vocab-99")
+    );
+}

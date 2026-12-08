@@ -215,6 +215,8 @@ export interface NumberInputProps {
   min?: number;
   /** 允许的最大值。 */
   max?: number;
+  /** 仅允许整数输入（步进与失焦提交前自动取整）。 */
+  integer?: boolean;
   /** 数值后缀单位，例如 px。 */
   unit?: string;
   /** 无障碍名称。 */
@@ -235,13 +237,15 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   step = 1,
   min,
   max,
+  integer = false,
   unit,
   label,
   disabled = false,
   className = '',
 }) => {
   const clamp = (next: number): number => {
-    const lower = min === undefined ? next : Math.max(next, min);
+    const rounded = integer ? Math.round(next) : next;
+    const lower = min === undefined ? rounded : Math.max(rounded, min);
     return max === undefined ? lower : Math.min(lower, max);
   };
   const canDecrease = !disabled && (min === undefined || value > min);

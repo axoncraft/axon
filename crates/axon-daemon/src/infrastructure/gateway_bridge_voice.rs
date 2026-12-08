@@ -268,6 +268,16 @@ where
         );
         Ok(())
     }
+
+    pub(super) fn workspace_root_inner(&self, workspace_id: &str) -> Option<String> {
+        let wid = axon_domain::WorkspaceId::new(workspace_id.trim().to_owned()).ok()?;
+        self.dependencies
+            .store
+            .get_workspace(&wid)
+            .ok()
+            .flatten()
+            .map(|workspace| workspace.workspace_root)
+    }
 }
 
 fn annotate_interaction_id(

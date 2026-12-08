@@ -519,17 +519,7 @@ export async function attachmentSource(path: string): Promise<string> {
 
 // ------------------------------------------------------------ 剪贴板
 
-/*
- * 剪贴板走原生通道，不用网页层的 navigator.clipboard：
- * 后者对读取要弹一次系统授权、对写入要求窗口处于焦点，都会让右键菜单的复制粘贴时灵时不灵。
- */
-
-/** 读取剪贴板文本；剪贴板里没有文本时返回空串。 */
-export const clipboardReadText = (): Promise<string> => call('clipboard_read_text');
-
-/** 写入剪贴板文本。 */
-export const clipboardWriteText = (text: string): Promise<void> =>
-  call('clipboard_write_text', { text });
+export * from './ipcClipboard';
 
 // ------------------------------------------------------------ 正文导出
 

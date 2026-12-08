@@ -103,6 +103,7 @@ pub fn run_self_check() -> Result<SelfCheckResult, String> {
             speech_rate: 0,
             priority: 0,
             weight: 1,
+            ..VoiceModelInput::default()
         },
         VoiceModelInput {
             name: "self-check-asr".to_owned(),
@@ -112,6 +113,7 @@ pub fn run_self_check() -> Result<SelfCheckResult, String> {
             speech_rate: 0,
             priority: 0,
             weight: 1,
+            ..VoiceModelInput::default()
         },
     ];
     let _ = voice_channel_profile_upsert_at(&test_config_path, voice_channel, voice_models, None)?;

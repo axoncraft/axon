@@ -44,7 +44,14 @@ import { useVoiceWindowGuards } from './useVoiceWindowGuards';
  * - 任意活跃态按 Esc、窗口 blur 或页面隐藏（visibilitychange）立即关闭麦克风、停止播报并落回 idle。
  */
 
-/** 听写关闭后等待定稿的上限；超时静默收口，不把入口挂在等待态。 */
+/*
+ * 松手后的收口兜底。
+ *
+ * 正常路径是等服务端回 `final` / `closed`；这条定时器只兜「帧丢了」的极端情况。
+ * 预算：云端 ASR 收尾最长 5s（DashScope FINISH_TIMEOUT），语音回合收口里的
+ * 纠错请求另有自己的硬超时。这里的值必须大于两者之和，否则会在文本还没回来时
+ * 就把整句听写关掉。8s 是当前预算下的安全上界。
+ */
 const FINALIZE_TIMEOUT_MS = 8_000;
 
 /** 状态行的计时刷新间隔。 */
@@ -317,8 +324,14 @@ export function useComposerVoice({
       finalizeTimer.current = null;
       pendingFinal.current = '';
       closeSession();
+      /*
+       * 兜底必须自己收口：服务端可能既不发 `final` 也不发 `closed`
+       * （会话已被回收、`voice_stop` 落空）。少了这一步 `active` 永远为真，
+       * 录音浮层就停在「正在转写…」再也不退。
+       */
+      settle('idle');
     }, FINALIZE_TIMEOUT_MS);
-  }, [clearFinalizeTimer, closeSession, closeToIdle, mode, stopCapture, stopElapsed]);
+  }, [clearFinalizeTimer, closeSession, closeToIdle, mode, settle, stopCapture, stopElapsed]);
 
   /** 真正开始采集；此时授权已经确认。 */
   const beginCapture = React.useCallback(

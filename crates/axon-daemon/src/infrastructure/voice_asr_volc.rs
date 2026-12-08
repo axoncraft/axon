@@ -48,8 +48,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// WebSocket 关闭帧发送超时。
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
-/// 服务端 VAD 静音判停窗口（ms）：停顿超过该值即自动定稿，支撑免提连续对话。
-const DEFAULT_END_WINDOW_MS: u32 = 800;
+/// 服务端 VAD 静音判停窗口默认值（ms）：略宽松以减少句中停顿被提前切碎。
+const DEFAULT_END_WINDOW_MS: u32 = 1_100;
 /// 首帧占用的序号；音频从它加一开始。
 const FIRST_AUDIO_SEQ: i32 = 2;
 /// 服务端「等待音频包超时」错误码：连接空闲（客户端在播报期间不上行）时由服务端主动给出。
@@ -75,6 +75,12 @@ pub struct VolcAsrConfig {
     pub model: String,
     /// 转写语言，`auto` 表示由服务端判定。
     pub language: String,
+    /// 句末静音判停窗口（毫秒）。
+    pub end_window_ms: u32,
+    /// 云端热词表 ID（可选）。
+    pub boosting_table_id: Option<String>,
+    /// 云端替换纠错表 ID（可选）。
+    pub correct_table_id: Option<String>,
 }
 
 impl VolcAsrConfig {
@@ -105,7 +111,33 @@ impl VolcAsrConfig {
             resource_id: resource_id.into(),
             model,
             language,
+            end_window_ms: DEFAULT_END_WINDOW_MS,
+            boosting_table_id: None,
+            correct_table_id: None,
         }
+    }
+
+    /// 覆盖句末静音判停窗口（毫秒）。
+    #[must_use]
+    pub fn with_end_window_ms(mut self, end_window_ms: u32) -> Self {
+        self.end_window_ms = end_window_ms;
+        self
+    }
+
+    /// 配置可选的云端热词表与替换纠错表 ID。
+    #[must_use]
+    pub fn with_tables(
+        mut self,
+        boosting_table_id: Option<String>,
+        correct_table_id: Option<String>,
+    ) -> Self {
+        self.boosting_table_id = boosting_table_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        self.correct_table_id = correct_table_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        self
     }
 }
 
@@ -141,6 +173,8 @@ pub(super) struct VolcAsrTransport {
     frame_buf: Vec<u8>,
     /// 首帧要带的语言，来自 `SessionStart`。
     language: String,
+    /// 会话级热词（来自 `SessionStart.hot_words`），注入 `corpus.context`。
+    hot_words: Vec<String>,
     /// 当前是否有未收尾的请求（已发首帧、未发末帧）。
     request_open: bool,
     /// 当前连接是否已发送负序号末帧（等待收尾中，不可复发首帧）。
@@ -173,6 +207,7 @@ impl VolcAsrTransport {
             has_uncommitted_audio: false,
             frame_buf: Vec::with_capacity(4096),
             language: config.language.clone(),
+            hot_words: Vec::new(),
             request_open: false,
             socket_finalized: false,
             closed: false,
@@ -276,25 +311,15 @@ impl VolcAsrTransport {
         }
     }
 
-    /// 发送首帧：语言、音频参数、VAD 断句窗口与结果形态都在这里配置。
+    /// 发送首帧：语言、音频参数、VAD 断句窗口与语料热词都在这里配置。
     fn send_full_request(&mut self, language: &str) -> Result<(), TransportError> {
-        let mut request = serde_json::json!({
-            "model_name": "bigmodel",
-            "enable_itn": true,
-            "enable_punc": true,
-            "enable_ddc": true,
-            "show_utterances": true,
-            "end_window_size": DEFAULT_END_WINDOW_MS,
-            "result_type": "full",
-        });
-        if !language.eq_ignore_ascii_case("auto") && !language.trim().is_empty() {
-            request["language"] = serde_json::json!(language);
-        }
-        let payload = serde_json::json!({
-            "user": { "uid": "axon" },
-            "audio": { "format": "pcm", "codec": "raw", "rate": 16_000, "bits": 16, "channel": 1 },
-            "request": request,
-        });
+        let payload = build_full_request_payload(
+            language,
+            self.config.end_window_ms,
+            &self.hot_words,
+            self.config.boosting_table_id.as_deref(),
+            self.config.correct_table_id.as_deref(),
+        );
         let encoded = serde_json::to_vec(&payload)
             .map_err(|error| TransportError::Write(format!("识别首帧序列化失败：{error}")))?;
         let body = gzip(&encoded)?;
@@ -354,69 +379,26 @@ impl VolcAsrTransport {
 
     /// 解析一帧服务端消息；无事件可交付时返回 `None`。
     fn parse_server(&mut self, bytes: &[u8]) -> Result<Option<Frame>, TransportError> {
-        if bytes.len() < 4 {
-            return Err(TransportError::Read("识别帧过短".to_owned()));
-        }
-        let header_size = usize::from(bytes[0] & 0x0F) * 4;
-        let message_type = bytes[1] >> 4;
-        let flags = bytes[1] & 0x0F;
-        let compression = bytes[2] & 0x0F;
-        if header_size < 4 || header_size > bytes.len() {
-            return Err(TransportError::Read("识别帧头越界".to_owned()));
-        }
-        let mut offset = header_size;
-        if matches!(flags, FLAG_POSITIVE_SEQ | FLAG_LAST_WITH_SEQ) {
-            let Some(next) = offset.checked_add(4) else {
-                return Ok(None);
-            };
-            offset = next;
-        }
-        if message_type == MT_SERVER_ACK {
-            return Ok(None);
-        }
-        if message_type == MT_SERVER_ERROR {
-            let (code, _message) = read_error(bytes, offset, compression);
-            self.retire_socket();
-            if code == ASR_WAIT_PACKET_TIMEOUT_CODE {
-                // 等包超时说明这条连接已有一段时间没有上行：助手思考与播报期间客户端不上行麦克风，
-                // 定稿与停止上行之间也可能夹着几帧尾音。无论哪种都是静默间隙：退役连接，
-                // 下一句开口时按需重连，不得把整个语音会话判死。
-                return Ok(None);
+        match decode_server_packet(bytes)? {
+            ParsedServerPacket::Ack | ParsedServerPacket::Ignored => Ok(None),
+            ParsedServerPacket::Error(code) => {
+                self.retire_socket();
+                if code == ASR_WAIT_PACKET_TIMEOUT_CODE {
+                    // 等包超时说明这条连接已有一段时间没有上行：退役连接，下一句开口时按需重连。
+                    return Ok(None);
+                }
+                Ok(Some(Frame::Control(Control::Error(ErrorMsg {
+                    code: format!("asr_{code}"),
+                    stage: "listening".to_owned(),
+                    retryable: false,
+                    detail: None,
+                }))))
             }
-            return Ok(Some(Frame::Control(Control::Error(ErrorMsg {
-                code: format!("asr_{code}"),
-                stage: "listening".to_owned(),
-                retryable: false,
-                detail: None,
-            }))));
+            ParsedServerPacket::Response { value, is_last } => {
+                self.ingest_server_json(&value, is_last);
+                Ok(self.pending.pop_front())
+            }
         }
-        if message_type != MT_SERVER_RESPONSE {
-            return Ok(None);
-        }
-        let Some(size) = read_u32(bytes, offset) else {
-            return Ok(None);
-        };
-        let Some(body_start) = offset.checked_add(4) else {
-            return Ok(None);
-        };
-        let Some(end) = body_start.checked_add(size as usize) else {
-            return Ok(None);
-        };
-        let Some(body) = bytes.get(body_start..end) else {
-            return Ok(None);
-        };
-        let raw = if compression == COMPRESSION_GZIP && !body.is_empty() {
-            decompress_gzip_limited(body)?
-        } else {
-            body.to_vec()
-        };
-        let value: serde_json::Value = match serde_json::from_slice(&raw) {
-            Ok(value) => value,
-            Err(_) => return Ok(None),
-        };
-        let is_last = matches!(flags, FLAG_LAST_NO_SEQ | FLAG_LAST_WITH_SEQ);
-        self.ingest_server_json(&value, is_last);
-        Ok(self.pending.pop_front())
     }
 
     /// 消费服务端 JSON：`definite: true` 分句在流中立即定稿且保持长连；末帧按未提交残余兜底。
@@ -543,6 +525,7 @@ impl HostTransport for VolcAsrTransport {
                 if !start.lang.trim().is_empty() {
                     self.language = start.lang.clone();
                 }
+                self.hot_words = start.hot_words.clone();
                 self.next_utterance_seq = 1;
                 self.pending_stop_seq = None;
                 self.has_uncommitted_audio = false;

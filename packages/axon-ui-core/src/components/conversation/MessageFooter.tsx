@@ -29,7 +29,7 @@ export const MessageActionButton: React.FC<{
     title={title}
     disabled={disabled}
     onClick={onClick}
-    className={`${MESSAGE_ACTION_SIZE} flex items-center justify-center rounded-sm transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus hover:bg-hover hover:text-text-primary disabled:cursor-wait disabled:opacity-40 ${
+    className={`axon-touch-target ${MESSAGE_ACTION_SIZE} flex items-center justify-center rounded-sm transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus hover:bg-hover hover:text-text-primary disabled:cursor-wait disabled:opacity-40 ${
       tone === 'ok'
         ? 'text-ok-ink'
         : tone === 'danger'
@@ -81,7 +81,6 @@ export const MessageFooter: React.FC<MessageFooterProps> = ({
       <span className="text-meta text-text-tertiary">来源 {channel}</span>
     )}
     {atMs !== null && <span className={MESSAGE_TIME_CLASS}>{formatMessageTime(atMs)}</span>}
-    {status}
     {children !== undefined && (
       <div
         className={`${revealActions ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'} items-center gap-0.5`}
@@ -89,5 +88,6 @@ export const MessageFooter: React.FC<MessageFooterProps> = ({
         {children}
       </div>
     )}
+    {status}
   </div>
 );

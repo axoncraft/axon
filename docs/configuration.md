@@ -93,6 +93,10 @@ Axon 使用以下用户级目录布局：
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
 | `voice.front_model` | 字符串或省略 | 已配置的启用非 embedding 模型名或模型 ID；作为语音前脑快答模型，省略时自动回退 `agent.default_model` | 无 |
+| `voice.hot_words` | 字符串数组 | 最多 200 条、单条 `1..=64` 字符的自定义热词；建连时自动与工作区术语合并送往识别与前脑上下文 | `[]` |
+| `voice.uplink_denoise` | 布尔值 | `true`、`false`（服务端是否叠加本地神经降噪） | `false` |
+| `voice.asr_correction` | 布尔值 | `true`、`false`（在听写与无前脑直投模式下启用轻量文本模型纠错，跳过低歧义超短口语；双脑对话由前脑直接结合术语还原意图） | `true` |
+| `voice.end_silence_ms` | 整数 | `400..=3000`，单位毫秒（云端 ASR 句末静音判停窗口） | `1100` |
 | `voice.channels[].name` | 字符串 | 段内唯一，产品 `channel` 引用它 | `""` |
 | `voice.channels[].enabled` | 布尔值 | `true`、`false` | `true` |
 | `voice.channels[].protocol` | 字符串 | `volcengine-ark-multimodal`、`dashscope` | `"volcengine-ark-multimodal"` |
@@ -109,6 +113,9 @@ Axon 使用以下用户级目录布局：
 | `voice.models[].speech_rate` | 整数 | `-50..=100`，`0` 为默认（仅 `tts` 使用） | `0` |
 | `voice.models[].priority` | 整数 | 数值越大越优先 | `0` |
 | `voice.models[].weight` | 无符号整数 | 同优先级内权重，与渠道权重相乘后参与排序 | `1` |
+| `voice.models[].boosting_table_id` | 字符串或省略 | 火山引擎自学习热词表 ID（仅 `asr` 使用） | 无 |
+| `voice.models[].correct_table_id` | 字符串或省略 | 火山引擎云端替换纠错表 ID（仅 `asr` 使用） | 无 |
+| `voice.models[].vocabulary_id` | 字符串或省略 | 阿里百炼定制热词 `vocabulary_id`（仅 `asr` 使用） | 无 |
 
 完整可复制样例见 [`config.example.toml`](../config.example.toml) 的 `[voice]` 段。
 

@@ -272,6 +272,7 @@ export const TurnBlock = React.memo<TurnBlockProps>(
                     repeats={row.repeats}
                     repeatsMs={row.repeatsMs}
                     retryPrompt={row.cell.role === 'failure' ? retryPrompt : undefined}
+                    mobile={mobile}
                   />
                 ) : (
                   /*

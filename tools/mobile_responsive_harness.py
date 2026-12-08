@@ -39,6 +39,8 @@ HARNESS_BRIDGE_JS = r"""
     } catch {}
   }
   const nowMs = Date.now();
+  const sampleAnswerText =
+    "已为手机、折叠屏与平板横屏完成五态自适应与右侧停靠面板验证。\n\n```powershell\nping -n 3 10.99.0.1\n```";
   const sampleProfile = {
     id: 'prof-1',
     name: 'Studio Daemon',
@@ -180,7 +182,7 @@ HARNESS_BRIDGE_JS = r"""
     unregisterCallback: (id) => { callbacks.delete(id); },
     convertFileSrc: (path) => path,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-    invoke: async (cmd, _args) => {
+    invoke: async (cmd, args) => {
       if (cmd === 'plugin:event|listen') {
         return listenerSeq++;
       }
@@ -188,6 +190,11 @@ HARNESS_BRIDGE_JS = r"""
         return null;
       }
       switch (cmd) {
+        case 'clipboard_write_text':
+          window.__axonLastClipboardText = String(args?.text ?? '');
+          return null;
+        case 'clipboard_read_text':
+          return typeof window.__axonLastClipboardText === 'string' ? window.__axonLastClipboardText : '';
         case 'connection_state':
           return {
             needsOnboarding: false,
@@ -245,7 +252,7 @@ HARNESS_BRIDGE_JS = r"""
                 attachments: [],
                 model: 'axon-reasoner-pro',
                 reasoningEffort: 'medium',
-                answerText: '已为手机、折叠屏与平板横屏完成五态自适应与右侧停靠面板验证。',
+                answerText: sampleAnswerText,
                 toolNames: [],
                 metrics: {
                   activeMs: 1850,
@@ -297,7 +304,70 @@ HARNESS_BRIDGE_JS = r"""
             reflectionNotice: null,
           };
         case 'conversation_history_events':
-          return { interactionId: 'int-1', events: [], nextAfter: 0, hasMore: false, tailSequence: 0, tailCursor: null };
+          return {
+            interactionId: 'int-1',
+            events: [
+              {
+                eventType: 'wire_event',
+                cursor: null,
+                replay: true,
+                payloadJson: JSON.stringify({
+                  schemaVersion: 'axon.wire.v3',
+                  eventId: 'ev-1',
+                  correlationId: 'history',
+                  interactionId: 'int-1',
+                  session: { sessionId: 'sess-1' },
+                  sequence: 1,
+                  recordedAtMs: nowMs - 120000,
+                  kind: {
+                    type: 'userMessage',
+                    payload: {
+                      partId: 'part-user-1',
+                      messageId: 'msg-user-1',
+                      content: '请帮我验证多端响应式与 Split Inspector 停靠布局。',
+                    },
+                  },
+                }),
+              },
+              {
+                eventType: 'wire_event',
+                cursor: null,
+                replay: true,
+                payloadJson: JSON.stringify({
+                  schemaVersion: 'axon.wire.v3',
+                  eventId: 'ev-2',
+                  correlationId: 'history',
+                  interactionId: 'int-1',
+                  session: { sessionId: 'sess-1' },
+                  sequence: 2,
+                  recordedAtMs: nowMs - 118000,
+                  kind: {
+                    type: 'assistantMessage',
+                    payload: {
+                      partId: 'part-assistant-1',
+                      messageId: 'msg-assistant-1',
+                      content: sampleAnswerText,
+                      delta: false,
+                    },
+                  },
+                }),
+              },
+              {
+                eventType: 'turn_completed',
+                cursor: null,
+                replay: true,
+                payloadJson: JSON.stringify({
+                  interactionId: 'int-1',
+                  response: sampleAnswerText,
+                  status: 'completed',
+                }),
+              },
+            ],
+            nextAfter: 3,
+            hasMore: false,
+            tailSequence: 3,
+            tailCursor: null,
+          };
         case 'conversation_session_subagents':
           return { sessionId: 'sess-1', subagents: [] };
         case 'conversation_session_questions':

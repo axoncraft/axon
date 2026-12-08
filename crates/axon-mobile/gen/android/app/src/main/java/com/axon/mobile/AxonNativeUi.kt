@@ -2,12 +2,16 @@ package com.axon.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.HapticFeedbackConstants
@@ -16,6 +20,9 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object AxonNativeUi {
   data class NativeInsetsSnapshot(
@@ -203,5 +210,56 @@ object AxonNativeUi {
   @JvmStatic
   fun installApk(context: Context, path: String): Boolean {
     return installApkStatus(context, path) == "launched"
+  }
+
+  private fun <T> runOnMainThread(defaultValue: T, block: () -> T): T {
+    val mainLooper = Looper.getMainLooper()
+    if (Looper.myLooper() == mainLooper) {
+      return try {
+        block()
+      } catch (err: Throwable) {
+        Log.w("AxonNativeUi", "clipboard main-thread operation failed", err)
+        defaultValue
+      }
+    }
+    val latch = CountDownLatch(1)
+    val resultRef = AtomicReference(defaultValue)
+    val posted = Handler(mainLooper).post {
+      try {
+        resultRef.set(block())
+      } catch (err: Throwable) {
+        Log.w("AxonNativeUi", "clipboard posted operation failed", err)
+      } finally {
+        latch.countDown()
+      }
+    }
+    if (!posted) return defaultValue
+    return try {
+      if (latch.await(2, TimeUnit.SECONDS)) resultRef.get() else defaultValue
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      defaultValue
+    }
+  }
+
+  @JvmStatic
+  fun writeClipboardText(context: Context, text: String): Boolean {
+    return runOnMainThread(false) {
+      val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: return@runOnMainThread false
+      clipboard.setPrimaryClip(ClipData.newPlainText("axon", text))
+      true
+    }
+  }
+
+  @JvmStatic
+  fun readClipboardText(context: Context): String? {
+    return runOnMainThread<String?>(null) {
+      val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: return@runOnMainThread null
+      val clip = clipboard.primaryClip ?: return@runOnMainThread ""
+      if (clip.itemCount <= 0) return@runOnMainThread ""
+      clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
+    }
   }
 }

@@ -101,6 +101,7 @@ struct ActiveFrontTurn {
 /// 单条语音 WS 会话的双脑编排状态。
 pub(super) struct DualBrainSession {
     bound_session_id: Option<DaemonSessionId>,
+    workspace_terms: Vec<String>,
     history: FrontBrainHistory,
     handoffs: VoiceHandoffRegistry,
     announcer: SafeAnnouncer,
@@ -122,6 +123,7 @@ impl DualBrainSession {
         let (handoff_tx, handoff_rx) = tokio_mpsc::channel(HANDOFF_CHANNEL_CAPACITY);
         Self {
             bound_session_id: None,
+            workspace_terms: Vec::new(),
             history: FrontBrainHistory::new(),
             handoffs: VoiceHandoffRegistry::new(),
             announcer: SafeAnnouncer::new(),
@@ -147,6 +149,16 @@ impl DualBrainSession {
     /// 返回当前语音连接绑定的主会话标识。
     pub(super) fn bound_session_id(&self) -> Option<&DaemonSessionId> {
         self.bound_session_id.as_ref()
+    }
+
+    /// 设置当前会话的工作区高频术语清单（会话启动时固定，供前脑同音纠偏并保持前缀稳定）。
+    pub(super) fn set_workspace_terms(&mut self, terms: Vec<String>) {
+        self.workspace_terms = terms;
+    }
+
+    /// 提供给 ASR 后处理纠错模型的最近数轮简短上下文。
+    pub(super) fn recent_context_for_correction(&self) -> Option<String> {
+        self.history.recent_context(3)
     }
 
     /// 前脑已装配且当前模型/凭据可用时返回 `true`。
@@ -347,6 +359,7 @@ impl DualBrainSession {
         let voice_runtime = state.voice_runtime.snapshot();
         let mut front_request = FrontBrainRequest {
             session_id: front_session_id,
+            workspace_terms: self.workspace_terms.clone(),
             persona_instructions: String::new(),
             checkpoint: self.history.checkpoint().map(str::to_owned),
             history: self.history.messages(),

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { TurnState } from '@axon/ui-core/conversation/transcript';
-import { isSpeechText, stripSpeechTag } from '@axon/ui-core/conversation/speechTag';
+import { hasSpeechLine, speechTextFromReply } from '@axon/ui-core/conversation/speechTag';
 import { commitCallLine, setCallDraft } from './callStream';
 
 /*
@@ -12,24 +12,51 @@ import { commitCallLine, setCallDraft } from './callStream';
  */
 
 /**
- * 当前会话里最后一条「播报」单元。
+ * 当前会话里最后一条「该进字幕」的 assistant 单元。
  *
- * 连续对话里一轮回复有两份正文：给眼睛看的完整答复，和给耳朵听的 `[text]` 行。
- * 通话页只该念后者：把整段 Markdown 答复搬进字幕，既不是这页该干的事，也会把
- * 布局撑爆。
+ * 连续对话里一轮回复可能有两份正文：给眼睛看的完整答复，和给耳朵听的
+ * `[text]` 行。优先取后者；没有 `[text]` 行时（前脑的口语回复本来就不带
+ * 这枚标记）回退到整条答复本身，否则通话页只会一直停在「回复中」。
+ * 两条来源都先剥掉 `[tone:…]` 之类的协议标记，字幕里绝不出现控制头。
  */
-function latestSpeechCell(
+export function latestSpeechCell(
   turns: readonly TurnState[],
 ): { id: string; text: string; streaming: boolean } | null {
-  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+  /*
+   * 只看最近两轮：字幕永远属于「正在发生的这一轮」，往前多看一轮只为覆盖
+   * 「新一轮刚起了 user 单元、assistant 还没建出来」的空档。
+   *
+   * 流式期间每来一个 token 都会重跑这个函数，禁止倒扫全量历史：那会把
+   * 每条旧助手回复都重新按行拆分 + 跑正则，长会话在移动端主线程就是白烧 CPU 与 GC。
+   */
+  const RECENT_TURN_LIMIT = 2;
+  const newest = turns.length - 1;
+  const oldest = Math.max(0, newest - (RECENT_TURN_LIMIT - 1));
+  for (let turnIndex = newest; turnIndex >= oldest; turnIndex -= 1) {
     const cells = turns[turnIndex].cells;
+    let fallback: { id: string; text: string; streaming: boolean } | null = null;
     for (let cellIndex = cells.length - 1; cellIndex >= 0; cellIndex -= 1) {
       const cell = cells[cellIndex];
       if (cell.role !== 'assistant') continue;
-      const raw = cell.text.trim();
-      if (!isSpeechText(raw)) continue;
-      return { id: cell.id, text: stripSpeechTag(raw).trim(), streaming: cell.streaming };
+      if (cell.text.trim().length === 0) continue;
+      if (hasSpeechLine(cell.text)) {
+        const text = speechTextFromReply(cell.text);
+        if (text.length > 0) return { id: cell.id, text, streaming: cell.streaming };
+        continue;
+      }
+      if (fallback === null) {
+        const text = speechTextFromReply(cell.text);
+        if (text.length > 0) fallback = { id: cell.id, text, streaming: cell.streaming };
+      }
     }
+    /*
+     * 只在「最后一个有正文的轮次」里找播报行。
+     *
+     * 跨轮继续往前扫会把上一轮遗留的 `[text]` 当成本轮字幕：那条旧单元的 id 被
+     * 记进 callAssistantRef 之后，本轮的口语回复永远换不上字，通话页就卡在
+     * 「回复中」。因此本轮扫完仍没有 `[text]` 时，直接用本轮的口语回复收口。
+     */
+    if (fallback !== null) return fallback;
   }
   return null;
 }

@@ -10,6 +10,7 @@ import {
   setCallPhase,
 } from '../src/components/callStream.ts';
 import { initialOf, resolveCallNames } from '../src/components/useCallPortraits.ts';
+import { latestSpeechCell } from '../src/components/useVoiceCallBridge.ts';
 
 test('callStream: 草稿分配稳定 id 并在同角色定稿时无缝复用', () => {
   resetCallStream();
@@ -122,4 +123,75 @@ test('resolveCallNames 与 initialOf: 正确解析人格称呼并安全兜底', 
   assert.equal(initialOf('泽旭', '我'), '泽');
   assert.equal(initialOf('  Axon', 'A'), 'A');
   assert.equal(initialOf('   ', '我'), '我');
+});
+
+/* 通话字幕取数：没有 `[text]` 播报行时必须回退整条回复，否则页面永远只有「回复中」。 */
+
+const cell = (id, role, text, streaming = false) => ({ id, role, text, streaming });
+const turn = (id, cells) => ({ id, interactionId: id, cells });
+
+test('latestSpeechCell: 有 [text] 播报行时只取播报行，并剥掉语气头', () => {
+  const turns = [
+    turn('t1', [
+      cell('u1', 'user', '现在几点'),
+      cell('a1', 'assistant', '[tone:warm] [text] 我这边十点整。\n[voice] 详细正文'),
+    ]),
+  ];
+  const picked = latestSpeechCell(turns);
+  assert.equal(picked.id, 'a1');
+  assert.equal(picked.text, '我这边十点整。');
+});
+
+test('latestSpeechCell: 没有 [text] 行时回退整条回复，正文不带控制头', () => {
+  const turns = [
+    turn('t1', [
+      cell('u1', 'user', '现在几点'),
+      cell('a1', 'assistant', '[tone:neutral] 我这边拿不到系统时钟，要我去查吗？'),
+    ]),
+  ];
+  const picked = latestSpeechCell(turns);
+  assert.equal(picked.id, 'a1');
+  assert.equal(picked.text, '我这边拿不到系统时钟，要我去查吗？');
+  assert.ok(!picked.text.includes('[tone:'));
+});
+
+test('latestSpeechCell: 只取最后一条非空 assistant，忽略用户与空单元', () => {
+  const turns = [
+    turn('t1', [cell('a1', 'assistant', '第一句回复')]),
+    turn('t2', [cell('u2', 'user', '再说一句'), cell('a2', 'assistant', '   ')]),
+  ];
+  assert.equal(latestSpeechCell(turns).text, '第一句回复');
+  assert.equal(latestSpeechCell([turn('t1', [cell('u1', 'user', '你好')])]), null);
+  assert.equal(latestSpeechCell([]), null);
+});
+
+test('latestSpeechCell: 最新轮是口语回复时不回扫历史里的 [text]', () => {
+  // 第一轮有播报行，第二轮（最新）是前脑口语回复：字幕必须跟最新这一轮走。
+  const turns = [
+    turn('t1', [
+      cell('u1', 'user', '第一问'),
+      cell('a1', 'assistant', '[text] 第一轮播报句'),
+    ]),
+    turn('t2', [
+      cell('u2', 'user', '第二问'),
+      cell('a2', 'assistant', '[tone:neutral] 第二轮口语回复'),
+    ]),
+  ];
+  const picked = latestSpeechCell(turns);
+  assert.equal(picked.id, 'a2');
+  assert.equal(picked.text, '第二轮口语回复');
+});
+
+test('latestSpeechCell: 只认最近两轮，更早的历史不参与', () => {
+  const turns = [
+    turn('t1', [
+      cell('u1', 'user', '很久以前'),
+      cell('a1', 'assistant', '[text] 一段旧播报'),
+    ]),
+    turn('t2', [cell('u2', 'user', '上一问'), cell('a2', 'assistant', '上一轮正文')]),
+    turn('t3', [cell('u3', 'user', '这一问'), cell('a3', 'assistant', '这一轮正文')]),
+  ];
+  const picked = latestSpeechCell(turns);
+  assert.equal(picked.id, 'a3');
+  assert.equal(picked.text, '这一轮正文');
 });

@@ -35,6 +35,7 @@ import {
   baseUrlPlaceholder,
   EMPTY_VOICE_CHANNEL,
   normalizeVoiceSubmission,
+  stripForeignVoiceModelTables,
   toVoiceChannelInput,
   toVoiceModelInput,
   validateVoiceChannelDraft,
@@ -219,6 +220,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 options={voiceProtocolOptions(protocols, draft.protocol)}
                 onChange={(value) => {
                   setDraft((current) => applyVoiceProtocolDefaults(current, value));
+                  setDraftModels((current) => stripForeignVoiceModelTables(current, value));
                   setError(null);
                 }}
               />
@@ -305,6 +307,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                     label="供应商优先级"
                     value={draft.priority}
                     step={1}
+                    integer
                     onChange={(next) => setDraft({ ...draft, priority: next })}
                   />
                 </FormField>
@@ -314,6 +317,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                     value={draft.weight}
                     min={1}
                     step={1}
+                    integer
                     onChange={(next) => setDraft({ ...draft, weight: next })}
                   />
                 </FormField>

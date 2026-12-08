@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  analyzeHotWordsInput,
   applyVoiceProtocolDefaults,
   EMPTY_VOICE_CHANNEL,
   EMPTY_VOICE_MODEL,
   findOrphanVoiceModels,
+  formatHotWordsInput,
+  hasProtocolAsrTables,
+  normalizeEndSilenceMs,
   normalizeVoiceSubmission,
+  parseHotWordsInput,
   stripAllOrphanVoiceModels,
+  stripForeignVoiceModelTables,
   toVoiceChannelInput,
   toVoiceModelInput,
   validateVoiceChannelDraft,
@@ -235,4 +241,55 @@ test('阿里百炼与火山引擎占位提示使用流式型号及当前有效�
 
   const volcSpeaker = voiceSpeakerPlaceholder('volcengine-ark-multimodal');
   assert.ok(volcSpeaker.includes('zh_female_cancan_uranus_bigtts'));
+});
+
+test('热词解析支持中英文逗号、顿号与换行并大小写无关去重，且与后端 64 Unicode 字符口径一致', () => {
+  const parsed = parseHotWordsInput('  Axon, axon，Tauri、C、知微\nClippy  ');
+  assert.deepEqual(parsed, ['Axon', 'Tauri', 'C', '知微', 'Clippy']);
+  assert.equal(formatHotWordsInput(parsed), 'Axon, Tauri, C, 知微, Clippy');
+
+  // 32 个非 BMP 字符（UTF-16 长度 64，Unicode 码点数 32）应允许；65 个字符应计数并忽略。
+  const thirtyTwoEmoji = '🚀'.repeat(32);
+  const sixtyFiveChars = 'a'.repeat(65);
+  const analysis = analyzeHotWordsInput(`${thirtyTwoEmoji}, ${sixtyFiveChars}`);
+  assert.deepEqual(analysis.words, [thirtyTwoEmoji]);
+  assert.equal(analysis.tooLongCount, 1);
+  assert.equal(analysis.overflowCount, 0);
+});
+
+test('句末停顿阈值自动取整与钳制，且切换协议会清理异构 ASR 表 ID', () => {
+  assert.equal(normalizeEndSilenceMs(1100.5), 1101);
+  assert.equal(normalizeEndSilenceMs(100), 400);
+  assert.equal(normalizeEndSilenceMs(9999), 3000);
+
+  const volcModel = {
+    ...EMPTY_VOICE_MODEL,
+    name: 'asr-1',
+    id: 'qwen-audio-3.1-asr-flash-streaming',
+    role: 'asr',
+    boostingTableId: 'boost-1',
+    correctTableId: 'correct-2',
+    vocabularyId: 'vocab-3',
+  };
+  assert.equal(hasProtocolAsrTables(volcModel, 'volcengine-ark-multimodal'), true);
+  assert.equal(hasProtocolAsrTables(volcModel, 'dashscope'), true);
+
+  const switchedToDashscope = stripForeignVoiceModelTables([volcModel], 'dashscope');
+  assert.equal(switchedToDashscope[0].boostingTableId, null);
+  assert.equal(switchedToDashscope[0].correctTableId, null);
+  assert.equal(switchedToDashscope[0].vocabularyId, 'vocab-3');
+
+  const noDashTable = stripForeignVoiceModelTables(
+    [{ ...volcModel, vocabularyId: null }],
+    'dashscope',
+  );
+  assert.equal(hasProtocolAsrTables(noDashTable[0], 'dashscope'), false);
+
+  const submitted = normalizeVoiceSubmission(
+    { ...EMPTY_VOICE_CHANNEL, name: 'bailian', protocol: 'dashscope', baseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference' },
+    [volcModel],
+  );
+  assert.equal(submitted.models[0].boostingTableId, null);
+  assert.equal(submitted.models[0].correctTableId, null);
+  assert.equal(submitted.models[0].vocabularyId, 'vocab-3');
 });

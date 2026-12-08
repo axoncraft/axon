@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircleIcon, PlusIcon, TrashIcon } from '../../icons';
 import * as ipc from '../../ipc';
 import type { VoiceConfigDto } from '../../types';
@@ -15,8 +15,11 @@ import {
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
 import { VoiceChannelProfileCard } from './VoiceChannelProfileCard';
 import { VoiceInputSettings } from './VoiceInputSettings';
+import { VoiceRecognitionSettings } from './VoiceRecognitionSettings';
 import {
+  DEFAULT_END_SILENCE_MS,
   findOrphanVoiceModels,
+  normalizeEndSilenceMs,
   stripAllOrphanVoiceModels,
   voiceFrontModelOptions,
 } from './voiceOptions';
@@ -44,11 +47,18 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
   const [creating, setCreating] = useState(false);
   const [orphanBusy, setOrphanBusy] = useState(false);
   const [frontBusy, setFrontBusy] = useState(false);
+  const [recognitionBusy, setRecognitionBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  /** 最新配置快照：在 load() 读回完成时同步写入 ref，避免 React 渲染前排队写入读到旧值。 */
+  const configRef = useRef<VoiceConfigDto | null>(null);
+  /** 语音配置写入队列：整段 applyVoiceConfig 不允许并发提交。 */
+  const writeChainRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const load = useCallback(async () => {
     try {
-      setConfig(await ipc.readVoiceConfig());
+      const fresh = await ipc.readVoiceConfig();
+      configRef.current = fresh;
+      setConfig(fresh);
       setError(null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '读取语音配置失败');
@@ -61,11 +71,59 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
     void load();
   }, [load]);
 
-  const handleChanged = useCallback(() => {
+  /**
+   * 写入成功后重新读取磁盘真值。
+   *
+   * 必须 await：否则下一次改动会拿着提交前的 config 整段覆盖回去，
+   * 连续切换两个开关时前一次的落盘结果会被静默还原。
+   */
+  const handleChanged = useCallback(async () => {
     setRevision((current) => current + 1);
-    void load();
+    await load();
     onChanged?.();
   }, [load, onChanged]);
+
+  /**
+   * 串行执行一次「读最新快照 → 整段落盘 → 重新读回」。
+   *
+   * 三个 busy 各自独立，用户完全可能同时触发两处写入；这里用一条 Promise 队列
+   * 把它们排起来，并在执行时才取 configRef，保证后一次改在最新值上叠加。
+   */
+  const runConfigWrite = useCallback(
+    (write: (current: VoiceConfigDto) => Promise<void>) => {
+      const step = async () => {
+        const current = configRef.current;
+        if (current === null) return;
+        await write(current);
+        await handleChanged();
+      };
+      const run = writeChainRef.current.then(step, step);
+      writeChainRef.current = run.catch(() => undefined);
+      return run;
+    },
+    [handleChanged],
+  );
+
+  const buildConfigPayload = (
+    current: VoiceConfigDto,
+    overrides: Partial<
+      Pick<
+        VoiceConfigDto,
+        'frontModel' | 'hotWords' | 'uplinkDenoise' | 'asrCorrection' | 'endSilenceMs' | 'models'
+      >
+    >,
+  ): VoiceConfigDto => ({
+    frontModel:
+      overrides.frontModel !== undefined ? overrides.frontModel : (current.frontModel ?? null),
+    hotWords: overrides.hotWords ?? current.hotWords ?? [],
+    uplinkDenoise: overrides.uplinkDenoise ?? current.uplinkDenoise ?? false,
+    asrCorrection: overrides.asrCorrection ?? current.asrCorrection ?? true,
+    endSilenceMs: normalizeEndSilenceMs(
+      overrides.endSilenceMs ?? current.endSilenceMs ?? DEFAULT_END_SILENCE_MS,
+    ),
+    channels: current.channels,
+    models: overrides.models ?? current.models,
+  });
 
   /** 脏配置里的悬空产品清理入口：正常路径不会产生悬空引用。 */
   const removeOrphan = async (name: string, channelName: string) => {
@@ -73,14 +131,15 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
     setOrphanBusy(true);
     setError(null);
     try {
-      await ipc.applyVoiceConfig({
-        frontModel: config.frontModel ?? null,
-        channels: config.channels,
-        models: config.models.filter(
-          (model) => !(model.name === name && model.channel === channelName),
-        ),
+      await runConfigWrite(async (current) => {
+        await ipc.applyVoiceConfig(
+          buildConfigPayload(current, {
+            models: current.models.filter(
+              (model) => !(model.name === name && model.channel === channelName),
+            ),
+          }),
+        );
       });
-      handleChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '移除悬空语音产品失败');
     } finally {
@@ -94,12 +153,13 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
     setOrphanBusy(true);
     setError(null);
     try {
-      await ipc.applyVoiceConfig({
-        frontModel: config.frontModel ?? null,
-        channels: config.channels,
-        models: stripAllOrphanVoiceModels(config.channels, config.models),
+      await runConfigWrite(async (current) => {
+        await ipc.applyVoiceConfig(
+          buildConfigPayload(current, {
+            models: stripAllOrphanVoiceModels(current.channels, current.models),
+          }),
+        );
       });
-      handleChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '清理全部悬空语音产品失败');
     } finally {
@@ -113,16 +173,38 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
     setFrontBusy(true);
     setError(null);
     try {
-      await ipc.applyVoiceConfig({
-        frontModel: next.trim().length > 0 ? next.trim() : null,
-        channels: config.channels,
-        models: config.models,
+      await runConfigWrite(async (current) => {
+        await ipc.applyVoiceConfig(
+          buildConfigPayload(current, {
+            frontModel: next.trim().length > 0 ? next.trim() : null,
+          }),
+        );
       });
-      handleChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '保存语音前台模型失败');
     } finally {
       setFrontBusy(false);
+    }
+  };
+
+  /** 原子更新识别优化开关、句末停顿阈值或自定义热词。 */
+  const handleRecognitionPatch = async (patch: {
+    asrCorrection?: boolean;
+    uplinkDenoise?: boolean;
+    endSilenceMs?: number;
+    hotWords?: string[];
+  }) => {
+    if (config === null) return;
+    setRecognitionBusy(true);
+    setError(null);
+    try {
+      await runConfigWrite(async (current) => {
+        await ipc.applyVoiceConfig(buildConfigPayload(current, patch));
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '保存语音识别优化配置失败');
+    } finally {
+      setRecognitionBusy(false);
     }
   };
 
@@ -220,6 +302,16 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
           onChange={(next) => void handleFrontModelChange(next)}
         />
       </Panel>
+
+      <VoiceRecognitionSettings
+        asrCorrection={config.asrCorrection ?? true}
+        uplinkDenoise={config.uplinkDenoise ?? false}
+        endSilenceMs={config.endSilenceMs ?? DEFAULT_END_SILENCE_MS}
+        hotWords={config.hotWords ?? []}
+        busy={recognitionBusy}
+        compact={compact}
+        onSavePatch={handleRecognitionPatch}
+      />
 
       <div className="space-y-2">
         {creating && (

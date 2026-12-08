@@ -1,6 +1,7 @@
 //! 宿主工作线程的单测：有界队列、背压窗口与事件映射。
 
-use super::{AUDIO_QUEUE_CAPACITY, Command, CommandQueue, PushOutcome, VoiceOut, event_out};
+use super::super::gateway_voice_out_frames::event_out;
+use super::{AUDIO_QUEUE_CAPACITY, Command, CommandQueue, PushOutcome, VoiceOut};
 use crate::infrastructure::gateway_http::VoiceRuntime;
 use crate::infrastructure::gateway_http::gateway_voice_ready::ready_json;
 
@@ -155,7 +156,7 @@ fn audio_out_keeps_host_epoch_and_sequence() {
 async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
     use super::super::gateway_voice_provider::VoiceAsrConfig;
     use super::super::voice_asr_volc::VolcAsrConfig;
-    use super::{VoiceOutSender, spawn_worker};
+    use super::{VoiceOutSender, WorkerSessionOptions, spawn_worker};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -175,9 +176,12 @@ async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let out = VoiceOutSender::new(tx, std::sync::Arc::clone(&metrics));
     let worker = spawn_worker(
-        "sess-no-panic",
-        "zh",
-        false,
+        WorkerSessionOptions {
+            session_id: "sess-no-panic",
+            lang: "zh",
+            hot_words: Vec::new(),
+            tts_enabled: false,
+        },
         out,
         std::time::Duration::from_secs(2),
         metrics,
