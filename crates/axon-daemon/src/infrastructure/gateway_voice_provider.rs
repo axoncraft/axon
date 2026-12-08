@@ -43,6 +43,15 @@ impl VoiceAsrConfig {
             Self::Dashscope(cfg) => &cfg.model,
         }
     }
+
+    /// 当前 ASR 配置的句末静音判停阈值（毫秒）。
+    #[must_use]
+    pub const fn end_silence_ms(&self) -> u32 {
+        match self {
+            Self::Volc(cfg) => cfg.end_window_ms,
+            Self::Dashscope(cfg) => cfg.max_sentence_silence_ms,
+        }
+    }
 }
 
 /// 双向流式语音合成提供方配置。
@@ -76,6 +85,8 @@ pub struct VoiceTtsCatalogEntry {
     pub speaker: String,
     /// 所属供应商协议（`volcengine-ark-multimodal` 或 `dashscope`）。
     pub provider: String,
+    /// 该 TTS 产品配置的语气标签清单（留空则前脑不注入语气控制头）。
+    pub tone_tags: Vec<String>,
     /// 实际合成连接参数。
     pub config: VoiceTtsConfig,
     /// 是否为当前排序第一的默认条目。
@@ -243,6 +254,16 @@ impl VoiceRuntime {
         self.tts().map(VoiceTtsConfig::speaker)
     }
 
+    /// 当前默认合成条目配置的语气标签清单；无可用合成配置或未配置时返回空切片。
+    #[must_use]
+    pub fn default_tone_tags(&self) -> &[String] {
+        self.tts_catalog
+            .iter()
+            .find(|entry| entry.is_default)
+            .or_else(|| self.tts_catalog.first())
+            .map_or(&[], |entry| entry.tone_tags.as_slice())
+    }
+
     /// 按可选模型路由名解析目标合成配置；为空时返回当前排序第一的默认条目。
     #[must_use]
     pub fn tts_for_model(&self, model: Option<&str>) -> TtsModelLookup<'_> {
@@ -262,6 +283,14 @@ impl VoiceRuntime {
     #[must_use]
     pub fn asr(&self) -> Option<&VoiceAsrConfig> {
         self.asr.as_ref()
+    }
+
+    /// 当前 ASR 的句末静音判停阈值（毫秒）；未配置识别时回落默认值 1100 ms。
+    #[must_use]
+    pub fn asr_end_silence_ms(&self) -> u32 {
+        self.asr
+            .as_ref()
+            .map_or(1_100, VoiceAsrConfig::end_silence_ms)
     }
 }
 
@@ -337,6 +366,7 @@ mod tests {
             name: id.to_owned(),
             speaker: speaker.to_owned(),
             provider: "volcengine-ark-multimodal".to_owned(),
+            tone_tags: Vec::new(),
             config: VoiceTtsConfig::Volc(VolcTtsConfig {
                 endpoint: "wss://example.invalid/tts".to_owned(),
                 api_key: "key".to_owned(),
@@ -354,6 +384,7 @@ mod tests {
             name: id.to_owned(),
             speaker: speaker.to_owned(),
             provider: "dashscope".to_owned(),
+            tone_tags: Vec::new(),
             config: VoiceTtsConfig::Dashscope(DashscopeTtsConfig::new(
                 "",
                 "sk-bailian",

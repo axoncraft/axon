@@ -111,6 +111,9 @@ pub struct VoiceSetupCommand {
     /// 阿里百炼定制热词 vocabulary_id（仅 asr 使用，传 "none" 清空）。
     #[arg(long)]
     pub vocabulary_id: Option<String>,
+    /// TTS 支持的语气标签清单，逗号分隔（仅 tts 使用，传 "none" 或空串清空）。
+    #[arg(long)]
+    pub tone_tags: Option<String>,
     /// 移除指定语音产品。
     #[arg(long)]
     pub remove_model: Option<String>,
@@ -161,6 +164,7 @@ impl VoiceSetupCommand {
             || self.boosting_table_id.is_some()
             || self.correct_table_id.is_some()
             || self.vocabulary_id.is_some()
+            || self.tone_tags.is_some()
     }
 
     /// 是否带有任何写入意图。

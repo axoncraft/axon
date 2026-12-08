@@ -80,6 +80,7 @@ mod tests {
                 name: "doubao-tts".to_owned(),
                 speaker: "speaker".to_owned(),
                 provider: "volcengine-ark-multimodal".to_owned(),
+                tone_tags: Vec::new(),
                 config: VoiceTtsConfig::Volc(VolcTtsConfig {
                     endpoint: "wss://example.invalid/tts".to_owned(),
                     api_key: "key".to_owned(),

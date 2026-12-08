@@ -75,7 +75,7 @@ impl DualBrainSession {
             TurnSignal::Closed { .. } => {
                 let _ = self
                     .handoffs
-                    .mark_failed(&event.interaction_id, "主会话事件流提前断开".to_owned());
+                    .mark_failed(&event.interaction_id, "处理连接意外中断".to_owned());
             }
             TurnSignal::Delta { text, .. } => {
                 self.announcer

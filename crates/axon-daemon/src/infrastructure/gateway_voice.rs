@@ -310,6 +310,7 @@ async fn serve_session(
                                 let session_id = connection_session_id.clone();
                                 let worker_lang = request_wire.lang.clone();
                                 let worker_tts = request_wire.tts;
+                                let worker_submit = request_wire.submit;
                                 session_hot_words =
                                     collect_session_hot_words(state, &request_wire.workspace_id)
                                         .await;
@@ -326,6 +327,7 @@ async fn serve_session(
                                         lang: &worker_lang,
                                         hot_words: session_hot_words.clone(),
                                         tts_enabled: worker_tts,
+                                        auto_endpoint: worker_submit,
                                     },
                                     sender,
                                     timeouts.warmup,

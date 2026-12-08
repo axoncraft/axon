@@ -473,3 +473,106 @@ fn upsert_channel_profile_normalizes_asr_table_ids_by_protocol_and_strips_tts_ta
         Some("vocab-dash")
     );
 }
+
+#[test]
+fn tone_tags_normalize_validate_and_strip_on_asr_models() {
+    let mut config = sample_config();
+    config.models[0].tone_tags = vec![
+        " [sad] : 悲伤 ".to_owned(),
+        "[amazed]：惊叹".to_owned(),
+        "sad：重复键".to_owned(),
+        "Happy".to_owned(),
+        "happy".to_owned(),
+        "   ".to_owned(),
+    ];
+    assert_eq!(
+        super::normalize_tone_tags(&config.models[0].tone_tags),
+        vec!["[sad]：悲伤", "[amazed]：惊叹", "Happy"]
+    );
+    assert_eq!(
+        super::split_tone_tags_input("[sad]：悲伤 [amazed]：惊叹, warm：温和亲切\n开心"),
+        vec!["[sad]：悲伤", "[amazed]：惊叹", "warm：温和亲切", "开心"]
+    );
+    assert_eq!(
+        super::split_tone_tags_input("happy: very happy, sad: very sad"),
+        vec!["happy: very happy", "sad: very sad"]
+    );
+    assert!(config.validate().is_err(), "空字符串 tone_tag 应校验失败");
+
+    config.models[0].tone_tags = vec!["[sad]：悲伤".to_owned(), "[amazed]：惊叹".to_owned()];
+    assert!(config.validate().is_ok(), "「[标签]：含义」格式应校验通过");
+
+    config.models[0].tone_tags = vec!["开心|语气".to_owned()];
+    assert!(config.validate().is_err(), "含分隔符 | 的标签应校验失败");
+
+    config.models[0].tone_tags = vec!["[tone:warm]".to_owned()];
+    assert!(
+        config.validate().is_err(),
+        "伪装 [tone:...] 的标签应校验失败"
+    );
+
+    config.models[0].tone_tags = vec!["[sad：悲伤".to_owned()];
+    assert!(config.validate().is_err(), "未闭合方括号的标签应校验失败");
+
+    config.models[0].tone_tags = vec!["[]：悲伤".to_owned()];
+    assert!(config.validate().is_err(), "空方括号标签应校验失败");
+
+    config.models[0].tone_tags = vec!["：无标签".to_owned()];
+    assert!(config.validate().is_err(), "冒号前为空的条目应校验失败");
+
+    config.models[0].tone_tags = vec!["[sad]：不能含[方括号]".to_owned()];
+    assert!(config.validate().is_err(), "含义中含方括号应校验失败");
+
+    config.models[0].tone_tags = vec!["x".repeat(super::VOICE_TONE_TAG_MAX_CHARS + 1)];
+    assert!(config.validate().is_err(), "超长标签应校验失败");
+
+    config.models[0].tone_tags = (0..=super::VOICE_TONE_TAGS_MAX)
+        .map(|idx| format!("tag-{idx}"))
+        .collect();
+    assert!(config.validate().is_err(), "超过条数上限应校验失败");
+
+    let mut clean = VoiceConfig::default();
+    clean
+        .upsert_channel_profile(
+            VoiceChannelConfig {
+                name: "volc".to_owned(),
+                ..VoiceChannelConfig::default()
+            },
+            vec![
+                VoiceModelConfig {
+                    name: "tts-1".to_owned(),
+                    id: "seed-tts-2.0".to_owned(),
+                    role: VOICE_ROLE_TTS.to_owned(),
+                    voice: "speaker-1".to_owned(),
+                    tone_tags: vec![
+                        " [sad]: 悲伤 ".to_owned(),
+                        "[amazed]：惊叹".to_owned(),
+                        "[SAD]：重复".to_owned(),
+                        "".to_owned(),
+                    ],
+                    ..VoiceModelConfig::default()
+                },
+                VoiceModelConfig {
+                    name: "asr-1".to_owned(),
+                    id: "doubao-seed-asr-2.0".to_owned(),
+                    role: VOICE_ROLE_ASR.to_owned(),
+                    tone_tags: vec!["[sad]：悲伤".to_owned()],
+                    ..VoiceModelConfig::default()
+                },
+            ],
+            None,
+        )
+        .expect("upsert 应成功");
+    assert_eq!(
+        clean.models[0].tone_tags,
+        vec!["[sad]：悲伤", "[amazed]：惊叹"]
+    );
+    assert!(
+        clean.models[1].tone_tags.is_empty(),
+        "ASR 模型不得保留 tone_tags"
+    );
+
+    let toml_text = toml::to_string(&clean).expect("序列化成功");
+    let restored: VoiceConfig = toml::from_str(&toml_text).expect("反序列化成功");
+    assert_eq!(restored, clean);
+}

@@ -26,7 +26,7 @@ use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn
 use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::VoiceWorker;
 use super::voice_front_brain::{FrontBrainHistory, FrontBrainRequest, FrontBrainTurnOutput};
-use super::voice_tone::{StreamingToneParser, strip_tone_header};
+use super::voice_tone::{StreamingToneParser, strip_tone_header_with_tone_tags};
 
 #[path = "gateway_voice_dual_brain_handoff_events.rs"]
 mod handoff_events;
@@ -95,6 +95,7 @@ struct ActiveFrontTurn {
     accumulated: String,
     cancel: Arc<AtomicBool>,
     is_announcement: bool,
+    tone_tags: Vec<String>,
     tone_parser: StreamingToneParser,
 }
 
@@ -345,6 +346,12 @@ impl DualBrainSession {
         let turn_frame = turn_json(&front_iid, &assigned, session_id.as_str());
         let cancel = Arc::new(AtomicBool::new(false));
         let front_session_id = session_id.as_str().to_owned();
+        let voice_runtime = state.voice_runtime.snapshot();
+        let active_tone_tags = if request.tts {
+            voice_runtime.default_tone_tags().to_vec()
+        } else {
+            Vec::new()
+        };
         self.active_front = Some(ActiveFrontTurn {
             epoch: assigned.epoch,
             interaction_id: front_iid,
@@ -353,14 +360,15 @@ impl DualBrainSession {
             accumulated: String::new(),
             cancel: Arc::clone(&cancel),
             is_announcement,
-            tone_parser: StreamingToneParser::new(),
+            tone_tags: active_tone_tags.clone(),
+            tone_parser: StreamingToneParser::with_tone_tags(&active_tone_tags),
         });
 
-        let voice_runtime = state.voice_runtime.snapshot();
         let mut front_request = FrontBrainRequest {
             session_id: front_session_id,
             workspace_terms: self.workspace_terms.clone(),
             persona_instructions: String::new(),
+            tone_tags: active_tone_tags,
             checkpoint: self.history.checkpoint().map(str::to_owned),
             history: self.history.messages(),
             active_handoffs: self.handoffs.snapshot(),
@@ -486,7 +494,8 @@ impl DualBrainSession {
         let final_spoken = match result {
             Ok(output) => {
                 metrics.record_front_brain_turn(output.ttft_ms);
-                let (final_directive, mut spoken) = strip_tone_header(&output.spoken_text);
+                let (final_directive, mut spoken) =
+                    strip_tone_header_with_tone_tags(&output.spoken_text, &active.tone_tags);
                 if active.tone_parser.resolved_instruction().is_none()
                     && let Some(directive) = final_directive
                 {
@@ -575,7 +584,7 @@ impl DualBrainSession {
 
         // 播报轮同样写回短期历史：否则前脑刚播完委派结论，紧接着的追问就会失忆。
         let history_utterance = if active.is_announcement {
-            "（主会话委派进度播报）"
+            "（进度播报）"
         } else {
             active.utterance.as_str()
         };
@@ -630,7 +639,7 @@ impl DualBrainSession {
             metrics,
             request,
             prompt_text: announcement.into_prompt_text(),
-            timeline_user_text: "（委派进度播报）".to_owned(),
+            timeline_user_text: "（进度播报）".to_owned(),
             is_announcement: true,
         })
         .await

@@ -37,8 +37,9 @@ pub use infrastructure::gateway_http::{
     TOOL_QUERY_HANDOFF, VoiceAsrConfig, VoiceFrontBrain, VoiceRuntime, VoiceRuntimeHandle,
     VoiceSessionControl, VoiceTtsCatalogEntry, VoiceTtsConfig, VolcAsrConfig, VolcTtsConfig,
     build_asr_correction_system_prompt, build_front_brain_system_prompt,
-    format_front_brain_handoff_snapshot, format_front_brain_session_context,
-    format_front_brain_session_context_with_terms, front_brain_tools, should_skip_asr_correction,
+    build_front_brain_system_prompt_with_tone_tags, format_front_brain_handoff_snapshot,
+    format_front_brain_session_context, format_front_brain_session_context_with_terms,
+    front_brain_tools, should_skip_asr_correction,
 };
 pub use infrastructure::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
 pub use infrastructure::gateway_kernel::{

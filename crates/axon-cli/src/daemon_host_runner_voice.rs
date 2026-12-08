@@ -61,8 +61,10 @@ pub(super) fn assemble_daemon_voice_wiring(
 
 fn spawn_prewarm(front_brain: Arc<CliVoiceFrontBrain>, voice_handle: VoiceRuntimeHandle) {
     std::thread::spawn(move || {
-        let persona = voice_handle.snapshot().persona_instructions();
-        front_brain.prewarm(&persona);
+        let snap = voice_handle.snapshot();
+        let persona = snap.persona_instructions();
+        let tone_tags = snap.default_tone_tags().to_vec();
+        front_brain.prewarm(&persona, &tone_tags);
     });
 }
 

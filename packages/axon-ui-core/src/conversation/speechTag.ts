@@ -22,9 +22,32 @@ const PROTOCOL_NAMES = new Set(['tone', 'text', 'voice']);
  */
 const TRANSCRIPT_NAMES = new Set(['tone', 'text']);
 
-/** 行首一枚标签：半角 `[...]` 或全角 `【...】`，不跨行。 */
-const LEADING_TAG =
-  /^\uFEFF?[\s\u3000]*(?:\[([^\]\n]{0,64})\]|【([^】\n]{0,64})】)[\s\u3000]*/;
+/** 行首空白（含 UTF-8 BOM 与全角空格）与标签后空白。 */
+const LEADING_WS = /^\uFEFF?[\s\u3000]*/;
+const TRAILING_WS = /^[\s\u3000]*/;
+/** 协议标签内容最大码点数，避免误把超长普通文本放进扫描。 */
+const MAX_TAG_INNER_CHARS = 96;
+
+/** 从给定下标起做括号深度平衡扫描，找到匹配右括号的下标；跨行或未闭合返回 -1。 */
+function findMatchingClose(
+  line: string,
+  startIndex: number,
+  open: string,
+  close: string,
+): number {
+  let depth = 1;
+  for (let idx = startIndex; idx < line.length; idx += 1) {
+    const ch = line[idx];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === open) {
+      depth += 1;
+    } else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return idx;
+    }
+  }
+  return -1;
+}
 
 /** 围栏代码块定界行（允许至多三格缩进）。 */
 const FENCE_LINE = /^\s{0,3}(?:```|~~~)/;
@@ -42,16 +65,23 @@ function isTagInner(inner: string, names: ReadonlySet<string>): boolean {
   return !/[\u0000-\u001f\u007f]/.test(inner.slice(colon + 1));
 }
 
-/** 读出行首一枚标签；不在给定名字集合里时返回 null。 */
+/** 读出行首一枚标签（支持 `[tone:[sad]]` 这类嵌套括号）；不在给定名字集合里时返回 null。 */
 function takeLeadingTag(
   line: string,
   names: ReadonlySet<string>,
 ): { inner: string; rest: string } | null {
-  const match = LEADING_TAG.exec(line);
-  if (!match) return null;
-  const inner = match[1] ?? match[2] ?? '';
+  const leading = LEADING_WS.exec(line)?.[0].length ?? 0;
+  const open = line[leading];
+  const close = open === '[' ? ']' : open === '【' ? '】' : null;
+  if (!close) return null;
+  const closeIdx = findMatchingClose(line, leading + 1, open, close);
+  if (closeIdx < 0) return null;
+  const inner = line.slice(leading + 1, closeIdx);
+  if (Array.from(inner).length > MAX_TAG_INNER_CHARS) return null;
   if (!isTagInner(inner, names)) return null;
-  return { inner, rest: line.slice(match[0].length) };
+  const after = line.slice(closeIdx + 1);
+  const trailing = TRAILING_WS.exec(after)?.[0].length ?? 0;
+  return { inner, rest: after.slice(trailing) };
 }
 
 /** 行首是不是语气控制头（`[tone:…]` / `【tone:…】`）。 */

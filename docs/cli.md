@@ -56,7 +56,7 @@ axon notify dismiss --session <id> --notification <id> [--json]
 
 `setup` 在本地验证并原子写入配置；手工修改 `config.toml` 或相邻 `.env` 后，后续命令执行时会自动重新加载。
 
-`axon setup voice` 直接读写独立 `[voice]` 段与相邻 `.env` 密钥（同时支持交互式 `axon setup` 主菜单中的语音配置目录）：不带写入参数时读取当前脱敏配置；前脑快答模型通过 `--front-model <model|none>` 设置或清除（未设置时运行时自动回退到 `agent.default_model`）；识别优化支持 `--uplink-denoise <true|false>`、`--asr-correction <true|false>`、`--end-silence-ms <400..3000>` 与 `--hot-words <词1,词2|none>`；新建供应商支持 `--channel`、`--protocol`（`volcengine-ark-multimodal` / `dashscope`，省略 `--base-url` 与 `--api-key-env` 时自动填入默认值）、`--api-key` / `--clear-api-key`、`--rename-channel`、`--channel-enabled`、`--remove-channel`；语音产品支持 `--model`、`--id`、`--role`（`asr` / `tts`）、`--speaker`、`--rate`、`--boosting-table-id`、`--correct-table-id`、`--vocabulary-id`、`--remove-model` 与 `--reset`，写入经校验后由受锁原子事务提交，失败自动回滚。
+`axon setup voice` 直接读写独立 `[voice]` 段与相邻 `.env` 密钥（同时支持交互式 `axon setup` 主菜单中的语音配置目录）：不带写入参数时读取当前脱敏配置；前脑快答模型通过 `--front-model <model|none>` 设置或清除（未设置时运行时自动回退到 `agent.default_model`）；识别优化支持 `--uplink-denoise <true|false>`、`--asr-correction <true|false>`、`--end-silence-ms <400..3000>` 与 `--hot-words <词1,词2|none>`；新建供应商支持 `--channel`、`--protocol`（`volcengine-ark-multimodal` / `dashscope`，省略 `--base-url` 与 `--api-key-env` 时自动填入默认值）、`--api-key` / `--clear-api-key`、`--rename-channel`、`--channel-enabled`、`--remove-channel`；语音产品支持 `--model`、`--id`、`--role`（`asr` / `tts`）、`--speaker`、`--rate`、`--boosting-table-id`、`--correct-table-id`、`--vocabulary-id`、`--tone-tags <标签列表|none>`（支持 `[sad]：悲伤 [amazed]：惊叹` 或逗号分隔）、`--remove-model` 与 `--reset`，写入经校验后由受锁原子事务提交，失败自动回滚。
 
 移动端扫码配对、内网穿透与离线推送管理见 [Axon Mobile 移动端](./mobile.md)；语音供应商、ASR / TTS 产品与前脑模型字段见 [语音能力](./voice.md)。
 

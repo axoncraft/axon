@@ -6,15 +6,18 @@ import { VoiceModelListEditor } from '../../../../packages/axon-ui-core/src/comp
 import { VoiceRecognitionSettings } from '../../../../packages/axon-ui-core/src/components/settings/VoiceRecognitionSettings.tsx';
 import {
   analyzeHotWordsInput,
+  analyzeToneTagsInput,
   applyVoiceProtocolDefaults,
   EMPTY_VOICE_CHANNEL,
   EMPTY_VOICE_MODEL,
   findOrphanVoiceModels,
   formatHotWordsInput,
+  formatToneTagsInput,
   hasProtocolAsrTables,
   normalizeEndSilenceMs,
   normalizeVoiceSubmission,
   parseHotWordsInput,
+  parseToneTagsInput,
   stripAllOrphanVoiceModels,
   stripForeignVoiceModelTables,
   toVoiceChannelInput,
@@ -26,6 +29,7 @@ import {
   voiceRoleBadge,
   voiceRoleOptions,
   voiceSpeakerPlaceholder,
+  voiceToneTagsPlaceholder,
 } from '../../../../packages/axon-ui-core/src/components/settings/voiceOptions.ts';
 
 /*
@@ -336,6 +340,57 @@ test('VoiceModelListEditor 高级设置默认折叠（即便 priority/weight/热
   assert.equal(html.includes('权重'), false);
   assert.equal(html.includes('热词表 ID'), false);
   assert.equal(html.includes('替换词表 ID'), false);
+  assert.equal(html.includes('语气标签'), false);
+});
+
+test('TTS 语气标签解析支持「标签：含义」、多分隔符去重与非法符拦截，并在提交时对 ASR 自动剥离', () => {
+  const parsedPlain = parseToneTagsInput(' 开心, Happy，happy、温柔\n沉稳, |非法, [tone:x] ');
+  assert.deepEqual(parsedPlain, ['开心', 'Happy', '温柔', '沉稳']);
+  assert.equal(formatToneTagsInput(parsedPlain), '开心, Happy, 温柔, 沉稳');
+
+  const parsedPairs = parseToneTagsInput('[sad]：悲伤 [amazed]: 惊叹 [SAD]：难过');
+  assert.deepEqual(parsedPairs, ['[sad]：悲伤', '[amazed]：惊叹']);
+  assert.equal(formatToneTagsInput(parsedPairs), '[sad]：悲伤\n[amazed]：惊叹');
+
+  const analysis = analyzeToneTagsInput(
+    `[sad]：悲伤, ${'a'.repeat(65)}, 坏|词, [tone:x], []：空标签, [unclosed`,
+  );
+  assert.deepEqual(analysis.tags, ['[sad]：悲伤']);
+  assert.equal(analysis.tooLongCount, 1);
+  assert.equal(analysis.invalidCount, 4);
+
+  assert.ok(voiceToneTagsPlaceholder('volcengine-ark-multimodal').includes('[sad]：悲伤'));
+  assert.ok(voiceToneTagsPlaceholder('dashscope').includes('[amazed]：惊叹'));
+
+  const dtoTts = toVoiceModelInput({
+    name: 'qwen-tts',
+    channel: 'bailian',
+    id: 'qwen-audio-3.1-tts-plus',
+    role: 'tts',
+    voice: 'longanlingxin_v3.1',
+    speechRate: 0,
+    priority: 0,
+    weight: 1,
+    toneTags: ['[sad]：悲伤', '[amazed]：惊叹'],
+  });
+  assert.deepEqual(dtoTts.toneTags, ['[sad]：悲伤', '[amazed]：惊叹']);
+
+  const submitted = normalizeVoiceSubmission(
+    { ...EMPTY_VOICE_CHANNEL, name: 'volc', protocol: 'volcengine-ark-multimodal' },
+    [
+      {
+        ...EMPTY_VOICE_MODEL,
+        name: 'tts-1',
+        id: 'seed-tts-2.0',
+        role: 'tts',
+        voice: 'v1',
+        toneTags: [' [sad]: 悲伤 ', '[SAD]：重复', '[amazed]：惊叹'],
+      },
+      { ...EMPTY_VOICE_MODEL, name: 'asr-1', id: 'asr', role: 'asr', toneTags: ['[sad]：悲伤'] },
+    ],
+  );
+  assert.deepEqual(submitted.models[0].toneTags, ['[sad]：悲伤', '[amazed]：惊叹']);
+  assert.deepEqual(submitted.models[1].toneTags, []);
 });
 
 test('VoiceRecognitionSettings 文案口语化且兼顾移动端阅读', () => {

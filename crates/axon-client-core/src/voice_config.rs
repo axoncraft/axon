@@ -73,6 +73,9 @@ pub struct VoiceModelDto {
     /// 阿里百炼定制热词 ID（仅 asr 使用）。
     #[serde(default)]
     pub vocabulary_id: Option<String>,
+    /// TTS 支持的语气标签清单（仅 tts 使用）。
+    #[serde(default)]
+    pub tone_tags: Vec<String>,
 }
 
 fn default_asr_correction() -> bool {
@@ -179,6 +182,8 @@ pub struct VoiceModelInput {
     pub correct_table_id: Option<String>,
     /// 阿里百炼定制热词 ID（仅 asr 使用）。
     pub vocabulary_id: Option<String>,
+    /// TTS 支持的语气标签清单（仅 tts 使用）。
+    pub tone_tags: Vec<String>,
 }
 
 impl Default for VoiceModelInput {
@@ -195,6 +200,7 @@ impl Default for VoiceModelInput {
             boosting_table_id: base.boosting_table_id,
             correct_table_id: base.correct_table_id,
             vocabulary_id: base.vocabulary_id,
+            tone_tags: base.tone_tags,
         }
     }
 }
@@ -286,6 +292,11 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
                 boosting_table_id: model.boosting_table_id.clone(),
                 correct_table_id: model.correct_table_id.clone(),
                 vocabulary_id: model.vocabulary_id.clone(),
+                tone_tags: if model.role == axon_config::voice::VOICE_ROLE_TTS {
+                    axon_config::voice::normalize_tone_tags(&model.tone_tags)
+                } else {
+                    Vec::new()
+                },
             })
             .collect(),
         protocols: VOICE_CHANNEL_PROTOCOLS
@@ -364,8 +375,9 @@ fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> V
                     boosting_table_id: normalize_optional_field(model.boosting_table_id),
                     correct_table_id: normalize_optional_field(model.correct_table_id),
                     vocabulary_id: normalize_optional_field(model.vocabulary_id),
+                    tone_tags: model.tone_tags,
                 };
-                axon_config::voice::normalize_asr_table_ids_for_protocol(protocol, &mut built);
+                axon_config::voice::normalize_model_fields_for_protocol(protocol, &mut built);
                 built
             })
             .collect(),
@@ -441,8 +453,9 @@ fn build_model(
         boosting_table_id: normalize_optional_field(input.boosting_table_id.clone()),
         correct_table_id: normalize_optional_field(input.correct_table_id.clone()),
         vocabulary_id: normalize_optional_field(input.vocabulary_id.clone()),
+        tone_tags: input.tone_tags.clone(),
     };
-    axon_config::voice::normalize_asr_table_ids_for_protocol(channel_protocol, &mut built);
+    axon_config::voice::normalize_model_fields_for_protocol(channel_protocol, &mut built);
     Ok(built)
 }
 

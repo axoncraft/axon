@@ -94,6 +94,8 @@ export const MIN_END_SILENCE_MS = 400;
 export const MAX_END_SILENCE_MS = 3_000;
 export const MAX_HOT_WORDS = 200;
 export const MAX_HOT_WORD_CHARS = 64;
+export const MAX_TONE_TAGS = 32;
+export const MAX_TONE_TAG_CHARS = 64;
 
 /** 规范化句末静音判停毫秒数：取整并钳制到 400..=3000 区间，避免向后端 u32 字段提交小数。 */
 export function normalizeEndSilenceMs(raw: number): number {
@@ -143,6 +145,163 @@ export function formatHotWordsInput(words?: readonly string[]): string {
   return (words ?? []).join(', ');
 }
 
+export interface ToneTagsAnalysis {
+  tags: string[];
+  tooLongCount: number;
+  invalidCount: number;
+  overflowCount: number;
+}
+
+const TAG_BRACKETS = new Set(['[', ']', '【', '】']);
+
+function hasTagBracket(text: string): boolean {
+  return Array.from(text).some((ch) => TAG_BRACKETS.has(ch));
+}
+
+function stripOuterTagBrackets(tag: string): { open: string; inner: string; close: string } | null {
+  const trimmed = tag.trim();
+  const chars = Array.from(trimmed);
+  if (trimmed.startsWith('[') && trimmed.endsWith(']') && chars.length >= 2) {
+    return { open: '[', inner: trimmed.slice(1, -1).trim(), close: ']' };
+  }
+  if (trimmed.startsWith('【') && trimmed.endsWith('】') && chars.length >= 2) {
+    return { open: '【', inner: trimmed.slice(1, -1).trim(), close: '】' };
+  }
+  return null;
+}
+
+/** 解析单条 TTS 语气标签（支持 `[sad]：悲伤`、`sad: 悲伤` 或裸标签 `开心`）；非法返回 null。 */
+export function parseToneTagEntry(raw: string): { tag: string; meaning: string | null } | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (
+    Array.from(trimmed).some((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return ch === '|' || code < 0x20 || code === 0x7f;
+    })
+  ) {
+    return null;
+  }
+
+  const colonIdx = trimmed.search(/[：:]/);
+  let rawTag = trimmed;
+  let rawMeaning: string | null = null;
+  if (colonIdx >= 0) {
+    rawTag = trimmed.slice(0, colonIdx).trim();
+    const tail = trimmed.slice(colonIdx + 1).trim();
+    rawMeaning = tail.length > 0 ? tail : null;
+  }
+  if (rawTag.length === 0) return null;
+
+  let normalizedTag = rawTag;
+  if (hasTagBracket(rawTag)) {
+    const outer = stripOuterTagBrackets(rawTag);
+    if (!outer || outer.inner.length === 0 || hasTagBracket(outer.inner)) {
+      return null;
+    }
+    normalizedTag = `${outer.open}${outer.inner}${outer.close}`;
+  }
+
+  if (rawMeaning !== null && hasTagBracket(rawMeaning)) {
+    return null;
+  }
+
+  return { tag: normalizedTag, meaning: rawMeaning };
+}
+
+/** 生成语气标签的大小写无关去重键（剥除最外层成对 `[]`/`【】` 并转小写）。 */
+export function toneTagLookupKey(tag: string): string {
+  const outer = stripOuterTagBrackets(tag);
+  return (outer ? outer.inner : tag.trim()).toLowerCase();
+}
+
+/** 按逗号、顿号、换行及「空白后紧跟左方括号」切分语气标签输入，支持 `[sad]：悲伤 [amazed]：惊叹`。 */
+export function splitToneTagsInput(raw: string): string[] {
+  const out: string[] = [];
+  for (const segment of raw.split(/[,，、\r\n]+/)) {
+    const trimmed = segment.trim();
+    if (trimmed.length === 0) continue;
+    let start = 0;
+    let sawWsAfterToken = false;
+    for (let idx = 0; idx < trimmed.length; idx += 1) {
+      const ch = trimmed[idx];
+      if (ch === ' ' || ch === '\t' || ch === '\u3000') {
+        if (trimmed.slice(start, idx).trim().length > 0) {
+          sawWsAfterToken = true;
+        }
+        continue;
+      }
+      if (sawWsAfterToken && (ch === '[' || ch === '【')) {
+        const piece = trimmed.slice(start, idx).trim();
+        if (piece.length > 0) out.push(piece);
+        start = idx;
+      }
+      sawWsAfterToken = false;
+    }
+    const tail = trimmed.slice(start).trim();
+    if (tail.length > 0) out.push(tail);
+  }
+  return out;
+}
+
+/** 按 Unicode 码点数分析 TTS 语气标签输入，口径与 Rust `validate_tone_tags` 一致。 */
+export function analyzeToneTagsInput(raw: string): ToneTagsAnalysis {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  let tooLongCount = 0;
+  let invalidCount = 0;
+  let overflowCount = 0;
+  for (const part of splitToneTagsInput(raw)) {
+    const trimmed = part.trim();
+    const chars = Array.from(trimmed);
+    if (chars.length === 0) continue;
+    if (chars.length > MAX_TONE_TAG_CHARS) {
+      tooLongCount += 1;
+      continue;
+    }
+    const parsed = parseToneTagEntry(trimmed);
+    if (!parsed) {
+      invalidCount += 1;
+      continue;
+    }
+    const normalized = parsed.meaning ? `${parsed.tag}：${parsed.meaning}` : parsed.tag;
+    const key = toneTagLookupKey(parsed.tag);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (tags.length >= MAX_TONE_TAGS) {
+      overflowCount += 1;
+      continue;
+    }
+    tags.push(normalized);
+  }
+  return { tags, tooLongCount, invalidCount, overflowCount };
+}
+
+/** 解析 TTS 语气标签输入（支持中英文逗号、顿号、换行及方括号空格分隔，去重且最多 32 条）。 */
+export function parseToneTagsInput(raw: string): string[] {
+  return analyzeToneTagsInput(raw).tags;
+}
+
+/** 格式化语气标签列表（含「标签：含义」条目时每条一行，纯标签时逗号拼接）。 */
+export function formatToneTagsInput(tags?: readonly string[]): string {
+  const list = tags ?? [];
+  if (list.some((item) => item.includes('：') || item.includes(':'))) {
+    return list.join('\n');
+  }
+  return list.join(', ');
+}
+
+/** 按供应商给出的 TTS 语气标签占位提示。 */
+export function voiceToneTagsPlaceholder(protocol: string): string {
+  if (protocol === 'dashscope') {
+    return '如 [sad]：悲伤，[amazed]：惊叹，[cheerful]：轻快愉悦';
+  }
+  if (protocol === 'volcengine-ark-multimodal') {
+    return '如 [happy]：开心愉悦，[gentle]：温柔亲切，[sad]：悲伤';
+  }
+  return '如 [sad]：悲伤，[amazed]：惊叹';
+}
+
 /** 新建语音产品的初始值。 */
 export const EMPTY_VOICE_MODEL: VoiceModelInput = {
   name: '',
@@ -155,6 +314,7 @@ export const EMPTY_VOICE_MODEL: VoiceModelInput = {
   boostingTableId: null,
   correctTableId: null,
   vocabularyId: null,
+  toneTags: [],
 };
 
 /** 合并权威候选与当前已存值，避免下拉受控值失配。 */
@@ -304,6 +464,7 @@ export function toVoiceModelInput(model: VoiceModelDto): VoiceModelInput {
     boostingTableId: model.boostingTableId ?? null,
     correctTableId: model.correctTableId ?? null,
     vocabularyId: model.vocabularyId ?? null,
+    toneTags: model.role === 'tts' ? (model.toneTags ?? []) : [],
   };
 }
 
@@ -455,6 +616,9 @@ export function normalizeVoiceSubmission(
         priority: Math.round(model.priority),
         weight: Math.max(1, Math.round(model.weight)),
         ...normalizedTables,
+        toneTags: isAsr
+          ? []
+          : analyzeToneTagsInput((model.toneTags ?? []).join('\n')).tags,
       };
     }),
   };

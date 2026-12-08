@@ -244,6 +244,7 @@ fn protocol_switch_strips_foreign_asr_table_ids_in_dto_and_profile_upsert() {
             boosting_table_id: Some("stale-boost".to_owned()),
             correct_table_id: Some("stale-correct".to_owned()),
             vocabulary_id: Some("  vocab-keep  ".to_owned()),
+            tone_tags: vec!["开心".to_owned()],
         }],
         protocols: Vec::new(),
         roles: Vec::new(),
@@ -257,4 +258,38 @@ fn protocol_switch_strips_foreign_asr_table_ids_in_dto_and_profile_upsert() {
         restored.models[0].vocabulary_id.as_deref(),
         Some("vocab-keep")
     );
+    assert!(restored.models[0].tone_tags.is_empty());
+}
+
+#[test]
+fn tts_tone_tags_roundtrip_and_normalize_across_dto_and_profile_upsert() {
+    let (dir, config_path) = temp_config();
+    let channel = VoiceChannelInput {
+        name: "bailian".to_owned(),
+        enabled: true,
+        protocol: "dashscope".to_owned(),
+        base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/inference".to_owned(),
+        api_key_env: Some("DASHSCOPE_API_KEY".to_owned()),
+        priority: 100,
+        weight: 1,
+    };
+    let tts = VoiceModelInput {
+        name: "qwen-tts".to_owned(),
+        id: "qwen-audio-3.1-tts-plus".to_owned(),
+        role: "tts".to_owned(),
+        voice: "longanlingxin_v3.1".to_owned(),
+        tone_tags: vec![
+            " happy ".to_owned(),
+            "calm".to_owned(),
+            "HAPPY".to_owned(),
+            "".to_owned(),
+        ],
+        ..VoiceModelInput::default()
+    };
+    voice_channel_profile_upsert_at(&config_path, channel, vec![tts], None)
+        .expect("保存带 tone_tags 的 TTS 产品应成功");
+    let dto = voice_config_read_at(&config_path).unwrap();
+    assert_eq!(dto.models[0].tone_tags, vec!["happy", "calm"]);
+
+    let _ = std::fs::remove_dir_all(dir);
 }

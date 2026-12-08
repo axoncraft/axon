@@ -89,6 +89,7 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `voice.asr_correction` | 是否在听写与无前脑直投模式下启用轻量纠错模型（默认 `true`，跳过低歧义超短口语；双脑对话由前脑直接结合术语还原意图） |
 | `voice.end_silence_ms` | 云端 ASR 句末静音判停窗口（毫秒，`400..=3000`，默认 `1100`） |
 | `voice.models[].boosting_table_id` / `correct_table_id` / `vocabulary_id` | 火山引擎热词表/替换词表 ID 与阿里百炼定制热词 ID（仅对应协议的 `asr` 模型保留） |
+| `voice.models[].tone_tags` | TTS 支持的语气标签数组（支持 `标签：含义` 如 `[sad]：悲伤` 或裸标签，最多 32 条、单条 `1..=64` 字符，仅 `tts` 模型保留；运行时由当前生效 TTS 模型固定拼接到前脑上下文并按配置含义映射合成指令，留空不启用） |
 
 ## 图片与外部扩展
 

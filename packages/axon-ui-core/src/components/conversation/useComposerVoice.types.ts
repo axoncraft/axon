@@ -67,6 +67,8 @@ export interface ComposerVoice {
   toggle: () => void;
   /** 停止并落回 idle（听写模式会等定稿写入草稿）。 */
   finish: () => void;
+  /** 连续对话聆听期已有实时转写时，立即结束当前句并提交（不断开语音会话）。 */
+  commitUtterance: () => void;
   /** 播报中打断：停止当前播放并立即回到聆听，继续连续对话。 */
   interrupt: () => void;
   /** 取消本次语音并立即落回 idle，丢弃未提交结果。 */

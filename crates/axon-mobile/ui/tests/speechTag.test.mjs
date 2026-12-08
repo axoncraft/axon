@@ -23,7 +23,11 @@ import {
 test('stripSpeechTag: 剥掉行首语气头与播报标记', () => {
   assert.equal(stripSpeechTag('[tone:neutral] 我在。'), '我在。');
   assert.equal(stripSpeechTag('[tone:warm|语速放慢] 先生慢用。'), '先生慢用。');
+  assert.equal(stripSpeechTag('[tone:[sad]] 别难过。'), '别难过。');
+  assert.equal(stripSpeechTag('[tone:[amazed]|轻声] 真的吗？'), '真的吗？');
+  assert.equal(stripSpeechTag('【tone:[sad]】 没关系。'), '没关系。');
   assert.equal(stripSpeechTag('【TONE:warm】\n先生好。').trim(), '先生好。');
+  assert.equal(stripSpeechTag('[tone:[sad]] [text] 只说这句'), '只说这句');
   assert.equal(stripSpeechTag('[tone:warm] [text] 只说这句'), '只说这句');
   assert.equal(
     stripSpeechTag('第一行\n[text] 第二行\n[voice] 第三行'),

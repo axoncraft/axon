@@ -111,7 +111,7 @@ export function useVoiceFrameHandler(ctx: VoiceFrameContext): (frame: VoiceServe
               return;
             }
             if (mode === 'conversation') {
-              captureRef.current?.setForwarding(true);
+              captureRef.current?.setForwarding(true, { flushPreroll: true });
               startElapsed();
             }
           } else if (next === 'thinking' || next === 'speaking') {

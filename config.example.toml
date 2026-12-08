@@ -107,6 +107,8 @@ speech_rate = 0
 priority = 0
 # 同优先级模型的权重（高级选项）；默认值：1。
 weight = 1
+# TTS 支持的语气标签清单（仅 tts 使用，支持「标签：含义」如 "[sad]：悲伤" 或裸标签；留空则不注入语气控制头）；默认值：[]。
+# tone_tags = ["[sad]：悲伤", "[amazed]：惊叹"]
 
 # 豆包流式语音识别 2.0（ASR）：支持直接填写产品名 doubao-seed-asr-2.0 或官方 Resource-Id（volc.seedasr.sauc.duration）。
 [[voice.models]]

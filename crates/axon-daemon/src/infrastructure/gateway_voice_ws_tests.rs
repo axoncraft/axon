@@ -216,6 +216,7 @@ fn voice_status_reflects_live_hot_reload() {
                 name: "doubao-tts".to_owned(),
                 speaker: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
                 provider: "volcengine-ark-multimodal".to_owned(),
+                tone_tags: Vec::new(),
                 config: VoiceTtsConfig::Volc(VolcTtsConfig {
                     endpoint: "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection"
                         .to_owned(),
@@ -231,6 +232,7 @@ fn voice_status_reflects_live_hot_reload() {
                 name: "qwen-tts".to_owned(),
                 speaker: "Cherry".to_owned(),
                 provider: "dashscope".to_owned(),
+                tone_tags: Vec::new(),
                 config: VoiceTtsConfig::Dashscope(DashscopeTtsConfig::new(
                     "",
                     "bailian-key",

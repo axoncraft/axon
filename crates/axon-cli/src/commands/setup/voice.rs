@@ -251,6 +251,14 @@ pub(super) fn apply_voice_mutation(
         if let Some(val) = &command.vocabulary_id {
             model.vocabulary_id = normalize_clearable_arg(val);
         }
+        if let Some(raw_tags) = &command.tone_tags {
+            let trimmed = raw_tags.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                model.tone_tags.clear();
+            } else {
+                model.tone_tags = axon_config::voice::split_tone_tags_input(raw_tags);
+            }
+        }
         changed.push(format!("voice.model.{name}"));
     }
 
@@ -307,7 +315,7 @@ pub(super) fn apply_voice_mutation(
             .get(&model.channel)
             .map(String::as_str)
             .unwrap_or_default();
-        axon_config::voice::normalize_asr_table_ids_for_protocol(protocol, model);
+        axon_config::voice::normalize_model_fields_for_protocol(protocol, model);
     }
 
     config
@@ -618,8 +626,13 @@ fn render_text(report: &VoiceSetupReport) -> String {
                     model.weight
                 ));
             } else {
+                let tone_suffix = if model.tone_tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" tone_tags={}", model.tone_tags.len())
+                };
                 text.push_str(&format!(
-                    "  - {} [{}] channel={} id={} voice={} rate={} priority={} weight={}\n",
+                    "  - {} [{}] channel={} id={} voice={} rate={} priority={} weight={}{}\n",
                     model.name,
                     model.role,
                     model.channel,
@@ -631,7 +644,8 @@ fn render_text(report: &VoiceSetupReport) -> String {
                     },
                     model.speech_rate,
                     model.priority,
-                    model.weight
+                    model.weight,
+                    tone_suffix
                 ));
             }
         }

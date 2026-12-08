@@ -9,179 +9,25 @@ use std::collections::BTreeSet;
 use axon_domain::{AxonError, AxonResult};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    DEFAULT_CHANNEL_PRIORITY, DEFAULT_CHANNEL_WEIGHT, PROVIDER_PROTOCOL_DASHSCOPE,
-    PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
+use crate::{DEFAULT_CHANNEL_PRIORITY, DEFAULT_CHANNEL_WEIGHT};
+
+#[path = "voice_helpers.rs"]
+mod helpers;
+pub use helpers::{
+    DEFAULT_ASR_END_SILENCE_MS, DEFAULT_DASHSCOPE_VOICE_BASE_URL, DEFAULT_VOICE_PROTOCOL,
+    DEFAULT_VOLC_ASR_PATH, DEFAULT_VOLC_TTS_PATH, DEFAULT_VOLC_VOICE_BASE_URL,
+    VOICE_CHANNEL_PROTOCOLS, VOICE_END_SILENCE_MAX_MS, VOICE_END_SILENCE_MIN_MS,
+    VOICE_HOT_WORD_MAX_CHARS, VOICE_HOT_WORDS_MAX, VOICE_ROLE_ASR, VOICE_ROLE_TTS, VOICE_ROLES,
+    VOICE_SPEECH_RATE_MAX, VOICE_SPEECH_RATE_MIN, VOICE_TONE_TAG_MAX_CHARS, VOICE_TONE_TAGS_MAX,
+    default_voice_api_key_env, default_voice_base_url, describe_voice_error,
+    normalize_asr_table_ids_for_protocol, normalize_model_fields_for_protocol, normalize_tone_tags,
+    parse_tone_tag_entry, resolve_voice_endpoint, resolve_voice_resource_id, split_tone_tags_input,
+    tone_tag_lookup_key,
 };
-
-/// 语音能力角色：语音识别（ASR）。
-pub const VOICE_ROLE_ASR: &str = "asr";
-/// 语音能力角色：语音合成（TTS）。
-pub const VOICE_ROLE_TTS: &str = "tts";
-
-/// 火山引擎默认语音根域名（运行时按 ASR / TTS 自动补齐双向流式 WebSocket 端点）。
-pub const DEFAULT_VOLC_VOICE_BASE_URL: &str = "wss://openspeech.bytedance.com";
-/// 火山引擎默认双向流式合成端点路径。
-pub const DEFAULT_VOLC_TTS_PATH: &str = "/api/v3/plan/tts/bidirection";
-/// 火山引擎默认双向流式识别端点路径。
-pub const DEFAULT_VOLC_ASR_PATH: &str = "/api/v3/plan/sauc/bigmodel_async";
-/// 阿里百炼默认双向流式语音接入地址。
-pub const DEFAULT_DASHSCOPE_VOICE_BASE_URL: &str =
-    "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
-
-/// 语音渠道支持的供应商协议清单（一期：火山引擎与阿里百炼）。
-pub const VOICE_CHANNEL_PROTOCOLS: [&str; 2] = [
-    PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
-    PROVIDER_PROTOCOL_DASHSCOPE,
-];
-/// 语音模型支持的能力角色清单（识别与合成）。
-pub const VOICE_ROLES: [&str; 2] = [VOICE_ROLE_ASR, VOICE_ROLE_TTS];
-
-/// 默认语音渠道协议。
-pub const DEFAULT_VOICE_PROTOCOL: &str = PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL;
-/// 语速下限。
-pub const VOICE_SPEECH_RATE_MIN: i32 = -50;
-/// 语速上限。
-pub const VOICE_SPEECH_RATE_MAX: i32 = 100;
-/// 句末静音判停默认阈值（毫秒）。
-pub const DEFAULT_ASR_END_SILENCE_MS: u32 = 1_100;
-/// 句末静音判停下限（毫秒）。
-pub const VOICE_END_SILENCE_MIN_MS: u32 = 400;
-/// 句末静音判停上限（毫秒）。
-pub const VOICE_END_SILENCE_MAX_MS: u32 = 3_000;
-/// 热词表条数上限（与协议控制帧一致）。
-pub const VOICE_HOT_WORDS_MAX: usize = 200;
-/// 单条热词最大字符数（与协议控制帧一致）。
-pub const VOICE_HOT_WORD_MAX_CHARS: usize = 64;
-
-fn default_asr_correction() -> bool {
-    true
-}
-
-fn default_asr_end_silence_ms() -> u32 {
-    DEFAULT_ASR_END_SILENCE_MS
-}
-
-fn normalize_optional_id(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
-}
-
-/// 按供应商协议与角色清理 ASR 云端热词/纠错表 ID，防止切换厂商协议后旧表 ID 残留。
-pub fn normalize_asr_table_ids_for_protocol(protocol: &str, model: &mut VoiceModelConfig) {
-    if model.role != VOICE_ROLE_ASR {
-        model.boosting_table_id = None;
-        model.correct_table_id = None;
-        model.vocabulary_id = None;
-        return;
-    }
-    match protocol.trim() {
-        PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL => {
-            model.boosting_table_id = normalize_optional_id(model.boosting_table_id.as_deref());
-            model.correct_table_id = normalize_optional_id(model.correct_table_id.as_deref());
-            model.vocabulary_id = None;
-        }
-        PROVIDER_PROTOCOL_DASHSCOPE => {
-            model.boosting_table_id = None;
-            model.correct_table_id = None;
-            model.vocabulary_id = normalize_optional_id(model.vocabulary_id.as_deref());
-        }
-        _ => {
-            model.boosting_table_id = None;
-            model.correct_table_id = None;
-            model.vocabulary_id = None;
-        }
-    }
-}
-
-fn is_default_asr_end_silence(value: &u32) -> bool {
-    *value == DEFAULT_ASR_END_SILENCE_MS
-}
-
-fn is_true(value: &bool) -> bool {
-    *value
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-/// 按供应商协议推导默认密钥环境变量名；未知协议返回 None。
-#[must_use]
-pub fn default_voice_api_key_env(protocol: &str) -> Option<&'static str> {
-    match protocol {
-        PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL => Some("ARK_KEY"),
-        PROVIDER_PROTOCOL_DASHSCOPE => Some("DASHSCOPE_API_KEY"),
-        _ => None,
-    }
-}
-
-/// 按供应商协议推导默认接入地址；未知协议返回 None。
-#[must_use]
-pub fn default_voice_base_url(protocol: &str) -> Option<&'static str> {
-    match protocol {
-        PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL => Some(DEFAULT_VOLC_VOICE_BASE_URL),
-        PROVIDER_PROTOCOL_DASHSCOPE => Some(DEFAULT_DASHSCOPE_VOICE_BASE_URL),
-        _ => None,
-    }
-}
-
-/// 判断地址是否仅包含协议与主机（不含具体业务路径）。
-fn is_origin_only_url(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
-        return false;
-    };
-    let trimmed = rest.trim_end_matches('/');
-    !trimmed.is_empty() && !trimmed.contains('/') && !trimmed.contains('?')
-}
-
-/// 按供应商协议与角色解析实际运行端点。
-///
-/// 火山引擎填写根域名（如 `wss://openspeech.bytedance.com`）时，自动按 ASR / TTS 补齐
-/// 默认流式端点，使单张供应商卡片可同时承载识别与合成；填写完整端点时原样保留。
-#[must_use]
-pub fn resolve_voice_endpoint(protocol: &str, raw_base_url: &str, role: &str) -> String {
-    let trimmed = raw_base_url.trim();
-    if protocol == PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL && is_origin_only_url(trimmed) {
-        let host = trimmed.trim_end_matches('/');
-        let suffix = match role {
-            VOICE_ROLE_TTS => DEFAULT_VOLC_TTS_PATH,
-            VOICE_ROLE_ASR => DEFAULT_VOLC_ASR_PATH,
-            _ => "",
-        };
-        if !suffix.is_empty() {
-            return format!("{host}{suffix}");
-        }
-    }
-    trimmed.to_owned()
-}
-
-/// 将面向用户的语音产品型号归一为上游协议所需的 Resource-Id。
-///
-/// 火山引擎填写 `doubao-seed-tts-2.0` 自动映射为 `seed-tts-2.0`，
-/// `doubao-seed-asr-2.0` 自动映射为 `volc.seedasr.sauc.duration`；其余取值原样透传。
-#[must_use]
-pub fn resolve_voice_resource_id(protocol: &str, model_id: &str) -> String {
-    let trimmed = model_id.trim();
-    if protocol == PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL {
-        return match trimmed {
-            "doubao-seed-tts-2.0" => "seed-tts-2.0".to_owned(),
-            "doubao-seed-asr-2.0" => "volc.seedasr.sauc.duration".to_owned(),
-            _ => trimmed.to_owned(),
-        };
-    }
-    trimmed.to_owned()
-}
-
-fn voice_protocol_supported(protocol: &str) -> bool {
-    VOICE_CHANNEL_PROTOCOLS.contains(&protocol)
-}
-
-fn voice_ws_url_allowed(url: &str) -> bool {
-    url.starts_with("ws://") || url.starts_with("wss://")
-}
+use helpers::{
+    default_asr_correction, default_asr_end_silence_ms, is_default_asr_end_silence, is_false,
+    is_true, validate_tone_tags, voice_protocol_supported, voice_ws_url_allowed,
+};
 
 /// 语音渠道：统一走双向流式 WebSocket 通道，公共字段与 `ProviderConfig` 同构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +95,9 @@ pub struct VoiceModelConfig {
     /// 阿里百炼定制热词 ID（仅 asr 使用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary_id: Option<String>,
+    /// TTS 支持的语气标签清单（仅 tts 使用；留空则前脑不注入语气控制头）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tone_tags: Vec<String>,
 }
 
 impl Default for VoiceModelConfig {
@@ -265,6 +114,7 @@ impl Default for VoiceModelConfig {
             boosting_table_id: None,
             correct_table_id: None,
             vocabulary_id: None,
+            tone_tags: Vec::new(),
         }
     }
 }
@@ -492,6 +342,7 @@ impl VoiceConfig {
                     model.name
                 )));
             }
+            validate_tone_tags(&model.name, &model.tone_tags)?;
         }
         Ok(())
     }
@@ -574,7 +425,7 @@ impl VoiceConfig {
             model.name = model.name.trim().to_owned();
             model.id = model.id.trim().to_owned();
             model.voice = model.voice.trim().to_owned();
-            normalize_asr_table_ids_for_protocol(&channel_protocol, &mut model);
+            normalize_model_fields_for_protocol(&channel_protocol, &mut model);
             model.channel = final_name.clone();
             if model.name.is_empty() {
                 return Err(AxonError::config_invalid("语音模型名称不能为空"));
@@ -659,22 +510,6 @@ pub(crate) fn validate_voice(voice: &VoiceConfig) -> AxonResult<()> {
         return Ok(());
     }
     voice.validate()
-}
-
-/// 将语音配置领域错误提取为面向界面的中文说明，避免调用方直接依赖 `axon-domain`。
-#[must_use]
-pub fn describe_voice_error(error: &AxonError) -> String {
-    match error {
-        AxonError::Config(axon_domain::ConfigError::InvalidConfiguration(message))
-        | AxonError::Config(axon_domain::ConfigError::ParseError(message))
-        | AxonError::Config(axon_domain::ConfigError::ConfigFileNotFound(message)) => {
-            message.clone()
-        }
-        AxonError::Config(axon_domain::ConfigError::MissingRequired(field)) => {
-            format!("缺少必填项：{field}")
-        }
-        other => format!("{other:?}"),
-    }
 }
 
 #[cfg(test)]

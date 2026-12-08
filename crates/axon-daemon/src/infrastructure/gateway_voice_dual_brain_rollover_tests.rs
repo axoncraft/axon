@@ -180,7 +180,7 @@ impl VoiceFrontBrain for RolloverFrontBrain {
         true
     }
 
-    fn prewarm(&self, persona_instructions: &str) {
+    fn prewarm(&self, persona_instructions: &str, _tone_tags: &[String]) {
         self.prewarm_personas
             .lock()
             .unwrap()
@@ -436,7 +436,7 @@ async fn query_handoff_must_speak_even_after_front_brain_already_spoke() {
         "前脑先说出的增量应送达 TTS：{texts}"
     );
     assert!(
-        texts.contains("当前没有正在运行或历史主会话委派"),
+        texts.contains("目前没有正在处理中的事项"),
         "P0-11: query_handoff 的 MustSpeak 结果即使用户已听到前导文本也不得被吞掉：{texts}"
     );
 }

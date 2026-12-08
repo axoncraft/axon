@@ -35,6 +35,8 @@ export interface VoiceModelDto {
   correctTableId?: string | null;
   /** 阿里百炼定制热词 ID（仅 asr 使用）。 */
   vocabularyId?: string | null;
+  /** TTS 支持的语气标签清单（仅 tts 使用）。 */
+  toneTags?: string[];
 }
 
 /** 独立 `[voice]` 段 DTO：读取时附带后端权威候选清单，写回时忽略只读候选。 */
@@ -75,4 +77,5 @@ export interface VoiceModelInput {
   boostingTableId?: string | null;
   correctTableId?: string | null;
   vocabularyId?: string | null;
+  toneTags?: string[];
 }

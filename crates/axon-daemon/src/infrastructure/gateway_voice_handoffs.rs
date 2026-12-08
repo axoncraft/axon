@@ -331,10 +331,10 @@ impl VoiceHandoffRegistry {
             {
                 return format_entry_summary(entry);
             }
-            return format!("没有找到编号为 {id} 的主会话委派。");
+            return "没有找到对应的处理记录。".to_owned();
         }
         if self.entries.is_empty() {
-            return "当前没有正在运行或历史主会话委派。".to_owned();
+            return "目前没有正在处理中的事项。".to_owned();
         }
         self.entries
             .iter()
@@ -437,7 +437,9 @@ impl SafeAnnouncement {
                 summary,
             } => render_voice_announcement_question(&handoff_id, &call_id, &summary),
             Self::Progress { text } => {
-                format!("请用自然口语、简短且原样地播报下面这句主会话进度，不要解释或扩写：{text}")
+                format!(
+                    "请用第一人称、自然口语、简短且原样地播报下面这句最新进展，不要解释、扩写，也不要提及内部流程：{text}"
+                )
             }
         }
     }
@@ -530,31 +532,21 @@ fn normalize_instruction(instruction: &str) -> String {
 
 fn format_entry_summary(entry: &VoiceHandoffEntry) -> String {
     match &entry.status {
-        VoiceHandoffStatus::Running => format!(
-            "委派 {}（{}）正在主会话异步执行中。",
-            entry.handoff_id, entry.instruction
-        ),
-        VoiceHandoffStatus::WaitingQuestion { summary, .. } => format!(
-            "委派 {}（{}）正在等待你的确认：{}。",
-            entry.handoff_id, entry.instruction, summary
-        ),
+        VoiceHandoffStatus::Running => format!("「{}」正在处理中。", entry.instruction),
+        VoiceHandoffStatus::WaitingQuestion { summary, .. } => {
+            format!("「{}」正在等你确认：{}。", entry.instruction, summary)
+        }
         VoiceHandoffStatus::Completed(result) => {
             if result.trim().is_empty() {
-                format!("委派 {}（{}）已完成。", entry.handoff_id, entry.instruction)
+                format!("「{}」已经完成了。", entry.instruction)
             } else {
-                format!(
-                    "委派 {}（{}）已完成：{}。",
-                    entry.handoff_id, entry.instruction, result
-                )
+                format!("「{}」已经完成了：{}。", entry.instruction, result)
             }
         }
-        VoiceHandoffStatus::Failed(reason) => format!(
-            "委派 {}（{}）未能完成：{}。",
-            entry.handoff_id, entry.instruction, reason
-        ),
-        VoiceHandoffStatus::Cancelled => {
-            format!("委派 {}（{}）已取消。", entry.handoff_id, entry.instruction)
+        VoiceHandoffStatus::Failed(reason) => {
+            format!("「{}」没能完成：{}。", entry.instruction, reason)
         }
+        VoiceHandoffStatus::Cancelled => format!("「{}」已经取消了。", entry.instruction),
     }
 }
 

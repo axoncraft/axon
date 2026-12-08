@@ -385,4 +385,27 @@ fn setup_voice_recognition_tuning_and_asr_tables_roundtrip() {
         config.voice.models[0].vocabulary_id.as_deref(),
         Some("vocab-99")
     );
+
+    // TTS 产品支持通过 --tone-tags 设置与清空（兼容空格分隔与「标签：含义」）；ASR 产品不会保留 tone_tags。
+    let add_tts = voice_command(&[
+        "--channel",
+        "volcengine",
+        "--model",
+        "qwen-tts",
+        "--role",
+        "tts",
+        "--speaker",
+        "longanlingxin_v3.1",
+        "--tone-tags",
+        "[sad]: 悲伤 [amazed]：惊叹, [SAD]：重复",
+    ]);
+    apply_voice_mutation(&mut config, &add_tts).unwrap();
+    assert_eq!(
+        config.voice.models[1].tone_tags,
+        vec!["[sad]：悲伤", "[amazed]：惊叹"]
+    );
+
+    let clear_tts_tags = voice_command(&["--model", "qwen-tts", "--tone-tags", "none"]);
+    apply_voice_mutation(&mut config, &clear_tts_tags).unwrap();
+    assert!(config.voice.models[1].tone_tags.is_empty());
 }

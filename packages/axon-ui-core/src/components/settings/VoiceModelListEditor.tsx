@@ -1,15 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDownIcon, PlusIcon, TrashIcon } from '../../icons';
 import type { VoiceModelInput } from '../../types';
-import { Button, Input, NumberInput } from '../ui/controls';
+import { Button, Input, NumberInput, Textarea } from '../ui/controls';
 import { Select } from '../ui/overlays';
 import { Chip, EmptyState, FormField, Panel, SectionHeading, Text } from '../ui/surfaces';
 import {
+  analyzeToneTagsInput,
   EMPTY_VOICE_MODEL,
+  formatToneTagsInput,
+  MAX_TONE_TAG_CHARS,
+  MAX_TONE_TAGS,
   voiceModelIdPlaceholder,
   voiceRoleBadge,
   voiceRoleOptions,
   voiceSpeakerPlaceholder,
+  voiceToneTagsPlaceholder,
 } from './voiceOptions';
 
 /*
@@ -45,6 +50,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
     models.map((_entry, at) => `voice-row-${at}`),
   );
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
+  const [toneTagsDrafts, setToneTagsDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setRowIds((prev) => {
@@ -59,6 +65,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
     });
     if (models.length === 0) {
       setExpandedAdvanced({});
+      setToneTagsDrafts({});
     }
   }, [models.length]);
 
@@ -73,6 +80,12 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
   const removeAt = (index: number, rowId: string) => {
     setRowIds((prev) => prev.filter((_id, at) => at !== index));
     setExpandedAdvanced((prev) => {
+      if (!(rowId in prev)) return prev;
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    setToneTagsDrafts((prev) => {
       if (!(rowId in prev)) return prev;
       const next = { ...prev };
       delete next[rowId];
@@ -248,6 +261,55 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                             />
                           </FormField>
                         )}
+                        {model.role === 'tts' && (() => {
+                          const rawTags =
+                            toneTagsDrafts[rowId] ?? formatToneTagsInput(model.toneTags);
+                          const analysis = analyzeToneTagsInput(rawTags);
+                          const issues: string[] = [];
+                          if (analysis.tooLongCount > 0) {
+                            issues.push(
+                              `已忽略 ${analysis.tooLongCount} 个超长标签（限 ${MAX_TONE_TAG_CHARS} 字）`,
+                            );
+                          }
+                          if (analysis.invalidCount > 0) {
+                            issues.push(`已忽略 ${analysis.invalidCount} 个含非法符号的标签`);
+                          }
+                          if (analysis.overflowCount > 0) {
+                            issues.push(
+                              `最多 ${MAX_TONE_TAGS} 个，末尾 ${analysis.overflowCount} 个不保存`,
+                            );
+                          }
+                          return (
+                            <FormField
+                              label="语气标签"
+                              className="col-span-1 @[480px]:col-span-2"
+                            >
+                              <div className="space-y-1.5">
+                                <Textarea
+                                  rows={3}
+                                  value={rawTags}
+                                  disabled={disabled}
+                                  placeholder={voiceToneTagsPlaceholder(protocol)}
+                                  onChange={(event) => {
+                                    const raw = event.target.value;
+                                    setToneTagsDrafts((prev) => ({ ...prev, [rowId]: raw }));
+                                    patch(index, {
+                                      toneTags: analyzeToneTagsInput(raw).tags,
+                                    });
+                                  }}
+                                />
+                                <Text size="xs" tone="secondary" className="block">
+                                  支持「标签：含义」格式（如 [sad]：悲伤），逗号、顿号、换行或空格分隔，最多 {MAX_TONE_TAGS} 条；留空则不启用语气控制
+                                </Text>
+                                {issues.length > 0 && (
+                                  <Text size="xs" tone="warning" className="block">
+                                    {issues.join('；')}
+                                  </Text>
+                                )}
+                              </div>
+                            </FormField>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

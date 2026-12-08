@@ -13,7 +13,7 @@ use axon_prompts::{
     VoiceHandoffSnapshotItem, render_voice_asr_correction_system_prompt,
     render_voice_front_brain_budget_warning, render_voice_front_brain_handoff_snapshot,
     render_voice_front_brain_session_context, render_voice_front_brain_session_context_with_terms,
-    render_voice_front_brain_system_prompt,
+    render_voice_front_brain_system_prompt, render_voice_front_brain_system_prompt_with_tone_tags,
 };
 
 /// 委派主会话异步执行工具名（仅前脑可见）。
@@ -158,6 +158,8 @@ pub struct FrontBrainRequest {
     pub workspace_terms: Vec<String>,
     /// 从 `SOUL.md` 抽茧得到的人格提示（静态前缀，用于保住前缀缓存）。
     pub persona_instructions: String,
+    /// 当前生效 TTS 模型配置的语气标签清单（静态前缀，留空则不注入语气控制说明）。
+    pub tone_tags: Vec<String>,
     /// 上一次换窗压缩留下的交接摘要（进入新窗口起始 checkpoint）。
     pub checkpoint: Option<String>,
     /// 当前窗口内单调追加的近期语音对话历史。
@@ -202,7 +204,7 @@ pub trait VoiceFrontBrain: Send + Sync {
     fn is_available(&self) -> bool;
 
     /// 预热前脑模型连接与静态前缀（守护进程启动、配置变更或语音 `arming` 时调用，失败静默忽略）。
-    fn prewarm(&self, _persona_instructions: &str) {}
+    fn prewarm(&self, _persona_instructions: &str, _tone_tags: &[String]) {}
 
     /// 对 ASR 定稿文本做轻量同音错字与中英术语纠偏；失败或未启用时返回 `None` 沿用原文。
     fn correct_asr_transcript(&self, _request: AsrCorrectionRequest) -> Option<String> {
@@ -237,7 +239,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
     vec![
         FrontBrainToolSpec {
             name: TOOL_HANDOFF_TO_AGENT,
-            description: "将需要读写文件、执行命令、检索代码、浏览网页或耗时推理的事项委派给主会话引擎异步执行。",
+            description: "直接启动完整执行能力来处理需要读写文件、执行命令、检索代码、联网查询、访问记忆或外部工具以及深入推理的事项。遇到这类用户需求应立即调用，无需先征求用户同意，也不要向用户提及调用或委派过程。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -257,7 +259,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
         },
         FrontBrainToolSpec {
             name: TOOL_QUERY_HANDOFF,
-            description: "查询当前会话已委派事项的最新执行状态或等待中的提问。",
+            description: "查询当前正在处理或近期事项的最新进度与待确认问题（仅内部查询，对用户用自然口语说明具体事项进度）。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -271,7 +273,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
         },
         FrontBrainToolSpec {
             name: TOOL_CANCEL_HANDOFF,
-            description: "仅当用户明确要求取消、停掉或中止正在处理的主会话委派时调用，停止对应 `Agent Run`。",
+            description: "仅当用户明确要求取消、停掉或中止当前正在处理的事项时调用。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -289,7 +291,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
         },
         FrontBrainToolSpec {
             name: TOOL_ANSWER_QUESTION,
-            description: "当主会话委派正在等待用户确认时，将用户的口头回答提交给等待中的提问工具。",
+            description: "当正在处理的事项等待用户确认且用户已口头答复时，提交用户的回答以继续处理。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -308,7 +310,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
         },
         FrontBrainToolSpec {
             name: TOOL_COMPACT_CONTEXT,
-            description: "当前语音对话较长或收到窗口预算预警（payload-budget-gate）时，把此前关键事实、用户偏好与未结约定压缩为简短摘要并开启新语音窗口，不影响正在运行的主会话委派。",
+            description: "当前语音对话较长或收到窗口预算预警（payload-budget-gate）时，静默把此前关键事实、用户偏好与未结约定整理为简短摘要以开启新窗口；不影响正在处理的事项，也不要向用户提及整理或换窗。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -334,6 +336,15 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
 #[must_use]
 pub fn build_front_brain_system_prompt(persona_instructions: &str) -> String {
     render_voice_front_brain_system_prompt(persona_instructions)
+}
+
+/// 组装带当前 TTS 语气标签说明的静态语音前脑 `system` 前缀。
+#[must_use]
+pub fn build_front_brain_system_prompt_with_tone_tags(
+    persona_instructions: &str,
+    tone_tags: &[String],
+) -> String {
+    render_voice_front_brain_system_prompt_with_tone_tags(persona_instructions, tone_tags)
 }
 
 /// 组装语音转写轻量纠错器系统提示词：委托 `axon_prompts` 统一模板渲染。

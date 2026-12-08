@@ -221,7 +221,8 @@ pub(in crate::infrastructure::gateway_http) fn spawn_front_brain_prewarm(
     metrics.record_front_brain_prewarm();
     std::thread::spawn(move || {
         let persona = runtime.persona_instructions();
-        front_brain.prewarm(&persona);
+        let tone_tags = runtime.default_tone_tags().to_vec();
+        front_brain.prewarm(&persona, &tone_tags);
     });
 }
 

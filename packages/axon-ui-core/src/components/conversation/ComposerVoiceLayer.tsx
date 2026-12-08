@@ -150,8 +150,18 @@ export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) 
           </span>
         </div>
 
-        {/* 右段：播报态提供一键打断，所有活跃态提供结束入口与 Esc 键帽提示。 */}
+        {/* 右段：聆听有转写时提供一键发送，播报态提供一键打断，所有活跃态提供结束入口与 Esc 键帽提示。 */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {hasPartial && (
+            <button
+              type="button"
+              onClick={voice.commitUtterance}
+              aria-label="立即发送当前语音"
+              className="btn-tactile inline-flex h-6 items-center justify-center rounded-full bg-surface px-2.5 text-meta font-medium text-text-primary hairline border-border-input hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+            >
+              发送
+            </button>
+          )}
           {voice.phase === 'speaking' && (
             <button
               type="button"

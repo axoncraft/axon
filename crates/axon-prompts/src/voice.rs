@@ -7,6 +7,8 @@ use crate::{normalize_line_endings, render_template};
 const VOICE_DEFAULT_PERSONA_TEMPLATE: &str = include_str!("../templates/voice/default_persona.md");
 const VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE: &str =
     include_str!("../templates/voice/front_brain_system.md");
+const VOICE_FRONT_BRAIN_TONE_TAGS_TEMPLATE: &str =
+    include_str!("../templates/voice/front_brain_tone_tags.md");
 const VOICE_SESSION_CONTEXT_TEMPLATE: &str =
     include_str!("../templates/voice/front_brain_session_context.md");
 const VOICE_HANDOFF_SNAPSHOT_TEMPLATE: &str =
@@ -34,6 +36,8 @@ pub enum VoiceTemplateKind {
     DefaultPersona,
     /// 前脑纯静态 `system` 交互与委派规则。
     FrontBrainSystem,
+    /// 拼接到前脑静态 `system` 尾部的当前 TTS 模型语气标签说明。
+    FrontBrainToneTags,
     /// 尾部动态绑定会话上下文片段。
     FrontBrainSessionContext,
     /// 尾部动态主会话委派快照片段。
@@ -77,6 +81,7 @@ pub fn voice_template_source(kind: VoiceTemplateKind) -> Cow<'static, str> {
     Cow::Borrowed(match kind {
         VoiceTemplateKind::DefaultPersona => VOICE_DEFAULT_PERSONA_TEMPLATE,
         VoiceTemplateKind::FrontBrainSystem => VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE,
+        VoiceTemplateKind::FrontBrainToneTags => VOICE_FRONT_BRAIN_TONE_TAGS_TEMPLATE,
         VoiceTemplateKind::FrontBrainSessionContext => VOICE_SESSION_CONTEXT_TEMPLATE,
         VoiceTemplateKind::FrontBrainHandoffSnapshot => VOICE_HANDOFF_SNAPSHOT_TEMPLATE,
         VoiceTemplateKind::FrontBrainBudgetWarning => VOICE_BUDGET_WARNING_TEMPLATE,
@@ -98,15 +103,52 @@ pub fn render_voice_default_persona() -> String {
     normalize_line_endings(VOICE_DEFAULT_PERSONA_TEMPLATE.trim())
 }
 
-/// 组装纯静态语音前脑 `system` 前缀：仅含同源人格与固定口语/委派规则。
+/// 渲染当前 TTS 模型配置的语气标签说明（每条渲染为 `- 标签` 或 `- 标签：含义`）；未配置或全空白时返回 `None`。
+#[must_use]
+pub fn render_voice_front_brain_tone_tags(tone_tags: &[String]) -> Option<String> {
+    let clean_tags: Vec<String> = tone_tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+        .take(32)
+        .map(|tag| format!("- {tag}"))
+        .collect();
+    if clean_tags.is_empty() {
+        return None;
+    }
+    Some(normalize_line_endings(
+        render_template(
+            VOICE_FRONT_BRAIN_TONE_TAGS_TEMPLATE,
+            &[("tone_tags", clean_tags.join("\n"))],
+        )
+        .trim(),
+    ))
+}
+
+/// 组装纯静态语音前脑 `system` 前缀：仅含同源人格与固定口语/委派规则（不含语气标签）。
 #[must_use]
 pub fn render_voice_front_brain_system_prompt(persona_instructions: &str) -> String {
-    let rules = normalize_line_endings(VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE.trim());
+    render_voice_front_brain_system_prompt_with_tone_tags(persona_instructions, &[])
+}
+
+/// 组装静态语音前脑 `system` 前缀：同源人格 + 固定交互规则 + 可选 TTS 语气标签说明。
+#[must_use]
+pub fn render_voice_front_brain_system_prompt_with_tone_tags(
+    persona_instructions: &str,
+    tone_tags: &[String],
+) -> String {
+    let mut sections = Vec::with_capacity(3);
     let persona = persona_instructions.trim();
-    if persona.is_empty() {
-        return rules;
+    if !persona.is_empty() {
+        sections.push(persona.to_owned());
     }
-    format!("{persona}\n\n{rules}")
+    sections.push(normalize_line_endings(
+        VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE.trim(),
+    ));
+    if let Some(tone_section) = render_voice_front_brain_tone_tags(tone_tags) {
+        sections.push(tone_section);
+    }
+    sections.join("\n\n")
 }
 
 /// 渲染语音转写轻量纠错系统提示词。
@@ -315,6 +357,7 @@ mod tests {
         let kinds = [
             VoiceTemplateKind::DefaultPersona,
             VoiceTemplateKind::FrontBrainSystem,
+            VoiceTemplateKind::FrontBrainToneTags,
             VoiceTemplateKind::FrontBrainSessionContext,
             VoiceTemplateKind::FrontBrainHandoffSnapshot,
             VoiceTemplateKind::FrontBrainBudgetWarning,
@@ -408,5 +451,45 @@ mod tests {
         .expect("带术语的会话上下文");
         assert!(ctx_with_terms.contains("Axon、Tauri"));
         assert!(!ctx_with_terms.contains("{{ "));
+    }
+
+    #[test]
+    fn front_brain_system_and_announcements_hide_internal_dispatch_details() {
+        let system = render_voice_front_brain_system_prompt("");
+        assert!(system.contains("隐藏内部调度与实现细节"));
+        assert!(system.contains("绝不先反问是否要执行"));
+
+        let completed = render_voice_announcement_completed("handoff-1", "查天气", "晴天");
+        assert!(completed.contains("第一人称"));
+        assert!(completed.contains("不要提及内部编号"));
+
+        let completed_brief = render_voice_announcement_completed("handoff-2", "查日志", "");
+        assert!(completed_brief.contains("第一人称"));
+        assert!(completed_brief.contains("不要提及内部编号"));
+
+        let failed = render_voice_announcement_failed("handoff-3", "跑单测", "超时");
+        assert!(failed.contains("第一人称"));
+        assert!(failed.contains("不要提及内部编号"));
+
+        let question = render_voice_announcement_question("handoff-4", "call-4", "是否继续");
+        assert!(question.contains("第一人称"));
+        assert!(question.contains("不要提及内部编号"));
+    }
+
+    #[test]
+    fn front_brain_tone_tags_only_inject_when_configured() {
+        assert!(render_voice_front_brain_tone_tags(&[]).is_none());
+        assert!(render_voice_front_brain_tone_tags(&["   ".to_owned()]).is_none());
+
+        let base = render_voice_front_brain_system_prompt("精简搭档");
+        assert!(!base.contains("[tone:"));
+
+        let with_tags = render_voice_front_brain_system_prompt_with_tone_tags(
+            "精简搭档",
+            &["[sad]：悲伤".to_owned(), "[amazed]：惊叹".to_owned()],
+        );
+        assert!(with_tags.contains("[tone:标签]"));
+        assert!(with_tags.contains("- [sad]：悲伤\n- [amazed]：惊叹"));
+        assert!(!with_tags.contains("{{ "));
     }
 }

@@ -118,6 +118,8 @@ export function useComposerVoice({
   activeRef.current = active;
   const phaseRef = React.useRef(phase);
   phaseRef.current = phase;
+  const partialRef = React.useRef(partial);
+  partialRef.current = partial;
   const boundSessionIdRef = React.useRef<string | null>(null);
   const boundWorkspaceIdRef = React.useRef<string | null>(null);
   const boundConfirmedRef = React.useRef(false);
@@ -253,6 +255,37 @@ export function useComposerVoice({
     captureRef.current?.setForwarding(true);
     startElapsed();
   }, [mode, startElapsed]);
+
+  /** 连续对话聆听期已有转写时，主动结束当前句并提交，不再等云端静音判停。 */
+  const commitUtterance = React.useCallback(() => {
+    if (
+      mode !== 'conversation' ||
+      !activeRef.current ||
+      phaseRef.current !== 'listening' ||
+      partialRef.current.trim().length === 0
+    ) {
+      return;
+    }
+    const generation = generationRef.current;
+    clearFinalizeTimer();
+    captureRef.current?.setForwarding(false);
+    stopElapsed();
+    setPhase('thinking');
+    void stopVoiceSession().catch(() => undefined);
+    finalizeTimer.current = window.setTimeout(() => {
+      finalizeTimer.current = null;
+      if (
+        generationRef.current !== generation ||
+        !activeRef.current ||
+        phaseRef.current !== 'thinking'
+      ) {
+        return;
+      }
+      captureRef.current?.setForwarding(true);
+      setPhase('listening');
+      startElapsed();
+    }, FINALIZE_TIMEOUT_MS);
+  }, [clearFinalizeTimer, mode, startElapsed, stopElapsed]);
 
   const handleFrame = useVoiceFrameHandler({
     activeRef,
@@ -586,6 +619,7 @@ export function useComposerVoice({
     permission: access.prompt,
     toggle,
     finish,
+    commitUtterance,
     interrupt,
     cancel,
     confirmPermission: access.confirm,

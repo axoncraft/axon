@@ -34,13 +34,13 @@ pub(super) fn resolve_target_question(
         .map_err(|error| format!("读取会话提问列表失败：{error}"))?;
     if let Some(cid) = call_id.map(str::trim).filter(|value| !value.is_empty()) {
         let Some(record) = list.into_iter().find(|record| record.tool_call_id == cid) else {
-            return Err(format!("当前会话未找到 callId={cid} 对应的待作答提问"));
+            return Err("没有找到对应的待确认问题".to_owned());
         };
         if !matches!(
             record.state,
             UserQuestionState::Pending | UserQuestionState::Suspended
         ) {
-            return Err(format!("callId={cid} 对应的提问已结束，无法重复作答"));
+            return Err("该确认问题已结束，无法重复作答".to_owned());
         }
         return Ok(record);
     }
@@ -51,7 +51,7 @@ pub(super) fn resolve_target_question(
                 UserQuestionState::Pending | UserQuestionState::Suspended
             )
         })
-        .ok_or_else(|| "当前会话没有等待作答的后台提问".to_owned())
+        .ok_or_else(|| "当前没有等待确认的问题".to_owned())
 }
 
 pub(super) fn map_spoken_answer_to_items(

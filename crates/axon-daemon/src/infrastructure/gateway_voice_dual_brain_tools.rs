@@ -57,7 +57,7 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
     } = ctx;
     let Some(bound_sid) = dual.bound_session_id.clone() else {
         return Some(ToolCallFeedback::MustSpeak(
-            "当前语音会话未绑定主会话。".to_owned(),
+            "当前语音会话尚未就绪，请重新开启试试。".to_owned(),
         ));
     };
     match call.name.as_str() {
@@ -69,11 +69,15 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 .map(str::trim)
                 .filter(|value| !value.is_empty())?
                 .to_owned();
-            if let Some(existing_id) = dual.handoffs.check_duplicate(&instruction, Instant::now()) {
+            if dual
+                .handoffs
+                .check_duplicate(&instruction, Instant::now())
+                .is_some()
+            {
                 metrics.record_handoff_deduplicated();
-                return Some(ToolCallFeedback::MustSpeak(format!(
-                    "相同的委派事项 {existing_id} 正在处理中，稍后有结果告诉你。"
-                )));
+                return Some(ToolCallFeedback::MustSpeak(
+                    "这件事已经在处理中了，稍后有结果马上告诉你。".to_owned(),
+                ));
             }
             dual.handoff_seq = dual.handoff_seq.saturating_add(1);
             let content = dual.history.recent_context(4).map_or_else(
@@ -115,11 +119,11 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                         stop,
                     );
                     Some(ToolCallFeedback::FallbackOnly(
-                        "好的，我已经转交主会话异步处理，完成后马上告诉你。".to_owned(),
+                        "好的，我这就去处理，有结果马上告诉你。".to_owned(),
                     ))
                 }
                 _ => Some(ToolCallFeedback::MustSpeak(
-                    "委派提交失败，请稍后再试。".to_owned(),
+                    "刚才没能顺利开始处理，请再说一次或稍后再试。".to_owned(),
                 )),
             }
         }
@@ -138,15 +142,16 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 .get("handoff_id")
                 .and_then(serde_json::Value::as_str);
             match dual.handoffs.cancel_target(handoff_id) {
-                CancelTarget::NotFound(id) => Some(ToolCallFeedback::MustSpeak(format!(
-                    "没有找到编号为 {id} 的主会话委派。"
-                ))),
-                CancelTarget::AlreadyFinished(id) => Some(ToolCallFeedback::MustSpeak(format!(
-                    "委派 {id} 已经结束了，不需要再取消。"
-                ))),
-                CancelTarget::Queued(id) => Some(ToolCallFeedback::MustSpeak(format!(
-                    "委派 {id} 还在排队，主会话正在执行的是更早的委派，我不会为它中止其他委派。"
-                ))),
+                CancelTarget::NotFound(_) => Some(ToolCallFeedback::MustSpeak(
+                    "没有找到你要取消的那件事。".to_owned(),
+                )),
+                CancelTarget::AlreadyFinished(_) => Some(ToolCallFeedback::MustSpeak(
+                    "那件事已经处理完了，不需要再取消。".to_owned(),
+                )),
+                CancelTarget::Queued(_) => Some(ToolCallFeedback::MustSpeak(
+                    "这件事还在排队等着处理，当前正在做的是更早的那一件，我先不打断正在做的处理。"
+                        .to_owned(),
+                )),
                 target @ (CancelTarget::Running(_) | CancelTarget::NoActive) => {
                     let running_id = match target {
                         CancelTarget::Running(id) => Some(id),
@@ -171,11 +176,11 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                         }
                         metrics.record_handoff_cancelled();
                         Some(ToolCallFeedback::FallbackOnly(
-                            "好的，已经帮你停掉刚才那个委派处理了。".to_owned(),
+                            "好的，已经帮你停掉了。".to_owned(),
                         ))
                     } else {
                         Some(ToolCallFeedback::MustSpeak(
-                            "当前没有正在执行的主会话委派。".to_owned(),
+                            "当前没有正在处理中的事项。".to_owned(),
                         ))
                     }
                 }
@@ -195,7 +200,7 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 .map(str::to_owned);
             let Some(control) = state.voice_session_control.as_ref().map(Arc::clone) else {
                 return Some(ToolCallFeedback::MustSpeak(
-                    "当前会话未装配问答通道。".to_owned(),
+                    "暂时没法提交你的确认，请直接在界面上点选一下。".to_owned(),
                 ));
             };
             let sid = bound_sid.as_str().to_owned();
@@ -211,7 +216,7 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                     dual.handoffs.resume_after_answer(&settled_call_id);
                     metrics.record_question_answered();
                     Some(ToolCallFeedback::FallbackOnly(
-                        "好的，我已经把你的确认转达给主会话了。".to_owned(),
+                        "好的，收到，我这就继续处理。".to_owned(),
                     ))
                 }
                 Err(error) => Some(ToolCallFeedback::MustSpeak(format!(
@@ -230,7 +235,7 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 *compacted = true;
                 metrics.record_front_brain_compaction();
                 Some(ToolCallFeedback::FallbackOnly(
-                    "好的，我已经整理好前面的对话要点，继续说吧。".to_owned(),
+                    "嗯，我在听，继续说吧。".to_owned(),
                 ))
             } else {
                 None

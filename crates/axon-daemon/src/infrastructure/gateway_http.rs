@@ -25,6 +25,8 @@ mod gateway_route_limits;
 mod gateway_voice;
 #[path = "gateway_voice_dual_brain.rs"]
 mod gateway_voice_dual_brain;
+#[path = "gateway_voice_endpointing.rs"]
+mod gateway_voice_endpointing;
 #[path = "gateway_voice_frames.rs"]
 mod gateway_voice_frames;
 #[path = "gateway_voice_handoffs.rs"]
@@ -88,8 +90,9 @@ pub use voice_front_brain::{
     FrontBrainTurnOutput, TOOL_ANSWER_QUESTION, TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT,
     TOOL_HANDOFF_TO_AGENT, TOOL_QUERY_HANDOFF, VoiceFrontBrain, VoiceSessionControl,
     build_asr_correction_system_prompt, build_front_brain_system_prompt,
-    format_front_brain_handoff_snapshot, format_front_brain_session_context,
-    format_front_brain_session_context_with_terms, front_brain_tools,
+    build_front_brain_system_prompt_with_tone_tags, format_front_brain_handoff_snapshot,
+    format_front_brain_session_context, format_front_brain_session_context_with_terms,
+    front_brain_tools,
 };
 pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;

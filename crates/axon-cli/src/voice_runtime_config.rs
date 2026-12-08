@@ -125,6 +125,7 @@ fn tts_catalog(voice: &VoiceConfig) -> Vec<VoiceTtsCatalogEntry> {
             name: model.name.clone(),
             speaker: model.voice.clone(),
             provider: channel.protocol.clone(),
+            tone_tags: axon_config::voice::normalize_tone_tags(&model.tone_tags),
             config,
             is_default,
         });
@@ -421,5 +422,58 @@ mod tests {
         assert_eq!(asr.end_window_ms, 1_350);
         assert_eq!(asr.boosting_table_id.as_deref(), Some("boost-99"));
         assert_eq!(asr.correct_table_id.as_deref(), Some("correct-77"));
+    }
+
+    #[test]
+    fn default_tone_tags_follow_highest_priority_tts_model() {
+        let mut voice = VoiceConfig {
+            channels: vec![
+                VoiceChannelConfig {
+                    name: "volc".to_owned(),
+                    protocol: PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL.to_owned(),
+                    api_key: Some("ark-key".to_owned()),
+                    priority: 100,
+                    ..VoiceChannelConfig::default()
+                },
+                VoiceChannelConfig {
+                    name: "bailian".to_owned(),
+                    protocol: PROVIDER_PROTOCOL_DASHSCOPE.to_owned(),
+                    api_key: Some("sk-bailian".to_owned()),
+                    priority: 50,
+                    ..VoiceChannelConfig::default()
+                },
+            ],
+            models: vec![
+                VoiceModelConfig {
+                    name: "volc-tts".to_owned(),
+                    channel: "volc".to_owned(),
+                    id: "seed-tts-2.0".to_owned(),
+                    role: VOICE_ROLE_TTS.to_owned(),
+                    voice: "speaker-v".to_owned(),
+                    tone_tags: vec!["开心".to_owned(), "温柔".to_owned()],
+                    ..VoiceModelConfig::default()
+                },
+                VoiceModelConfig {
+                    name: "qwen-tts".to_owned(),
+                    channel: "bailian".to_owned(),
+                    id: "qwen-audio-3.1-tts-plus".to_owned(),
+                    role: VOICE_ROLE_TTS.to_owned(),
+                    voice: "longanlingxin_v3.1".to_owned(),
+                    tone_tags: vec!["happy".to_owned(), "calm".to_owned()],
+                    ..VoiceModelConfig::default()
+                },
+            ],
+            ..VoiceConfig::default()
+        };
+        assert_eq!(
+            voice_runtime_from_config(&voice).default_tone_tags(),
+            &["开心", "温柔"]
+        );
+
+        voice.channels[1].priority = 200;
+        assert_eq!(
+            voice_runtime_from_config(&voice).default_tone_tags(),
+            &["happy", "calm"]
+        );
     }
 }

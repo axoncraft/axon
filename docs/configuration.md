@@ -116,6 +116,7 @@ Axon 使用以下用户级目录布局：
 | `voice.models[].boosting_table_id` | 字符串或省略 | 火山引擎自学习热词表 ID（仅 `asr` 使用） | 无 |
 | `voice.models[].correct_table_id` | 字符串或省略 | 火山引擎云端替换纠错表 ID（仅 `asr` 使用） | 无 |
 | `voice.models[].vocabulary_id` | 字符串或省略 | 阿里百炼定制热词 `vocabulary_id`（仅 `asr` 使用） | 无 |
+| `voice.models[].tone_tags` | 字符串数组 | TTS 支持的语气标签清单（支持 `标签：含义` 如 `[sad]：悲伤` 或裸标签，最多 32 条、单条 `1..=64` 字符，仅 `tts` 使用；运行时由当前生效 TTS 模型固定拼接到前脑上下文并按对应含义映射合成指令，留空不启用） | `[]` |
 
 完整可复制样例见 [`config.example.toml`](../config.example.toml) 的 `[voice]` 段。
 

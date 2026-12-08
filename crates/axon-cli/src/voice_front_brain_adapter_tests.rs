@@ -451,8 +451,8 @@ fn prewarm_sends_head_with_auth_respects_cooldown_and_resets_on_reload() {
     std::fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
 
     let brain = CliVoiceFrontBrain::new(cfg_path, cfg);
-    brain.prewarm("简练科技助手");
-    brain.prewarm("简练科技助手");
+    brain.prewarm("简练科技助手", &[]);
+    brain.prewarm("简练科技助手", &[]);
 
     let first = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
     assert!(first.starts_with("HEAD /v1/chat/completions HTTP/1.1"));
@@ -464,7 +464,7 @@ fn prewarm_sends_head_with_auth_respects_cooldown_and_resets_on_reload() {
     assert!(rx.try_recv().is_err(), "冷却期内不得发送第二次预热请求");
 
     brain.reload();
-    brain.prewarm("简练科技助手");
+    brain.prewarm("简练科技助手", &[]);
     let second = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
     assert!(second.starts_with("HEAD /v1/chat/completions HTTP/1.1"));
     server.join().unwrap();
@@ -645,7 +645,7 @@ fn prewarm_failure_does_not_lock_cooldown() {
     std::fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
 
     let brain = CliVoiceFrontBrain::new(cfg_path, cfg);
-    brain.prewarm("简练科技助手");
+    brain.prewarm("简练科技助手", &[]);
     assert!(
         brain.last_prewarm.lock().unwrap().is_none(),
         "预热失败时不得写入冷却时间窗，以免锁死 25 秒重暖"

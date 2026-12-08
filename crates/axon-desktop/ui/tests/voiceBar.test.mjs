@@ -21,6 +21,7 @@ function voice(overrides = {}) {
     permission: null,
     toggle: () => undefined,
     finish: () => undefined,
+    commitUtterance: () => undefined,
     interrupt: () => undefined,
     cancel: () => undefined,
     confirmPermission: () => undefined,
@@ -80,10 +81,19 @@ test('播报态提供内联打断入口，其它态不出现打断按钮', () =>
   assert.ok(!render({ phase: 'thinking' }).includes('>打断<'));
 });
 
-test('实时转写出现时立刻占据聆听态主焦点', () => {
+test('实时转写出现时立刻占据聆听态主焦点，并展示立即发送入口', () => {
+  const emptyHtml = render({ phase: 'listening', partial: '' });
+  assert.doesNotMatch(emptyHtml, />发送</);
+  assert.doesNotMatch(emptyHtml, /立即发送当前语音/);
+
   const html = render({ phase: 'listening', partial: '帮我查一下订单' });
   assert.ok(html.includes('帮我查一下订单'));
   assert.doesNotMatch(html, /正在聆听，请直接说/);
+  assert.ok(html.includes('>发送<'));
+  assert.ok(html.includes('aria-label="立即发送当前语音"'));
+
+  assert.doesNotMatch(render({ phase: 'thinking', partial: '帮我查一下订单' }), />发送</);
+  assert.doesNotMatch(render({ phase: 'speaking', partial: '帮我查一下订单' }), />发送</);
 });
 
 test('冷启动超时把焦点让给连接预期', () => {

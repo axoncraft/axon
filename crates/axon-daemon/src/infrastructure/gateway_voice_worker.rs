@@ -3,8 +3,12 @@
 //! 上行音频进有界队列：满了丢最旧并计数（协议 §4.2 的 `backpressure`），
 //! 控制命令（`stop`/`cancel`/`shutdown`）永不被丢弃，保证会话一定能收尾。
 
+use super::gateway_voice_endpointing::{
+    PartialEndpointGuard, WorkerPollState, flush_stagnant_partial, handle_bridge_event,
+    report_bridge_error,
+};
 use super::gateway_voice_metrics::VoiceMetrics;
-use super::gateway_voice_out_frames::{error_json, error_json_with_family, event_out, state_json};
+use super::gateway_voice_out_frames::{error_json, error_json_with_family, state_json};
 #[cfg(test)]
 use super::gateway_voice_provider::ProviderSession;
 use super::gateway_voice_provider::{VoiceRuntime, open};
@@ -22,8 +26,8 @@ pub(super) const MAX_AUDIO_FRAME_BYTES: usize = 8 * 1024 + 1;
 /// 工作线程轮询步长。
 const WORKER_TICK: Duration = Duration::from_millis(20);
 /// 上行采样率与单样本字节数：实测 RTF 的音频时长按这两个常量折算。
-const ASR_SAMPLE_RATE_HZ: f64 = 16_000.0;
-const ASR_BYTES_PER_SAMPLE: f64 = 2.0;
+pub(super) const ASR_SAMPLE_RATE_HZ: f64 = 16_000.0;
+pub(super) const ASR_BYTES_PER_SAMPLE: f64 = 2.0;
 /// 丢帧时最多每秒上报一次 `backpressure`，避免错误帧自己形成洪水。
 const BACKPRESSURE_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 /// 连续超限的恢复间隔：超过这个时长没有新的丢帧才算恢复。
@@ -358,6 +362,7 @@ pub(super) struct WorkerSessionOptions<'a> {
     pub(super) lang: &'a str,
     pub(super) hot_words: Vec<String>,
     pub(super) tts_enabled: bool,
+    pub(super) auto_endpoint: bool,
 }
 
 /// 拉起工作线程；返回可推音频与收线的句柄。
@@ -371,15 +376,20 @@ pub(super) fn spawn_worker(
     if runtime.asr().is_none() {
         return Err((error_json("provider_unavailable", "arming"), false));
     }
+    let end_silence_ms = runtime.asr_end_silence_ms();
     let source = WorkerSessionSource::OpenFromRuntime {
         runtime,
         tts_enabled: options.tts_enabled,
     };
     Ok(spawn_worker_from_source(
-        source,
-        options.session_id.to_owned(),
-        options.lang.to_owned(),
-        options.hot_words,
+        WorkerConfig {
+            source,
+            session_id: options.session_id.to_owned(),
+            lang: options.lang.to_owned(),
+            hot_words: options.hot_words,
+            auto_endpoint: options.auto_endpoint,
+            end_silence_ms,
+        },
         out,
         warmup,
         metrics,
@@ -403,10 +413,14 @@ pub(super) fn spawn_worker_with(
     metrics: Arc<VoiceMetrics>,
 ) -> Arc<VoiceWorker> {
     spawn_worker_from_source(
-        WorkerSessionSource::Ready(session),
-        session_id,
-        "zh".to_owned(),
-        Vec::new(),
+        WorkerConfig {
+            source: WorkerSessionSource::Ready(session),
+            session_id,
+            lang: "zh".to_owned(),
+            hot_words: Vec::new(),
+            auto_endpoint: false,
+            end_silence_ms: 1_100,
+        },
         out,
         warmup,
         metrics,
@@ -414,10 +428,7 @@ pub(super) fn spawn_worker_with(
 }
 
 fn spawn_worker_from_source(
-    source: WorkerSessionSource,
-    session_id: String,
-    lang: String,
-    hot_words: Vec<String>,
+    cfg: WorkerConfig,
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
@@ -425,12 +436,6 @@ fn spawn_worker_from_source(
     let queue = Arc::new(CommandQueue::new(AUDIO_QUEUE_CAPACITY));
     let worker = Arc::new(VoiceWorker::new(Arc::clone(&queue), Arc::clone(&metrics)));
     std::thread::spawn(move || {
-        let cfg = WorkerConfig {
-            source,
-            session_id,
-            lang,
-            hot_words,
-        };
         run_worker(cfg, queue, out, warmup, metrics);
     });
     worker
@@ -480,6 +485,8 @@ struct WorkerConfig {
     session_id: String,
     lang: String,
     hot_words: Vec<String>,
+    auto_endpoint: bool,
+    end_silence_ms: u32,
 }
 
 fn run_worker(
@@ -494,6 +501,8 @@ fn run_worker(
         session_id,
         lang,
         hot_words,
+        auto_endpoint,
+        end_silence_ms,
     } = config;
     let session = match source {
         #[cfg(test)]
@@ -547,26 +556,32 @@ fn run_worker(
     out.send_control(VoiceOut::Text(state_json("listening")));
 
     // 实测 RTF：音频时长按 16 kHz/16 bit 单声道折算，处理耗时从「结束一句」算到定稿。
-    let mut utterance_pcm_bytes: usize = 0;
-    let mut utterance_wait_started: Option<std::time::Instant> = None;
-    let mut speak_wait_started: Option<std::time::Instant> = None;
-    let mut downlink_failure_epoch = 0u32;
+    let mut poll_state = WorkerPollState::default();
+    let mut endpoint_guard = PartialEndpointGuard::new(auto_endpoint, end_silence_ms);
     loop {
         for command in queue.drain() {
+            let now = Instant::now();
             let outcome = match command {
                 Command::Audio(bytes) => {
-                    utterance_pcm_bytes = utterance_pcm_bytes.saturating_add(bytes.len());
-                    bridge.push_audio(&bytes)
+                    if endpoint_guard.should_suppress_audio(now) {
+                        Ok(())
+                    } else {
+                        poll_state.utterance_pcm_bytes =
+                            poll_state.utterance_pcm_bytes.saturating_add(bytes.len());
+                        bridge.push_audio(&bytes)
+                    }
                 }
                 Command::Stop(utterance_seq) => {
-                    utterance_wait_started = Some(std::time::Instant::now());
+                    endpoint_guard.on_manual_stop(utterance_seq, now);
+                    poll_state.utterance_wait_started = Some(now);
                     bridge.end_utterance(utterance_seq)
                 }
                 Command::Cancel(reason) => {
-                    // 取消的一句不产生定稿，计量状态必须清掉，避免串到下一句。
-                    utterance_pcm_bytes = 0;
-                    utterance_wait_started = None;
-                    speak_wait_started = None;
+                    // 取消的一句不产生定稿，计量状态与停滞守卫必须一并清掉，避免串到下一句。
+                    endpoint_guard.reset();
+                    poll_state.utterance_pcm_bytes = 0;
+                    poll_state.utterance_wait_started = None;
+                    poll_state.speak_wait_started = None;
                     bridge.cancel(&reason)
                 }
                 Command::Speak {
@@ -576,10 +591,16 @@ fn run_worker(
                     text,
                     style,
                 } => {
-                    speak_wait_started.get_or_insert_with(std::time::Instant::now);
+                    endpoint_guard.reset();
+                    poll_state
+                        .speak_wait_started
+                        .get_or_insert_with(Instant::now);
                     bridge.speak_with_style(&turn_id, epoch, seq, &text, style.as_deref())
                 }
-                Command::FinishSpeak(epoch) => bridge.finish_speak(epoch),
+                Command::FinishSpeak(epoch) => {
+                    endpoint_guard.reset();
+                    bridge.finish_speak(epoch)
+                }
                 Command::CueSpeak {
                     cue_id,
                     generation,
@@ -592,54 +613,25 @@ fn run_worker(
                 }
             };
             if let Err(error) = outcome {
-                let code = match error {
-                    BridgeError::Transport(_) => "provider_unavailable",
-                    _ => "protocol_sequence",
-                };
-                metrics.record_error(code);
-                out.send_control(VoiceOut::Text(error_json(code, "listening")));
+                report_bridge_error(&error, &out, &metrics);
                 bridge.shutdown();
                 return;
             }
         }
+        if !flush_stagnant_partial(
+            &mut bridge,
+            &out,
+            &metrics,
+            &mut endpoint_guard,
+            &mut poll_state,
+        ) {
+            bridge.shutdown();
+            return;
+        }
         metrics.set_queue_depth(queue.depth());
         match bridge.poll(WORKER_TICK) {
             Ok(Some(event)) => {
-                let handle_started = std::time::Instant::now();
-                if matches!(&event, axon_voice_bridge::VoiceEvent::Final(_)) {
-                    if let Some(started) = utterance_wait_started.take() {
-                        let audio_secs = utterance_pcm_bytes as f64
-                            / (ASR_SAMPLE_RATE_HZ * ASR_BYTES_PER_SAMPLE);
-                        if audio_secs > 0.0 {
-                            metrics.set_rtf(started.elapsed().as_secs_f64() / audio_secs);
-                        }
-                    }
-                    utterance_pcm_bytes = 0;
-                } else if matches!(&event, axon_voice_bridge::VoiceEvent::Audio { .. })
-                    && let Some(started) = speak_wait_started.take()
-                {
-                    let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-                    metrics.record_first_audio(micros);
-                }
-                if let Some(voice_out) = event_out(event) {
-                    if let VoiceOut::Audio { epoch, .. } = &voice_out {
-                        let epoch = *epoch;
-                        if !out.send_audio(voice_out) && epoch != downlink_failure_epoch {
-                            downlink_failure_epoch = epoch;
-                            metrics.record_error("tts_failed");
-                            let text =
-                                error_json_with_family("tts_failed", "speaking", Some("tts"));
-                            out.send_control(VoiceOut::Text(text));
-                        }
-                    } else if matches!(voice_out, VoiceOut::CueAudio { .. }) {
-                        let _ = out.send_audio(voice_out);
-                    } else {
-                        out.send_control(voice_out);
-                    }
-                }
-                let frame_us =
-                    u64::try_from(handle_started.elapsed().as_micros()).unwrap_or(u64::MAX);
-                metrics.record_frame_latency(frame_us);
+                handle_bridge_event(event, &out, &metrics, &mut endpoint_guard, &mut poll_state)
             }
             Ok(None) => {}
             Err(_) => {

@@ -23,8 +23,9 @@ use axon_config::{AxonConfig, ConfigLoader, REASONING_EFFORT_NONE, ThinkingOffWi
 use axon_daemon::{
     AsrCorrectionRequest, FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainRequest,
     FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput, VoiceFrontBrain,
-    VoiceSessionControl, build_front_brain_system_prompt, format_front_brain_handoff_snapshot,
-    format_front_brain_session_context_with_terms, front_brain_tools,
+    VoiceSessionControl, build_front_brain_system_prompt_with_tone_tags,
+    format_front_brain_handoff_snapshot, format_front_brain_session_context_with_terms,
+    front_brain_tools,
 };
 use axon_domain::{ToolCallInput, ToolInputFormat, UserQuestionItem};
 use axon_provider_transport::{
@@ -111,12 +112,13 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         correction::run_asr_correction(&config, request)
     }
 
-    fn prewarm(&self, persona_instructions: &str) {
+    fn prewarm(&self, persona_instructions: &str, tone_tags: &[String]) {
         let config = self.current_config();
         let Ok(balanced) = resolve_front_model(&config, "voice-prewarm", unix_now_ms()) else {
             return;
         };
-        let static_system = build_front_brain_system_prompt(persona_instructions);
+        let static_system =
+            build_front_brain_system_prompt_with_tone_tags(persona_instructions, tone_tags);
         let static_messages = vec![AgentModelMessage::context("system", static_system)];
         let Ok(transport_input) = build_front_brain_transport_input(&balanced, static_messages)
         else {
@@ -211,7 +213,10 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         let balanced = resolve_front_model(&config, &request.session_id, now_ms)?;
         let model_used = model_routing_key(&balanced.model).to_owned();
 
-        let static_system = build_front_brain_system_prompt(&request.persona_instructions);
+        let static_system = build_front_brain_system_prompt_with_tone_tags(
+            &request.persona_instructions,
+            &request.tone_tags,
+        );
         let messages = build_model_messages(
             &static_system,
             &request.session_id,

@@ -181,6 +181,7 @@ async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
             lang: "zh",
             hot_words: Vec::new(),
             tts_enabled: false,
+            auto_endpoint: false,
         },
         out,
         std::time::Duration::from_secs(2),
