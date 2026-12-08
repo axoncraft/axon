@@ -4,7 +4,7 @@ import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, SearchIcon } from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileBottomSheet } from './MobileBottomSheet';
-import { createQrFrameDecoder } from './qrDecode';
+import { QR_ALBUM_MAX_SIDE, createQrFrameDecoder } from './qrDecode';
 import { albumQrFailureMessage, cameraStallMessage } from './qrScanFeedback';
 
 export interface MobileQrScannerSheetProps {
@@ -144,7 +144,7 @@ export const MobileQrScannerSheet: React.FC<MobileQrScannerSheetProps> = ({
     }
 
     try {
-      const value = createQrFrameDecoder().decode(bitmap, bitmap.width, bitmap.height);
+      const value = createQrFrameDecoder(QR_ALBUM_MAX_SIDE).decode(bitmap, bitmap.width, bitmap.height);
       if (value === null) {
         setError(albumQrFailureMessage('no-code-found'));
         return;

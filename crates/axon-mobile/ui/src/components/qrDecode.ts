@@ -11,6 +11,14 @@ import jsQR from 'jsqr';
 /** 相机帧送解码前缩到的最大边长。640 足以还原二维码，又能把单帧耗时压到毫秒级。 */
 export const QR_FRAME_MAX_SIDE = 640;
 
+/**
+ * 相册图片只解一次，不受帧率约束，因此不复用相机帧的上限：
+ * 手机全屏截图（如 1080x2400）里二维码通常只占两三百像素，按最长边缩到 640 会把它压到
+ * 80px 左右，jsQR 直接返回 null。实测同一张 1080x2400 截图：原图可解（122ms），
+ * 缩到 640 后解不出。相册路径改用更大的上限，代价只是一次性几十到一百多毫秒。
+ */
+export const QR_ALBUM_MAX_SIDE = 2048;
+
 /** 解码器入参：与 ImageData 形状一致，便于在单测里直接构造。 */
 export interface QrPixels {
   data: Uint8ClampedArray;
@@ -49,8 +57,8 @@ export interface QrFrameDecoder {
   decode(source: CanvasImageSource, sourceWidth: number, sourceHeight: number): string | null;
 }
 
-/** 创建可复用的帧解码器。 */
-export function createQrFrameDecoder(): QrFrameDecoder {
+/** 创建可复用的帧解码器；maxSide 决定送入解码前的最大边长。 */
+export function createQrFrameDecoder(maxSide: number = QR_FRAME_MAX_SIDE): QrFrameDecoder {
   let canvas: HTMLCanvasElement | null = null;
   let context: CanvasRenderingContext2D | null = null;
 
@@ -74,7 +82,7 @@ export function createQrFrameDecoder(): QrFrameDecoder {
       if (sourceWidth <= 0 || sourceHeight <= 0) {
         return null;
       }
-      const scale = Math.min(1, QR_FRAME_MAX_SIDE / Math.max(sourceWidth, sourceHeight));
+      const scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));
       const width = Math.max(1, Math.round(sourceWidth * scale));
       const height = Math.max(1, Math.round(sourceHeight * scale));
       const ctx = ensureCanvas(width, height);
