@@ -102,6 +102,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     searchOpen,
     setSearchOpen,
     inSessionDetail: section === 'chat' && isConnected && chatMeta.inSessionDetail,
+    configRevision,
     onSidebarCollapsedLoaded: setSidebarCollapsed,
   });
 
@@ -226,6 +227,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       onToggleTheme={() => void lifecycle.toggleTheme()}
       notificationsEnabled={lifecycle.notificationsEnabled}
       onToggleNotifications={() => void lifecycle.toggleNotifications()}
+      personaName={lifecycle.personaName}
+      userName={lifecycle.userName}
       portraitUrl={lifecycle.portraitUrl}
       userAvatarUrl={lifecycle.userAvatarUrl}
       originBar={lifecycle.originBar}

@@ -15,7 +15,8 @@ import { ConversationCover } from '@axon/ui-core/components/conversation/Convers
 import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
 import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
 import { useComposerPick } from '@axon/ui-core/components/conversation/useComposerPick';
-import { commitCallLine, setCallDraft } from './callStream';
+import type { VoicePhase } from '@axon/ui-core/speech/voiceProtocol';
+import { commitCallLine, setCallDraft, setCallPhase } from './callStream';
 import { useVoiceCallBridge } from './useVoiceCallBridge';
 import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
 import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/useExplicitTurnSettings';
@@ -237,6 +238,8 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   if (cover !== 'none' && cover !== coverContent) setCoverContent(cover);
 
   const { consumeMergedAttachments } = attachmentsState;
+  const handleVoiceCaptionSink = useCallback((text: string) => setCallDraft('user', text), []);
+  const handleVoicePhaseSink = useCallback((phase: VoicePhase) => setCallPhase(phase), []);
   const handleSubmit = useCallback(
     (text: string, attachments: AttachmentRef[], structuredInput: string) => {
       triggerHaptic('confirm');
@@ -373,7 +376,8 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                 setFollowToken((value) => value + 1);
                 void conversation.attachVoiceTurn(interactionId, utterance, targetSessionId);
               }}
-              onVoiceCaptionSink={(text) => setCallDraft('user', text)}
+              onVoiceCaptionSink={handleVoiceCaptionSink}
+              onVoicePhaseSink={handleVoicePhaseSink}
             />
           </div>
         </div>

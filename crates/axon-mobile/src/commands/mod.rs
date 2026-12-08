@@ -16,6 +16,12 @@ pub mod readonly;
 pub mod settings;
 /// 移动端升级检测、APK 下载与系统安装器拉起命令。
 pub mod update;
+/// 移动端 APK 双通道断点下载与进度通知实现。
+pub mod update_download;
+/// 移动端经加密穿透隧道分块代理下载与校验。
+mod update_download_tunnel;
+/// 移动端更新进度事件广播与 Android 通知栏进度同步。
+pub mod update_notify;
 /// 移动端连续语音双脑对话命令。
 pub mod voice;
 /// 工作区与会话目录命令。

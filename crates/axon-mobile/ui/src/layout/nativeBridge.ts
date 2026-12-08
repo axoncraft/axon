@@ -8,7 +8,9 @@ declare global {
   interface Window {
     __axonHandleBack?: () => boolean;
     __axonOnAppBackground?: () => void;
+    __axonOnAppForeground?: () => void;
     __axonOnNewIntent?: () => void;
+    __axonOnOpenUpdate?: () => void;
     __axonUpdateNativeInsets?: (payload: NativeInsetsPayload) => void;
     __axonUpdateDeviceCapabilities?: (caps: MobileDeviceCapabilities) => void;
   }
@@ -16,7 +18,9 @@ declare global {
 
 const backStack: Array<() => boolean> = [];
 const backgroundListeners = new Set<() => void>();
+const foregroundListeners = new Set<() => void>();
 const newIntentListeners = new Set<() => void>();
+const openUpdateListeners = new Set<() => void>();
 const nativeInsetsListeners = new Set<(payload: NativeInsetsPayload) => void>();
 const deviceCapabilitiesListeners = new Set<(caps: MobileDeviceCapabilities) => void>();
 
@@ -113,6 +117,24 @@ export function registerBackgroundHandler(handler: () => void): () => void {
   };
 }
 
+/** 派发系统回到前台信号。 */
+export function dispatchAppForeground(): void {
+  for (const listener of foregroundListeners) {
+    listener();
+  }
+}
+
+/** 注册回到前台实时回调，返回注销函数。 */
+export function registerForegroundHandler(handler: () => void): () => void {
+  foregroundListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonOnAppForeground = dispatchAppForeground;
+  }
+  return () => {
+    foregroundListeners.delete(handler);
+  };
+}
+
 /** 派发前台新 Intent（通知深链 / 分屏分享）到达事件。 */
 export function dispatchNewIntent(): void {
   for (const listener of newIntentListeners) {
@@ -128,6 +150,24 @@ export function registerNewIntentHandler(handler: () => void): () => void {
   }
   return () => {
     newIntentListeners.delete(handler);
+  };
+}
+
+/** 派发点击更新完成通知打开应用内更新弹层信号。 */
+export function dispatchOpenUpdate(): void {
+  for (const listener of openUpdateListeners) {
+    listener();
+  }
+}
+
+/** 注册打开应用内更新弹层回调，返回注销函数。 */
+export function registerOpenUpdateHandler(handler: () => void): () => void {
+  openUpdateListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonOnOpenUpdate = dispatchOpenUpdate;
+  }
+  return () => {
+    openUpdateListeners.delete(handler);
   };
 }
 
@@ -206,7 +246,9 @@ export async function fetchDeviceCapabilities(): Promise<MobileDeviceCapabilitie
 if (typeof window !== 'undefined') {
   window.__axonHandleBack = dispatchMobileBack;
   window.__axonOnAppBackground = dispatchAppBackground;
+  window.__axonOnAppForeground = dispatchAppForeground;
   window.__axonOnNewIntent = dispatchNewIntent;
+  window.__axonOnOpenUpdate = dispatchOpenUpdate;
   window.__axonUpdateNativeInsets = dispatchNativeInsets;
   window.__axonUpdateDeviceCapabilities = dispatchDeviceCapabilities;
 }

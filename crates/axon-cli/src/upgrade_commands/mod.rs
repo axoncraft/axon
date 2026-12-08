@@ -3,16 +3,18 @@
 mod runtime_release_lease;
 mod startup_update;
 mod upgrade_apply;
+mod upgrade_archive;
+mod upgrade_report;
 
 use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
+    fs::{self, File},
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
-use axon_crypto::sha256_hex;
+use axon_crypto::Sha256Hex;
 use axon_rustls_provider::ensure_rustls_crypto_provider;
 use serde::{Deserialize, Serialize};
 
@@ -20,12 +22,19 @@ use crate::{CliRunResult, OutputFormat, UpgradeCommand};
 
 pub(crate) use runtime_release_lease::acquire_runtime_release_lease;
 pub(crate) use startup_update::{StartupUpdateGate, run_startup_update_gate};
+use upgrade_apply::apply_upgrade;
 pub(crate) use upgrade_apply::cleanup_releases_after_startup;
-use upgrade_apply::{apply_upgrade, rollback_upgrade};
+use upgrade_report::{current_target_triple, perform_rollback, success_result};
 
 const DEFAULT_RELEASE_MANIFEST_URL: &str =
     "https://api.github.com/repos/axoncraft/axon/releases/latest";
 const HTTP_TIMEOUT_SECS: u64 = 30;
+const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 20;
+const DOWNLOAD_HEADER_TIMEOUT_SECS: u64 = 30;
+const DOWNLOAD_IDLE_TIMEOUT_SECS: u64 = 45;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_CLI_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CHECKSUM_BYTES: u64 = 256 * 1024;
 const USER_AGENT: &str = "axon-cli-upgrade";
 
 /// 执行 `axon upgrade`。
@@ -67,9 +76,7 @@ impl UpgradePlan {
             .manifest_url
             .clone()
             .unwrap_or_else(|| DEFAULT_RELEASE_MANIFEST_URL.to_owned());
-        if !manifest_url.starts_with("https://") && !manifest_url.starts_with("http://") {
-            return Err("upgrade manifest-url 只允许 http/https URL".to_owned());
-        }
+        validate_upgrade_url(&manifest_url)?;
 
         // 检查互斥参数
         let mut flags_count = 0;
@@ -121,11 +128,15 @@ impl UpgradePlan {
                 });
             }
             let target = current_target_triple();
-            let asset_name = select_platform_asset_name(&manifest.assets, &target)?;
-            let dl = download_to_temp(&manifest.assets, Some(asset_name.as_str()))?;
+            let asset_name = match self.asset.as_deref() {
+                Some(explicit) => explicit.to_owned(),
+                None => select_platform_asset_name(&manifest.assets, &target)?,
+            };
+            let expected_sha256 = resolve_expected_sha256(&manifest.assets, &asset_name)?;
+            let (dl, _temp_dir) = download_to_temp(&manifest.assets, Some(asset_name.as_str()))?;
             let apply_result = apply_upgrade(
                 &dl.downloaded_path,
-                &dl.downloaded_sha256,
+                &expected_sha256,
                 &latest_version,
                 &target,
             )?;
@@ -226,65 +237,135 @@ pub(super) struct UpgradeApplyReport {
     pub(super) rolled_back: bool,
 }
 
+fn api_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+            .https_only(!cfg!(test))
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
+}
+
+fn download_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS)))
+            .timeout_recv_response(Some(Duration::from_secs(DOWNLOAD_HEADER_TIMEOUT_SECS)))
+            .timeout_per_read(Some(Duration::from_secs(DOWNLOAD_IDLE_TIMEOUT_SECS)))
+            .https_only(!cfg!(test))
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
+}
+
+fn validate_upgrade_url(raw: &str) -> Result<(), String> {
+    let parsed =
+        url::Url::parse(raw.trim()).map_err(|error| format!("upgrade URL 格式无效: {error}"))?;
+    if parsed.scheme() == "https" {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if parsed.scheme() == "http" {
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+            return Ok(());
+        }
+    }
+    Err("upgrade URL 只允许 HTTPS 协议".to_owned())
+}
+
 pub(super) fn fetch_release_manifest(url: &str) -> Result<ReleaseManifest, String> {
-    ensure_rustls_crypto_provider();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
-        .build()
-        .into();
-    let body = agent
+    validate_upgrade_url(url)?;
+    let mut response = api_agent()
         .get(url)
         .header("user-agent", USER_AGENT)
         .call()
-        .map_err(|error| format!("获取 upgrade manifest 失败: {error}"))?
+        .map_err(|error| format!("获取 upgrade manifest 失败: {error}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("获取 upgrade manifest 返回异常状态: HTTP {status}"));
+    }
+    let body = response
         .body_mut()
         .read_to_string()
         .map_err(|error| format!("读取 upgrade manifest 失败: {error}"))?;
     serde_json::from_str(&body).map_err(|error| format!("解析 upgrade manifest 失败: {error}"))
 }
 
-/// 根据当前平台 target triple 在 release assets 中匹配最合适的 asset 名称。
+/// 根据当前平台 target triple 在 release assets 中匹配最合适的 CLI 压缩包名称。
 fn select_platform_asset_name(assets: &[ReleaseAsset], target: &str) -> Result<String, String> {
-    // 优先精确匹配包含 target triple 的 asset
-    if let Some(asset) = assets.iter().find(|a| a.name.contains(target)) {
+    let target_lower = target.to_ascii_lowercase();
+    let expected_exts: &[&str] = if target_lower.contains("windows") {
+        &[".zip"]
+    } else {
+        &[".tar.gz", ".tgz"]
+    };
+    let is_cli_archive = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        !lower.starts_with("axon-desktop-") && expected_exts.iter().any(|ext| lower.ends_with(ext))
+    };
+
+    if let Some(asset) = assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().contains(&target_lower) && is_cli_archive(&a.name))
+    {
         return Ok(asset.name.clone());
     }
-    // 兜底：单 asset release 直接使用
-    match assets {
-        [single] => Ok(single.name.clone()),
-        [] => Err("当前 release 没有可下载 asset".to_owned()),
-        _ => Err(format!(
-            "未能自动匹配平台 {target} 的 asset，请通过 --asset 明确指定"
-        )),
+    let candidates: Vec<&ReleaseAsset> =
+        assets.iter().filter(|a| is_cli_archive(&a.name)).collect();
+    if let [single] = candidates.as_slice() {
+        return Ok(single.name.clone());
+    }
+    if assets.is_empty() {
+        Err("当前 release 没有可下载 asset".to_owned())
+    } else {
+        Err(format!(
+            "未能自动匹配平台 {target} 的 CLI 压缩包，请通过 --asset 明确指定"
+        ))
     }
 }
 
-/// 下载 asset 到系统临时目录（用于 --apply 流程）。
+/// 下载 asset 到受管隔离临时目录（用于 --apply 流程，随 TempDir 退出自动清理）。
 fn download_to_temp(
     assets: &[ReleaseAsset],
     selected_name: Option<&str>,
-) -> Result<UpgradeDownloadReport, String> {
+) -> Result<(UpgradeDownloadReport, tempfile::TempDir), String> {
     let asset = select_asset(assets, selected_name)?;
-    if !asset.browser_download_url.starts_with("https://")
-        && !asset.browser_download_url.starts_with("http://")
-    {
-        return Err("release asset 下载地址只允许 http/https URL".to_owned());
-    }
+    validate_upgrade_url(&asset.browser_download_url)?;
     let filename = safe_asset_filename(&asset.name)?;
-    let dir = std::env::temp_dir().join("axon-upgrade");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
-    let path = dir.join(filename);
+    let temp_dir = tempfile::Builder::new()
+        .prefix("axon-upgrade-")
+        .tempdir()
+        .map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let path = temp_dir.path().join(filename);
+    let sha256 = stream_download_to_file(&asset.browser_download_url, &path)?;
 
-    let bytes = download_bytes(&asset.browser_download_url)?;
-    // 临时目录允许覆盖旧下载
-    fs::write(&path, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
-
-    Ok(UpgradeDownloadReport {
-        asset_name: asset.name.clone(),
-        asset_size: asset.size,
-        downloaded_path: path.to_string_lossy().to_string(),
-        downloaded_sha256: sha256_hex(&bytes),
-    })
+    Ok((
+        UpgradeDownloadReport {
+            asset_name: asset.name.clone(),
+            asset_size: asset.size,
+            downloaded_path: path.to_string_lossy().to_string(),
+            downloaded_sha256: sha256,
+        },
+        temp_dir,
+    ))
 }
 
 fn download_asset(
@@ -293,11 +374,7 @@ fn download_asset(
     output_dir: Option<&Path>,
 ) -> Result<UpgradeDownloadReport, String> {
     let asset = select_asset(assets, selected_name)?;
-    if !asset.browser_download_url.starts_with("https://")
-        && !asset.browser_download_url.starts_with("http://")
-    {
-        return Err("release asset 下载地址只允许 http/https URL".to_owned());
-    }
+    validate_upgrade_url(&asset.browser_download_url)?;
     let filename = safe_asset_filename(&asset.name)?;
     let dir = output_dir
         .map(Path::to_path_buf)
@@ -305,34 +382,158 @@ fn download_asset(
         .map_err(|error| format!("解析下载目录失败: {error}"))?;
     fs::create_dir_all(&dir).map_err(|error| format!("创建下载目录失败: {error}"))?;
     let path = dir.join(filename);
+    if path.exists() {
+        return Err(format!("下载目标已存在: {}", path.display()));
+    }
 
-    let bytes = download_bytes(&asset.browser_download_url)?;
-    write_new_file(&path, &bytes)?;
+    let part_path = dir.join(format!("{filename}.part.{}", std::process::id()));
+    let sha256 = match stream_download_to_file(&asset.browser_download_url, &part_path) {
+        Ok(sha) => sha,
+        Err(err) => {
+            let _ = fs::remove_file(&part_path);
+            return Err(err);
+        }
+    };
+    if let Err(err) = fs::rename(&part_path, &path) {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("写入下载文件失败: {err}"));
+    }
 
     Ok(UpgradeDownloadReport {
         asset_name: asset.name.clone(),
         asset_size: asset.size,
         downloaded_path: path.to_string_lossy().to_string(),
-        downloaded_sha256: sha256_hex(&bytes),
+        downloaded_sha256: sha256,
     })
 }
 
-fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
-    ensure_rustls_crypto_provider();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
-        .build()
-        .into();
-    let mut response = agent
+fn resolve_expected_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Result<String, String> {
+    if let Some(sums) = assets.iter().find(|asset| asset.name == "SHA256SUMS") {
+        let text = fetch_small_checksum_text(&sums.browser_download_url)?;
+        if let Some(hash) = parse_sha256_for_name(&text, asset_name) {
+            return Ok(hash);
+        }
+    }
+    let single_name = format!("{asset_name}.sha256");
+    if let Some(single) = assets.iter().find(|asset| asset.name == single_name) {
+        let text = fetch_small_checksum_text(&single.browser_download_url)?;
+        if let Some(hash) = parse_single_sha256(&text) {
+            return Ok(hash);
+        }
+    }
+    Err(format!(
+        "release 缺少 {asset_name} 的有效 SHA-256 校验值，已拒绝自动安装"
+    ))
+}
+
+fn fetch_small_checksum_text(url: &str) -> Result<String, String> {
+    validate_upgrade_url(url)?;
+    let mut response = api_agent()
+        .get(url)
+        .header("user-agent", USER_AGENT)
+        .call()
+        .map_err(|error| format!("下载 SHA-256 校验文件失败: {error}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("下载 SHA-256 校验文件返回异常状态: HTTP {status}"));
+    }
+    let mut buf = Vec::new();
+    let mut limited = response
+        .body_mut()
+        .as_reader()
+        .take(MAX_CHECKSUM_BYTES.saturating_add(1));
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("读取 SHA-256 校验文件失败: {error}"))?;
+    if buf.len() as u64 > MAX_CHECKSUM_BYTES {
+        return Err("SHA-256 校验文件超出大小上限".to_owned());
+    }
+    String::from_utf8(buf).map_err(|error| format!("SHA-256 校验文件不是合法 UTF-8: {error}"))
+}
+
+fn parse_sha256_for_name(text: &str, asset_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((hash, raw_name)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let cleaned = raw_name
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
+        let base = cleaned.rsplit(['/', '\\']).next().unwrap_or(cleaned);
+        if base == asset_name && is_sha256_hex(hash) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn parse_single_sha256(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?.trim();
+    is_sha256_hex(token).then(|| token.to_ascii_lowercase())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn stream_download_to_file(url: &str, target_path: &Path) -> Result<String, String> {
+    validate_upgrade_url(url)?;
+    let mut response = download_agent()
         .get(url)
         .header("user-agent", USER_AGENT)
         .call()
         .map_err(|error| format!("下载 release asset 失败: {error}"))?;
-    let mut bytes = Vec::new();
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("下载 release asset 返回异常状态: HTTP {status}"));
+    }
+    let content_length = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    if content_length > MAX_CLI_ARCHIVE_BYTES {
+        return Err("release asset 超过 512 MiB 大小上限".to_owned());
+    }
+
+    let mut file =
+        File::create(target_path).map_err(|error| format!("创建下载文件失败: {error}"))?;
     let mut reader = response.body_mut().as_reader();
-    std::io::Read::read_to_end(&mut reader, &mut bytes)
-        .map_err(|error| format!("读取 release asset 失败: {error}"))?;
-    Ok(bytes)
+    let mut hasher = Sha256Hex::new();
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut written: u64 = 0;
+
+    loop {
+        let count = reader
+            .read(&mut buf)
+            .map_err(|error| format!("读取 release asset 失败: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        written = written.saturating_add(count as u64);
+        if written > MAX_CLI_ARCHIVE_BYTES {
+            drop(file);
+            let _ = fs::remove_file(target_path);
+            return Err("release asset 超过 512 MiB 大小上限".to_owned());
+        }
+        hasher.update(&buf[..count]);
+        file.write_all(&buf[..count])
+            .map_err(|error| format!("写入下载文件失败: {error}"))?;
+    }
+    file.flush()
+        .map_err(|error| format!("刷新下载文件失败: {error}"))?;
+    if written == 0 {
+        return Err("下载到的 release asset 为空".to_owned());
+    }
+    if content_length > 0 && written != content_length {
+        return Err(format!(
+            "release asset 下载不完整（预期 {content_length} 字节，实收 {written} 字节）"
+        ));
+    }
+    Ok(hasher.finalize_hex())
 }
 
 fn select_asset<'a>(
@@ -353,135 +554,52 @@ fn select_asset<'a>(
 }
 
 fn safe_asset_filename(name: &str) -> Result<&str, String> {
-    let is_safe = !name.is_empty()
-        && name
+    let trimmed = name.trim();
+    let is_safe = !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.starts_with('.')
+        && !trimmed.ends_with('.')
+        && trimmed
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
     if is_safe {
-        Ok(name)
+        Ok(trimmed)
     } else {
         Err("release asset 文件名包含不安全字符".to_owned())
     }
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if path.exists() {
-        return Err(format!("下载目标已存在: {}", path.display()));
-    }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| format!("创建下载文件失败: {error}"))?;
-    file.write_all(bytes)
-        .map_err(|error| format!("写入下载文件失败: {error}"))
-}
-
 pub(super) fn normalize_version(version: &str) -> String {
-    version.trim().trim_start_matches('v').to_owned()
+    version.trim().trim_start_matches(['v', 'V']).to_owned()
 }
 
 pub(super) fn is_newer_version(latest: &str, current: &str) -> bool {
-    version_parts(latest) > version_parts(current)
-}
-
-fn version_parts(version: &str) -> Vec<u64> {
-    version
-        .split(|ch: char| !ch.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
-}
-
-/// 返回当前进程的 Rust target triple（运行时检测）。
-fn current_target_triple() -> String {
-    let arch = std::env::consts::ARCH;
-    if cfg!(windows) {
-        format!("{arch}-pc-windows-msvc")
-    } else if cfg!(target_os = "macos") {
-        format!("{arch}-apple-darwin")
-    } else if cfg!(target_os = "linux") {
-        format!("{arch}-unknown-linux-gnu")
-    } else {
-        format!("{arch}-unknown-{}", std::env::consts::OS)
-    }
-}
-
-fn success_result(report: &UpgradeReport, format: OutputFormat) -> CliRunResult {
-    match format {
-        OutputFormat::Json => match serde_json::to_string(report) {
-            Ok(line) => CliRunResult {
-                exit_code: 0,
-                stdout: format!("{line}\n"),
-                stderr: String::new(),
-            },
-            Err(error) => CliRunResult {
-                exit_code: 2,
-                stdout: String::new(),
-                stderr: format!("upgrade report JSON 序列化失败: {error}\n"),
-            },
-        },
-        OutputFormat::Text => CliRunResult {
-            exit_code: 0,
-            stdout: text_report(report),
-            stderr: String::new(),
-        },
-    }
-}
-
-fn text_report(report: &UpgradeReport) -> String {
-    let update = if report.update_available {
-        "可更新"
-    } else {
-        "已是最新"
-    };
-    let mut output = format!(
-        "Axon upgrade: {update}\ncurrent: {}\nlatest: {}\n",
-        report.current_version, report.latest_version
-    );
-    if let Some(download) = &report.download {
-        let _ = write!(
-            output,
-            "downloaded: {}\nsha256: {}\n",
-            download.downloaded_path, download.downloaded_sha256
-        );
-    }
-    if let Some(apply) = &report.apply_result {
-        if apply.rolled_back {
-            let _ = writeln!(output, "apply: 失败，已回滚至 {}", apply.backup_path);
-        } else {
-            let _ = write!(
-                output,
-                "apply: 成功\ninstalled: {}\nbackup: {}\n",
-                apply.install_path, apply.backup_path
-            );
+    let (left, left_pre) = split_semver(latest);
+    let (right, right_pre) = split_semver(current);
+    for index in 0..left.len().max(right.len()) {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        if a != b {
+            return a > b;
         }
-    } else {
-        let self_replace = if report.self_replace_allowed {
-            "enabled"
-        } else {
-            "disabled"
-        };
-        let _ = writeln!(output, "self replace: {self_replace}");
     }
-    output
+    right_pre && !left_pre
 }
 
-/// 切换到上一个已验证 release。
-fn perform_rollback() -> Result<UpgradeReport, String> {
-    let apply_result = rollback_upgrade()?;
-    Ok(UpgradeReport {
-        status: "upgrade_rolled_back",
-        current_version: "rolled_back".to_owned(),
-        latest_version: "N/A".to_owned(),
-        update_available: false,
-        release_url: None,
-        asset_count: 0,
-        download: None,
-        apply_result: Some(apply_result),
-        auto_install_allowed: false,
-        self_replace_allowed: false,
-        remote_trigger_allowed: false,
-        raw_manifest_persisted: false,
-    })
+fn split_semver(version: &str) -> (Vec<u64>, bool) {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let (core, prerelease) = match trimmed.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (trimmed, false),
+    };
+    let parts = core
+        .split(['.', '+'])
+        .map(|piece| piece.parse::<u64>().unwrap_or(0))
+        .collect();
+    (parts, prerelease)
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

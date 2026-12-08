@@ -56,6 +56,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   sessionId = '',
   voiceTarget,
   voiceCaptionSink,
+  voicePhaseSink,
   enabled,
   busy,
   compact = false,
@@ -192,7 +193,14 @@ export const InputDock: React.FC<InputDockProps> = ({
     maxRecordingMs: DOCK.DICTATION_LIMIT_MS,
     autoStartOnConfirm: false,
   });
-  useVoiceDockBridge({ partial: voice.partial, cancel: voice.cancel, captionSink: voiceCaptionSink, stopToken: voiceStopToken });
+  useVoiceDockBridge({
+    partial: voice.partial,
+    phase: voice.phase,
+    cancel: voice.cancel,
+    captionSink: voiceCaptionSink,
+    phaseSink: voicePhaseSink,
+    stopToken: voiceStopToken,
+  });
   /* 按下即开录、松手转写、上滑放弃；连续对话在跑时不让按住说话抢通道。 */
   const hold = useHoldToTalk({
     enabled: dictation.available && voice.phase === 'idle',
@@ -237,11 +245,13 @@ export const InputDock: React.FC<InputDockProps> = ({
    * 外部入口请求切换连续语音：令牌每次自增触发一次，与麦克风按钮共用同一条 toggle 路径。
    */
   const voiceStartTokenRef = React.useRef(voiceStartToken);
+  const voiceToggleRef = React.useRef(voice.toggle);
+  voiceToggleRef.current = voice.toggle;
   React.useEffect(() => {
     if (voiceStartToken === voiceStartTokenRef.current) return;
     voiceStartTokenRef.current = voiceStartToken;
-    voice.toggle();
-  }, [voiceStartToken, voice]);
+    voiceToggleRef.current();
+  }, [voiceStartToken]);
 
 
   const hasText = text.trim().length > 0;

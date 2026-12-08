@@ -1,29 +1,83 @@
 import React from 'react';
 import * as ipc from '@axon/ui-core/ipc';
-import type { UpdateCheck } from '@axon/ui-core/types';
+import type { MobileUpdateProgress, UpdateCheck } from '@axon/ui-core/types';
+import {
+  listenMobileUpdateProgress,
+  mobileCanInstallPackages,
+  mobileUpdateCancel,
+  mobileUpdateDownload,
+  mobileUpdateInstallStatus,
+} from '@axon/ui-core/updateIpc';
+import { registerForegroundHandler, registerOpenUpdateHandler } from '../layout/nativeBridge';
 
 /*
- * 移动端的版本更新事实。
+ * 移动端的版本更新状态机。
  *
- * 判据与桌面端同源：启动自动检测一次，抽屉入口和询问层读同一份结论。
- * 差别只在动作：移动端不能原地替换二进制，只能下载 APK 后拉起系统安装器，
- * 而且每一步都要用户在场，所以这里不设「静默更新」这种幻想。
+ * 判据与桌面端同源：启动自动检测一次，抽屉入口、底部确认层与关于页共用同一份状态。
+ * 下载支持优先直连 GitHub、失败或用户开启「经主机代理下载」时自动切换至已配对
+ * Daemon 网关代理；下载完成后在权限不足时引导跳转系统设置，回到前台自动续接安装。
  */
 
-/** 检测阶段：还没开始、正在检测、已拿到结论（结论本身可能是失败）。 */
-export type MobileUpdatePhase = 'idle' | 'checking' | 'ready';
+const SKIPPED_VERSION_KEY = 'axon.mobile.skippedUpdateVersion';
+const PREFER_PROXY_KEY = 'axon.mobile.preferProxyUpdate';
+
+/** 移动端更新阶段。 */
+export type MobileUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'waiting_permission'
+  | 'installing'
+  | 'error';
 
 /** 一份移动端更新事实。 */
 export interface MobileUpdateState {
   phase: MobileUpdatePhase;
-  /** 后端回执；还没检测完为空。 */
   result: UpdateCheck | null;
-  /** 命令本身没跑通的原因；与「检测结论是失败」是两回事。 */
   error: string | null;
-  /** 下载或安装的进行态文案；空闲为空。 */
   acting: string | null;
-  /** 是否展示「是否现在更新」的询问层。 */
+  cancelling: boolean;
   promptOpen: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  source: 'direct' | 'proxy' | 'cache' | '';
+  downloadedPath: string | null;
+  preferProxy: boolean;
+  skippedVersion: string | null;
+}
+
+function readStoredString(key: string): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    return raw !== null && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredBool(key: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredString(key: string, value: string | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (value === null || value.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // 忽略受限存储异常
+  }
 }
 
 const INITIAL: MobileUpdateState = {
@@ -31,21 +85,157 @@ const INITIAL: MobileUpdateState = {
   result: null,
   error: null,
   acting: null,
+  cancelling: false,
   promptOpen: false,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+  speedBps: 0,
+  source: '',
+  downloadedPath: null,
+  preferProxy: readStoredBool(PREFER_PROXY_KEY),
+  skippedVersion: readStoredString(SKIPPED_VERSION_KEY),
 };
 
 let state: MobileUpdateState = INITIAL;
 const listeners = new Set<() => void>();
-/** 正在跑的那一次检测；同一时刻只允许一份。 */
 let inFlight: Promise<void> | null = null;
-/** 正在跑的那一次下载安装；避免连点重复下载几十兆。 */
 let actionInFlight: Promise<void> | null = null;
-/** 自动检测是否已经发起过：进程内只自动跑一次。 */
+let pendingRetryProxy: boolean | undefined;
 let autoStarted = false;
+let bridgeWired = false;
+const cleanupHandlers: Array<() => void> = [];
 
 function publish(next: MobileUpdateState): void {
   state = next;
   for (const listener of listeners) listener();
+}
+
+function normalizeTag(value: string): string {
+  return value.trim().replace(/^v/, '');
+}
+
+/** 该版本是否被用户手动跳过（抽屉角标隐藏，但关于页仍可手动更新）。 */
+export function isVersionSkipped(result: UpdateCheck | null, skippedVersion: string | null): boolean {
+  if (result === null || !result.update_available || skippedVersion === null) return false;
+  return normalizeTag(result.latest) === normalizeTag(skippedVersion);
+}
+
+/** 清理全局原生事件订阅（用于测试或热重载收尾）。 */
+export function cleanupMobileUpdateListeners(): void {
+  while (cleanupHandlers.length > 0) {
+    const off = cleanupHandlers.pop();
+    try {
+      off?.();
+    } catch {
+      // 忽略清理异常
+    }
+  }
+  bridgeWired = false;
+}
+
+function wireNativeListeners(): void {
+  if (bridgeWired) return;
+  bridgeWired = true;
+
+  void listenMobileUpdateProgress((progress: MobileUpdateProgress) => {
+    if (progress.phase === 'downloading') {
+      if (state.cancelling) return;
+      publish({
+        ...state,
+        phase: 'downloading',
+        acting: `正在下载 ${progress.percent}%`,
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalBytes,
+        percent: progress.percent,
+        speedBps: progress.speedBps,
+        source: progress.source,
+        error: null,
+      });
+    } else if (progress.phase === 'verifying') {
+      if (state.cancelling) return;
+      publish({
+        ...state,
+        phase: 'verifying',
+        acting: '正在校验安装包…',
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalBytes,
+        percent: 100,
+        speedBps: 0,
+        source: progress.source,
+      });
+    } else if (progress.phase === 'ready') {
+      publish({
+        ...state,
+        phase: 'ready',
+        acting: null,
+        cancelling: false,
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalBytes,
+        percent: 100,
+        speedBps: 0,
+        source: progress.source,
+        downloadedPath: progress.localPath || state.downloadedPath,
+        error: null,
+      });
+    } else if (progress.phase === 'cancelled') {
+      publish({
+        ...state,
+        phase: state.result?.update_available ? 'available' : 'idle',
+        acting: null,
+        speedBps: 0,
+      });
+    } else if (progress.phase === 'error') {
+      publish({
+        ...state,
+        phase: 'error',
+        acting: null,
+        cancelling: false,
+        speedBps: 0,
+        error: progress.error || '更新失败',
+      });
+    }
+  })
+    .then((unlisten) => {
+      cleanupHandlers.push(unlisten);
+    })
+    .catch(() => undefined);
+
+  const handleForeground = (): void => {
+    if (
+      state.phase !== 'waiting_permission' ||
+      state.downloadedPath === null ||
+      actionInFlight !== null
+    ) {
+      return;
+    }
+    void mobileCanInstallPackages()
+      .then((granted) => {
+        if (
+          granted &&
+          state.phase === 'waiting_permission' &&
+          state.downloadedPath !== null &&
+          actionInFlight === null
+        ) {
+          void installUpdate();
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  cleanupHandlers.push(registerForegroundHandler(handleForeground));
+  cleanupHandlers.push(
+    registerOpenUpdateHandler(() => {
+      openUpdatePrompt();
+    }),
+  );
+  if (typeof document !== 'undefined') {
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') handleForeground();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    cleanupHandlers.push(() => document.removeEventListener('visibilitychange', onVisibility));
+  }
 }
 
 /** 订阅更新事实，供 useSyncExternalStore 使用。 */
@@ -56,28 +246,44 @@ export function subscribe(listener: () => void): () => void {
   };
 }
 
-/** 当前快照。引用只在事实变化时换，因此订阅方不会白渲染。 */
+/** 当前快照。 */
 export function snapshot(): MobileUpdateState {
   return state;
 }
 
-/**
- * 检测一次更新。
- *
- * 重检期间保留上一份结论：入口不会在检测过程中闪一下，也不会先塌成「尚未检测」。
- */
+/** 检测一次更新。 */
 export function checkForUpdate(): Promise<void> {
+  wireNativeListeners();
   if (inFlight !== null) return inFlight;
+  if (
+    state.phase === 'downloading' ||
+    state.phase === 'verifying' ||
+    state.phase === 'installing' ||
+    state.cancelling
+  ) {
+    return Promise.resolve();
+  }
   publish({ ...state, phase: 'checking', error: null });
   inFlight = ipc
     .checkUpdate()
     .then((result) => {
-      publish({ ...state, phase: 'ready', result, error: null });
+      const nextPhase: MobileUpdatePhase = result.error.length > 0
+        ? 'error'
+        : result.update_available
+          ? 'available'
+          : 'idle';
+      publish({
+        ...state,
+        phase: nextPhase,
+        result,
+        totalBytes: result.asset_size ?? 0,
+        error: result.error.length > 0 ? result.error : null,
+      });
     })
     .catch((failure: unknown) => {
       publish({
         ...state,
-        phase: 'ready',
+        phase: 'error',
         result: null,
         error: failure instanceof Error ? failure.message : '检测更新失败',
       });
@@ -88,67 +294,171 @@ export function checkForUpdate(): Promise<void> {
   return inFlight;
 }
 
-/**
- * 启动时自动检测一次；重复调用不会重复请求。
- *
- * 失败不自动重试：离线时重试只会把一次瞬时故障变成一串请求；要不要再试由用户决定。
- */
+/** 启动时自动检测一次。 */
 export function ensureUpdateChecked(): void {
+  wireNativeListeners();
   if (autoStarted) return;
   autoStarted = true;
   void checkForUpdate();
 }
 
-/** 打开「是否现在更新」的询问层；没有可用更新时不动。 */
+/** 打开确认/进度底部弹层。 */
 export function openUpdatePrompt(): void {
   if (state.result === null || !state.result.update_available) return;
   publish({ ...state, promptOpen: true, error: null });
 }
 
-/** 关闭询问层。 */
+/** 关闭确认层（下载期间关闭不中断后台下载）。 */
 export function closeUpdatePrompt(): void {
   if (!state.promptOpen) return;
   publish({ ...state, promptOpen: false });
 }
 
-/**
- * 下载 APK 并拉起系统安装器。
- *
- * 同一时刻只跑一次：下载是几十兆的写入，连点几次会把缓存目录写乱、也会白耗流量。
- */
-export function installUpdate(): Promise<void> {
-  if (actionInFlight !== null) return actionInFlight;
-  const url = state.result?.download_url ?? '';
-  if (url.length === 0) {
+/** 切换是否优先经已配对主机代理下载。 */
+export function setPreferProxy(preferProxy: boolean): void {
+  writeStoredString(PREFER_PROXY_KEY, preferProxy ? 'true' : null);
+  publish({ ...state, preferProxy });
+}
+
+/** 跳过当前发现的新版本（仅隐藏侧栏提醒，关于页仍可查看）。 */
+export function skipCurrentVersion(): void {
+  const ver = state.result?.latest ?? '';
+  if (ver.length === 0) return;
+  writeStoredString(SKIPPED_VERSION_KEY, ver);
+  publish({ ...state, skippedVersion: ver, promptOpen: false });
+}
+
+async function triggerApkInstall(path: string): Promise<void> {
+  publish({ ...state, phase: 'installing', acting: '正在拉起系统安装器…', error: null });
+  const outcome = await mobileUpdateInstallStatus(path);
+  if (outcome.status === 'launched') {
+    publish({ ...state, phase: 'ready', acting: null, error: null });
+    return;
+  }
+  if (outcome.status === 'permission_required') {
     publish({
       ...state,
-      promptOpen: false,
+      phase: 'waiting_permission',
+      acting: null,
+      error: outcome.message,
+      promptOpen: true,
+    });
+    return;
+  }
+  publish({
+    ...state,
+    phase: 'error',
+    acting: null,
+    error: outcome.message,
+  });
+}
+
+/** 下载 APK 并拉起系统安装器（已下载完成或待授权时直接拉起安装）。 */
+export function installUpdate(overridePreferProxy?: boolean): Promise<void> {
+  wireNativeListeners();
+  if (state.cancelling) {
+    if (overridePreferProxy !== undefined) {
+      pendingRetryProxy = overridePreferProxy;
+    }
+    return actionInFlight ?? Promise.resolve();
+  }
+  if (actionInFlight !== null) return actionInFlight;
+  if (
+    (state.phase === 'ready' || state.phase === 'waiting_permission') &&
+    state.downloadedPath !== null
+  ) {
+    actionInFlight = triggerApkInstall(state.downloadedPath)
+      .catch((failure: unknown) => {
+        publish({
+          ...state,
+          phase: 'error',
+          acting: null,
+          error: failure instanceof Error ? failure.message : '安装失败',
+        });
+      })
+      .finally(() => {
+        actionInFlight = null;
+      });
+    return actionInFlight;
+  }
+  const result = state.result;
+  const url = result?.download_url ?? '';
+  const preferProxy = overridePreferProxy ?? state.preferProxy;
+  if (url.length === 0 && !preferProxy) {
+    publish({
+      ...state,
+      phase: 'error',
       acting: null,
       error: '这次发布没有可安装的 APK 资产',
     });
     return Promise.resolve();
   }
-  publish({ ...state, promptOpen: false, acting: '正在下载安装包…', error: null });
-  actionInFlight = ipc
-    .updateDownload(url)
-    .then((path) => {
-      publish({ ...state, acting: '正在拉起系统安装器…' });
-      return ipc.updateInstall(path);
-    })
-    .then(() => {
-      publish({ ...state, acting: null });
+  publish({
+    ...state,
+    phase: 'downloading',
+    acting: '正在准备下载…',
+    cancelling: false,
+    downloadedBytes: 0,
+    totalBytes: result?.asset_size ?? 0,
+    percent: 0,
+    speedBps: 0,
+    error: null,
+  });
+  actionInFlight = mobileUpdateDownload({
+    url,
+    version: result?.latest ?? '',
+    expectedSha256: result?.asset_sha256 ?? '',
+    preferProxy,
+  })
+    .then((localPath) => {
+      publish({ ...state, downloadedPath: localPath, phase: 'ready', acting: null });
+      return triggerApkInstall(localPath);
     })
     .catch((failure: unknown) => {
+      const message = failure instanceof Error ? failure.message : '更新失败';
+      const cancelled = message.includes('已取消');
       publish({
         ...state,
+        phase: cancelled ? 'available' : 'error',
         acting: null,
-        error: failure instanceof Error ? failure.message : '更新失败',
+        speedBps: 0,
+        error: cancelled ? null : message,
       });
     })
     .finally(() => {
       actionInFlight = null;
+      if (state.cancelling) {
+        const queuedProxy = pendingRetryProxy;
+        pendingRetryProxy = undefined;
+        publish({ ...state, cancelling: false });
+        if (queuedProxy !== undefined) {
+          void installUpdate(queuedProxy);
+        }
+      }
     });
   return actionInFlight;
+}
+
+/** 取消正在进行的下载（保留断点文件）。 */
+export async function cancelMobileUpdateDownload(): Promise<void> {
+  if (state.cancelling) return;
+  pendingRetryProxy = undefined;
+  publish({
+    ...state,
+    cancelling: actionInFlight !== null,
+    acting: actionInFlight !== null ? '正在取消下载…' : null,
+    speedBps: 0,
+  });
+  await mobileUpdateCancel().catch(() => undefined);
+  if (actionInFlight === null) {
+    publish({
+      ...state,
+      cancelling: false,
+      phase: state.result?.update_available ? 'available' : 'idle',
+      acting: null,
+      speedBps: 0,
+    });
+  }
 }
 
 /** 订阅更新事实的 React 接口。 */

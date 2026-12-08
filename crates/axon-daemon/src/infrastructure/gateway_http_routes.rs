@@ -45,6 +45,12 @@ mod auth;
 /// 会话级固定接口：上下文快照与静默轮次收口。
 #[path = "gateway_session_endpoints.rs"]
 mod session_endpoints;
+/// 发布渠道代理下载：供移动端直连/穿透隧道流式拉取安装包。
+#[path = "gateway_http_routes_update_asset.rs"]
+mod update_asset;
+/// 发布渠道代理下载缓存：异步单飞、磁盘索引与流式写盘校验。
+#[path = "gateway_http_routes_update_cache.rs"]
+mod update_cache;
 /// 发布渠道升级检测：最新 Release 与按渠道挑资产。
 #[path = "gateway_http_routes_update.rs"]
 mod update_check;
@@ -84,6 +90,11 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
             any(super::gateway_voice_tts::voice_cue),
         )
         .route("/api/v1/update/check", any(update_check::update_check))
+        .route("/api/v1/update/asset", any(update_asset::update_asset))
+        .route(
+            "/api/v1/update/asset/chunk",
+            any(update_asset::update_asset_chunk),
+        )
         .route("/api/v1/{*rest}", any(custom))
         .route(
             "/api/v1/sessions/{session_id}/context-snapshot",

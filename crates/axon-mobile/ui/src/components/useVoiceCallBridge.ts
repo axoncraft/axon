@@ -79,12 +79,24 @@ export function useVoiceCallBridge({
     callAssistantRef.current = latest === null ? null : latest.id;
   }, [voiceStartToken]);
 
+  // 挂断后停止向字幕流写入，避免后续普通文本回复被误收进已结束的通话字幕。
+  useEffect(() => {
+    if (voiceStopToken === 0) return;
+    callStartedRef.current = false;
+  }, [voiceStopToken]);
+
   useEffect(() => {
     if (!callStartedRef.current) return;
     const latest = latestSpeechCell(turns);
     if (latest === null) return;
     if (latest.streaming) {
-      setCallDraft('assistant', latest.text);
+      if (latest.text.length > 0) {
+        setCallDraft('assistant', latest.text);
+      }
+      return;
+    }
+    if (latest.text.length === 0) {
+      setCallDraft('assistant', '');
       return;
     }
     if (latest.id !== callAssistantRef.current) {

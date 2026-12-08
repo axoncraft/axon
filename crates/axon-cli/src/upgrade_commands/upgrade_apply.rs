@@ -4,9 +4,11 @@ use std::{
     collections::BTreeSet,
     env,
     fs::{self, File},
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
+use axon_crypto::Sha256Hex;
 use axon_fs_walk::{EntryKind, Walk, WalkAction, WalkOpts};
 use axon_process::non_interactive_command;
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,7 @@ struct CurrentManifest {
 
 pub(super) fn apply_upgrade(
     archive_path: &str,
-    _expected_sha256: &str,
+    expected_sha256: &str,
     version: &str,
     target: &str,
 ) -> Result<UpgradeApplyReport, String> {
@@ -36,11 +38,16 @@ pub(super) fn apply_upgrade(
     if !archive.is_file() {
         return Err(format!("下载的 archive 不存在: {}", archive.display()));
     }
+    verify_archive_sha256(archive, expected_sha256)?;
     let install_root = managed_install_root()?;
     let _lock = acquire_install_lock(&install_root)?;
     let release_name = release_name(version, target)?;
     let release_dir = install_root.join(VERSIONS_DIR).join(&release_name);
 
+    if release_dir.exists() && release_binary(&release_dir).is_err() {
+        fs::remove_dir_all(&release_dir)
+            .map_err(|error| format!("清理残缺 release 目录失败: {error}"))?;
+    }
     if !release_dir.exists() {
         publish_release(archive, &install_root, &release_name, &release_dir)?;
     }
@@ -54,7 +61,14 @@ pub(super) fn apply_upgrade(
 
     let previous = active_release(&install_root).ok();
     activate_release(&install_root, &release_dir, previous.as_deref())?;
-    restart_daemon_after_upgrade(&install_root)?;
+    if let Err(error) = restart_daemon_after_upgrade(&install_root) {
+        if let Some(prev) = previous.as_deref()
+            && let Some(prev_id) = prev.file_name().and_then(|name| name.to_str())
+        {
+            let _ = write_manifest(&install_root, CURRENT_MANIFEST, prev_id);
+        }
+        return Err(error);
+    }
     warn_if_release_gc_fails(&install_root);
     Ok(UpgradeApplyReport {
         backup_path: previous
@@ -74,6 +88,12 @@ pub(super) fn rollback_upgrade() -> Result<UpgradeApplyReport, String> {
     let previous = active_manifest_release(&install_root, PREVIOUS_MANIFEST)?;
     let current = active_release(&install_root)?;
     activate_release(&install_root, &previous, Some(&current))?;
+    if let Err(error) = restart_daemon_after_upgrade(&install_root) {
+        if let Some(cur_id) = current.file_name().and_then(|name| name.to_str()) {
+            let _ = write_manifest(&install_root, CURRENT_MANIFEST, cur_id);
+        }
+        return Err(error);
+    }
     warn_if_release_gc_fails(&install_root);
     Ok(UpgradeApplyReport {
         backup_path: current.to_string_lossy().to_string(),
@@ -86,9 +106,38 @@ pub(super) fn rollback_upgrade() -> Result<UpgradeApplyReport, String> {
 }
 
 pub(crate) fn cleanup_releases_after_startup() {
-    if let Ok(root) = managed_install_root() {
+    if let Ok(root) = managed_install_root()
+        && let Ok(_lock) = acquire_install_lock(&root)
+    {
         warn_if_release_gc_fails(&root);
     }
+}
+
+fn verify_archive_sha256(archive: &Path, expected_sha256: &str) -> Result<(), String> {
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("缺少有效的 archive SHA-256 校验值，已拒绝升级".to_owned());
+    }
+    let mut file =
+        File::open(archive).map_err(|error| format!("读取 archive 用于校验失败: {error}"))?;
+    let mut hasher = Sha256Hex::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buf)
+            .map_err(|error| format!("读取 archive 字节失败: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buf[..count]);
+    }
+    let actual = hasher.finalize_hex();
+    if actual != expected {
+        return Err(format!(
+            "archive SHA-256 校验失败: 期望 {expected}, 实际 {actual}"
+        ));
+    }
+    Ok(())
 }
 
 fn managed_install_root() -> Result<PathBuf, String> {
@@ -128,6 +177,10 @@ fn acquire_install_lock(root: &Path) -> Result<File, String> {
 fn release_name(version: &str, _target: &str) -> Result<String, String> {
     let valid = |value: &str| {
         !value.is_empty()
+            && value != "."
+            && value != ".."
+            && !value.starts_with('.')
+            && !value.ends_with('.')
             && value
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
@@ -153,72 +206,21 @@ fn publish_release(
     }
     fs::create_dir_all(&staging).map_err(|error| format!("创建 staging 目录失败: {error}"))?;
     let extract_dir = staging.join("extract");
-    if let Err(error) = extract_archive(archive, &extract_dir).and_then(|_| {
-        let binary = find_binary_in_dir(&extract_dir)?;
-        let package_root = binary
-            .parent()
-            .ok_or_else(|| "release 二进制缺少父目录".to_owned())?;
-        fs::rename(package_root, release_dir)
-            .map_err(|move_error| format!("发布 release 失败: {move_error}"))
-    }) {
+    if let Err(error) =
+        super::upgrade_archive::extract_archive(archive, &extract_dir).and_then(|_| {
+            let binary = find_binary_in_dir(&extract_dir)?;
+            let package_root = binary
+                .parent()
+                .ok_or_else(|| "release 二进制缺少父目录".to_owned())?;
+            fs::rename(package_root, release_dir)
+                .map_err(|move_error| format!("发布 release 失败: {move_error}"))
+        })
+    {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
     let _ = fs::remove_dir_all(&staging);
     Ok(())
-}
-
-fn extract_archive(archive: &Path, destination: &Path) -> Result<(), String> {
-    fs::create_dir_all(destination).map_err(|error| format!("创建解压目录失败: {error}"))?;
-    let extension = archive
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let status = match extension {
-        "gz" | "tgz" => non_interactive_command("tar")
-            .args([
-                "xzf",
-                &archive.to_string_lossy(),
-                "-C",
-                &destination.to_string_lossy(),
-            ])
-            .status(),
-        "zip" => extract_zip(archive, destination),
-        other => return Err(format!("不支持的 archive 格式: .{other}")),
-    }
-    .map_err(|error| format!("解压 release 失败: {error}"))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| format!("解压 release 失败，exit={status}"))
-}
-
-#[cfg(windows)]
-fn extract_zip(archive: &Path, destination: &Path) -> std::io::Result<std::process::ExitStatus> {
-    non_interactive_command("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                archive.display(),
-                destination.display()
-            ),
-        ])
-        .status()
-}
-
-#[cfg(not(windows))]
-fn extract_zip(archive: &Path, destination: &Path) -> std::io::Result<std::process::ExitStatus> {
-    non_interactive_command("unzip")
-        .args([
-            "-q",
-            "-o",
-            &archive.to_string_lossy(),
-            "-d",
-            &destination.to_string_lossy(),
-        ])
-        .status()
 }
 
 fn find_binary_in_dir(dir: &Path) -> Result<PathBuf, String> {
@@ -318,11 +320,15 @@ fn restart_daemon_after_upgrade(root: &Path) -> Result<(), String> {
         .args(["daemon", "status"])
         .output()
         .map_err(|error| format!("读取升级前 Daemon 状态失败: {error}"))?;
-    if !status.status.success() {
-        return Err("读取升级前 Daemon 状态失败".to_owned());
-    }
-    let report: serde_json::Value = serde_json::from_slice(&status.stdout)
-        .map_err(|error| format!("解析升级前 Daemon 状态失败: {error}"))?;
+    let report: serde_json::Value = match serde_json::from_slice(&status.stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            if !status.status.success() {
+                return Err("读取升级前 Daemon 状态失败".to_owned());
+            }
+            return Err(format!("解析升级前 Daemon 状态失败: {error}"));
+        }
+    };
     if report.get("installed") != Some(&serde_json::Value::Bool(true)) {
         return Ok(());
     }
@@ -516,6 +522,9 @@ mod tests {
             Ok("1.2.3".to_owned())
         );
         assert!(release_name("1/2", "target").is_err());
+        assert!(release_name(".", "target").is_err());
+        assert!(release_name("..", "target").is_err());
+        assert!(release_name(".hidden", "target").is_err());
     }
 
     #[test]
@@ -595,6 +604,20 @@ mod tests {
             read_release_lease(&lease).expect("消失的租约不是回收故障"),
             None
         );
+    }
+
+    #[test]
+    fn verify_archive_sha256_accepts_match_and_rejects_mismatch() {
+        let dir = axon_test_support::test_temp_dir();
+        let file = dir.path().join("axon.zip");
+        fs::write(&file, b"axon-release-bytes").expect("写入测试包");
+        let expected = axon_crypto::sha256_hex(b"axon-release-bytes");
+        assert!(verify_archive_sha256(&file, &expected).is_ok());
+        assert!(verify_archive_sha256(&file, &expected.to_ascii_uppercase()).is_ok());
+        assert!(verify_archive_sha256(&file, "").is_err());
+        assert!(verify_archive_sha256(&file, "short").is_err());
+        let err = verify_archive_sha256(&file, &"0".repeat(64)).expect_err("不匹配应失败");
+        assert!(err.contains("SHA-256 校验失败"));
     }
 
     fn create_release(releases: &Path, name: &str) -> PathBuf {

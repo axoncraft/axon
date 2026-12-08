@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { downloadHref, updateHint, updateStatusText } from '../src/updateNotice.ts';
+import {
+  desktopStatusText,
+  desktopUpdateHint,
+  downloadHref,
+  updateHint,
+  updateStatusText,
+} from '../src/updateNotice.ts';
 
 /** 一份「发现新版本」的检测回执，个别字段按用例覆盖。 */
 function updateCheck(overrides = {}) {
@@ -71,4 +77,99 @@ test('下载落点与是否有更新同源：关于页与侧栏不会指向不�
   assert.equal(downloadHref(null), '');
   assert.equal(downloadHref(updateCheck({ update_available: false })), '');
   assert.equal(downloadHref(updateCheck({ error: '无法解析 api.github.com' })), '');
+});
+
+function desktopSnapshot(overrides = {}) {
+  return {
+    phase: 'idle',
+    currentVersion: '0.0.8',
+    targetVersion: '',
+    releaseUrl: 'https://example.invalid/releases',
+    downloadUrl: '',
+    releaseNotes: '',
+    publishedAt: '',
+    managedInstall: true,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    speedBps: 0,
+    stageLabel: '',
+    failedOperation: '',
+    error: '',
+    hint: '',
+    technicalDetails: '',
+    ...overrides,
+  };
+}
+
+test('桌面状态机在侧栏入口与关于页保持同一套阶段映射', () => {
+  assert.equal(desktopUpdateHint(null).visible, false);
+  assert.equal(desktopUpdateHint(desktopSnapshot({ phase: 'idle' })).visible, false);
+  assert.equal(desktopUpdateHint(desktopSnapshot({ phase: 'checking' })).visible, false);
+
+  const available = desktopUpdateHint(
+    desktopSnapshot({ phase: 'available', targetVersion: 'v0.0.9' }),
+  );
+  assert.equal(available.visible, true);
+  assert.equal(available.label, '新版本');
+  assert.equal(available.spinning, false);
+
+  const downloading = desktopUpdateHint(
+    desktopSnapshot({ phase: 'downloading', targetVersion: 'v0.0.9', percent: 42 }),
+  );
+  assert.equal(downloading.label, '下载中 42%');
+  assert.equal(downloading.spinning, true);
+  assert.equal(
+    desktopStatusText(
+      desktopSnapshot({ phase: 'downloading', targetVersion: 'v0.0.9', percent: 42 }),
+    ),
+    '正在后台下载 v0.0.9（42%）',
+  );
+
+  const verifying = desktopUpdateHint(
+    desktopSnapshot({ phase: 'verifying', targetVersion: 'v0.0.9' }),
+  );
+  assert.equal(verifying.label, '校验中…');
+  assert.equal(verifying.spinning, true);
+
+  const ready = desktopUpdateHint(desktopSnapshot({ phase: 'ready', targetVersion: 'v0.0.9' }));
+  assert.equal(ready.label, '重启更新');
+  assert.equal(ready.tone, 'primary');
+  assert.equal(ready.spinning, false);
+
+  const checkFailed = desktopUpdateHint(
+    desktopSnapshot({ phase: 'error', failedOperation: 'check', error: '超时' }),
+  );
+  assert.equal(checkFailed.visible, false);
+  assert.equal(
+    desktopStatusText(
+      desktopSnapshot({ phase: 'error', failedOperation: 'check', error: '超时' }),
+    ),
+    '暂时无法检测新版本',
+  );
+
+  const downloadFailed = desktopUpdateHint(
+    desktopSnapshot({ phase: 'error', failedOperation: 'download', error: '网络中断' }),
+  );
+  assert.equal(downloadFailed.visible, true);
+  assert.equal(downloadFailed.label, '更新失败');
+  assert.equal(downloadFailed.tone, 'danger');
+});
+
+test('desktopStatusText 区分未检测与已是最新版本以及安装态', () => {
+  assert.equal(desktopStatusText(desktopSnapshot({ phase: 'idle', hasChecked: false })), '尚未检测');
+  assert.equal(desktopStatusText(desktopSnapshot({ phase: 'idle', hasChecked: true })), '已是最新版本');
+  assert.equal(desktopStatusText(desktopSnapshot({ phase: 'installing' })), '正在应用更新并重启…');
+  assert.equal(
+    desktopStatusText(desktopSnapshot({ phase: 'installing', targetVersion: 'v0.0.9' })),
+    '正在重启更新至 v0.0.9…',
+  );
+  assert.equal(
+    desktopStatusText(desktopSnapshot({ phase: 'error', failedOperation: 'install', error: '占用' })),
+    '占用',
+  );
+  assert.equal(
+    desktopStatusText(desktopSnapshot({ phase: 'error', failedOperation: 'verify', error: '校验不匹配' })),
+    '校验不匹配',
+  );
 });

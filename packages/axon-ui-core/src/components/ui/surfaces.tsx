@@ -8,7 +8,7 @@ import React from 'react';
 
 // ------------------------------------------------------------------ 文本
 
-type TextTone = 'primary' | 'secondary' | 'tertiary' | 'caption' | 'danger';
+type TextTone = 'primary' | 'secondary' | 'tertiary' | 'caption' | 'danger' | 'warning';
 type TextSize = 'xs' | 'sm' | 'base' | '2xs' | 'micro' | 'code' | 'meta' | 'row' | 'body' | 'content';
 
 const TEXT_TONE: Record<TextTone, string> = {
@@ -17,6 +17,7 @@ const TEXT_TONE: Record<TextTone, string> = {
   tertiary: 'text-text-tertiary',
   caption: 'text-text-caption',
   danger: 'text-danger',
+  warning: 'text-gold-ink',
 };
 
 const TEXT_SIZE: Record<TextSize, string> = {

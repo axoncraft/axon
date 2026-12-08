@@ -13,7 +13,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_opener::OpenerExt;
 
 use crate::conversation::wire::StreamEvent;
 use crate::release_channel::UpdateCheckDto;
@@ -232,14 +231,41 @@ fn tray_item(
 fn check_updates_from_tray(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
-        let (title, body, release_url) = match crate::release_channel::check_update() {
-            Ok(result) => {
-                let (title, body) = update_notice(&result);
-                (title, body, result.release_url)
+        let snap = crate::updater::shared().check(true);
+        match snap.phase {
+            crate::updater::UpdatePhase::Available
+            | crate::updater::UpdatePhase::Downloading
+            | crate::updater::UpdatePhase::Verifying
+            | crate::updater::UpdatePhase::Ready
+            | crate::updater::UpdatePhase::Installing => {
+                show_main_window(&handle);
+                let _ = handle.emit(crate::updater::OPEN_UPDATE_DIALOG_EVENT, ());
             }
-            Err(error) => ("检查更新失败".to_owned(), error, String::new()),
-        };
-        show_update_dialog(&handle, &title, &body, &release_url);
+            crate::updater::UpdatePhase::Error => {
+                let body = if snap.hint.is_empty() {
+                    snap.error
+                } else {
+                    format!("{}\n{}", snap.error, snap.hint)
+                };
+                show_update_dialog(&handle, "检查更新失败", &body, &snap.release_url);
+            }
+            crate::updater::UpdatePhase::Checking => {
+                show_update_dialog(
+                    &handle,
+                    "正在检查更新",
+                    "后台正在检测新版本，请稍候片刻后再试。",
+                    "",
+                );
+            }
+            crate::updater::UpdatePhase::Idle => {
+                show_update_dialog(
+                    &handle,
+                    "已是最新版本",
+                    &format!("当前版本 {}", snap.current_version),
+                    "",
+                );
+            }
+        }
     });
 }
 
@@ -260,8 +286,9 @@ fn show_update_dialog(app: &AppHandle, title: &str, body: &str, release_url: &st
             if !confirmed || target.is_empty() {
                 return;
             }
-            // 打开动作与界面里的下载入口同源：都交给系统默认浏览器。
-            if let Err(error) = handle.opener().open_url(target.clone(), None::<&str>) {
+            // 打开动作与界面里的下载入口同源：统一经 scheme 校验的打开入口。
+            let _ = handle;
+            if let Err(error) = crate::process::open_external_url(target.clone()) {
                 eprintln!("Axon 打开发布页失败：{error}");
             }
         });
@@ -271,6 +298,8 @@ fn show_update_dialog(app: &AppHandle, title: &str, body: &str, release_url: &st
 ///
 /// 失败时把可执行提示一并带上：托盘这一条入口没有别的地方能显示它，
 /// 只报原因而不给下一步动作，用户就只能自己猜。
+/// 托盘菜单与桌面测试共用的更新回执文案辅助（保留于单测兼容）。
+#[cfg_attr(not(test), allow(dead_code))]
 fn update_notice(result: &UpdateCheckDto) -> (String, String) {
     if !result.error.is_empty() {
         let body = if result.hint.is_empty() {
@@ -470,6 +499,7 @@ mod tests {
             published_at: String::new(),
             error: error.to_owned(),
             hint: hint.to_owned(),
+            ..UpdateCheckDto::default()
         };
 
         let (title, body) = update_notice(&result("v0.2.0", true, "", ""));

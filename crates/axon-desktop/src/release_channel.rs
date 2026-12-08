@@ -10,6 +10,7 @@
 //! 同源）；未配置时不伪造结论，只把「缺凭据」讲清楚，并在必要时指出配置方式。
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axon_config::ConfigLoader;
@@ -51,7 +52,7 @@ pub struct GithubInfoDto {
 }
 
 /// 更新检查结果。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateCheckDto {
     /// 当前版本。
     pub current: String,
@@ -61,7 +62,7 @@ pub struct UpdateCheckDto {
     pub update_available: bool,
     /// 发布页地址。
     pub release_url: String,
-    /// 首个安装包下载地址；没有资产时为空。
+    /// 浏览器兜底下载地址；没有资产时为空。
     pub download_url: String,
     /// 发布时间。
     pub published_at: String,
@@ -69,12 +70,39 @@ pub struct UpdateCheckDto {
     pub error: String,
     /// 失败时的下一步动作；成功时为空。
     pub hint: String,
+    /// 更新说明正文。
+    #[serde(default)]
+    pub release_notes: String,
+    /// 后端安装包文件名。
+    #[serde(default)]
+    pub asset_name: String,
+    /// 后端安装包体积（字节）。
+    #[serde(default)]
+    pub asset_size: u64,
+    /// 后端安装包期望 SHA-256。
+    #[serde(default)]
+    pub asset_sha256: String,
+    /// 桌面端安装包下载地址。
+    #[serde(default)]
+    pub desktop_asset_url: String,
+    /// 桌面端安装包文件名。
+    #[serde(default)]
+    pub desktop_asset_name: String,
+    /// 桌面端安装包体积（字节）。
+    #[serde(default)]
+    pub desktop_asset_size: u64,
+    /// 桌面端安装包期望 SHA-256。
+    #[serde(default)]
+    pub desktop_asset_sha256: String,
+    /// 当前运行是否处于受管版本树内。
+    #[serde(default)]
+    pub managed_install: bool,
 }
 
 /// 一次失败的归因：一行原因，加一句下一步动作。
-struct Failure {
-    reason: String,
-    hint: String,
+pub(crate) struct Failure {
+    pub(crate) reason: String,
+    pub(crate) hint: String,
 }
 
 impl Failure {
@@ -106,12 +134,60 @@ pub fn github_info() -> GithubInfoDto {
     }
 }
 
-/// Tauri IPC 命令：查询最新发布版本。
-///
-/// 网络失败不是命令失败：结论连同归因一起回给界面，因此界面永远拿不到
-/// 「http status: 403」这种东西，首屏也只渲染产品口径的一句话。
-#[tauri::command(async)]
-pub fn check_update() -> Result<UpdateCheckDto, String> {
+/// 共享 GitHub API `ureq::Agent`（强制 HTTPS 与平台根证书，复用连接池）。
+pub(crate) fn github_api_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        axon_rustls_provider::ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .https_only(!cfg!(test))
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
+}
+
+/// 校验 URL 仅允许 HTTPS 且落在受信任 GitHub 域名内（测试模式下允许回环地址）。
+pub(crate) fn is_trusted_github_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    #[cfg(test)]
+    if parsed.scheme() == "http" && matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return true;
+    }
+    parsed.scheme() == "https"
+        && (host == "api.github.com"
+            || host == "github.com"
+            || host.ends_with(".githubusercontent.com"))
+}
+
+/// 仅对 GitHub 主站 / API 域附带 Bearer Token。
+pub(crate) fn is_github_auth_host(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    host == "api.github.com" || host == "github.com"
+}
+
+/// Tauri IPC 命令：查询最新发布版本（卸载至阻塞池，不占用 Tokio 异步 worker）。
+#[tauri::command]
+pub async fn check_update() -> Result<UpdateCheckDto, String> {
+    tauri::async_runtime::spawn_blocking(check_update_sync)
+        .await
+        .map_err(|error| format!("检查更新任务异常：{error}"))?
+}
+
+/// 同步执行一次更新检查（供调试桥与阻塞池复用）。
+pub(crate) fn check_update_sync() -> Result<UpdateCheckDto, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let info = github_info();
     let mut result = UpdateCheckDto {
@@ -123,18 +199,52 @@ pub fn check_update() -> Result<UpdateCheckDto, String> {
         published_at: String::new(),
         error: String::new(),
         hint: String::new(),
+        release_notes: String::new(),
+        asset_name: String::new(),
+        asset_size: 0,
+        asset_sha256: String::new(),
+        desktop_asset_url: String::new(),
+        desktop_asset_name: String::new(),
+        desktop_asset_size: 0,
+        desktop_asset_sha256: String::new(),
+        managed_install: crate::release_assets::is_managed_install(),
     };
 
-    let token = access_token();
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        // 非 2xx 也把响应交回来：限流额度与重置时间都在响应头上，
-        // 直接当异常抛出就只剩一个状态码，讲不清「为什么失败、下一步做什么」。
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
+    match fetch_latest_release() {
+        Ok(plan) => {
+            result.latest = plan.latest;
+            result.update_available = plan.update_available;
+            result.release_url = plan.release_url;
+            result.download_url = plan.browser_download_url;
+            result.published_at = plan.published_at;
+            result.release_notes = plan.release_notes;
+            result.managed_install = plan.managed_install;
+            if let Some(backend) = plan.backend_asset {
+                result.asset_name = backend.name;
+                result.asset_size = backend.size;
+                result.asset_sha256 = backend.sha256;
+            }
+            if let Some(desktop) = plan.desktop_asset {
+                result.desktop_asset_url = desktop.browser_download_url;
+                result.desktop_asset_name = desktop.name;
+                result.desktop_asset_size = desktop.size;
+                result.desktop_asset_sha256 = desktop.sha256;
+            }
+        }
+        Err(failure) => {
+            result.error = failure.reason;
+            result.hint = failure.hint;
+        }
+    }
+    Ok(result)
+}
 
-    let mut request = agent
+/// 查询最新发布并解析本平台更新方案。
+pub(crate) fn fetch_latest_release() -> Result<crate::release_assets::ReleasePlan, Failure> {
+    let current = env!("CARGO_PKG_VERSION");
+    let info = github_info();
+    let token = access_token();
+    let mut request = github_api_agent()
         .get(&format!("{API_ROOT}/repos/{}/releases/latest", info.repo))
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
@@ -143,15 +253,7 @@ pub fn check_update() -> Result<UpdateCheckDto, String> {
         request = request.header("authorization", format!("Bearer {secret}"));
     }
 
-    let mut response = match request.call() {
-        Ok(value) => value,
-        Err(error) => {
-            let failure = transport_failure(&error);
-            result.error = failure.reason;
-            result.hint = failure.hint;
-            return Ok(result);
-        }
-    };
+    let mut response = request.call().map_err(|error| transport_failure(&error))?;
 
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
@@ -159,71 +261,41 @@ pub fn check_update() -> Result<UpdateCheckDto, String> {
         let remaining = header_u64(response.headers(), "x-ratelimit-remaining");
         let reset_in = reset_countdown(response.headers());
         let detail = response.body_mut().read_to_string().unwrap_or_default();
-        let failure = status_failure(status, remaining, reset_in, &detail, token.is_some());
-        result.error = failure.reason;
-        result.hint = failure.hint;
-        return Ok(result);
+        return Err(status_failure(
+            status,
+            remaining,
+            reset_in,
+            &detail,
+            token.is_some(),
+        ));
     }
 
-    let body = match response.body_mut().read_to_string() {
-        Ok(text) => text,
-        Err(error) => {
-            result.error = format!("读取发布信息失败：{error}");
-            result.hint = "稍后重试".to_string();
-            return Ok(result);
-        }
-    };
-    let payload: serde_json::Value = match serde_json::from_str(&body) {
-        Ok(value) => value,
-        Err(_) => {
-            result.error = "发布信息不是合法 JSON".to_string();
-            result.hint = "稍后重试；持续失败说明接口返回被中间层改写".to_string();
-            return Ok(result);
-        }
-    };
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| Failure::new(format!("读取发布信息失败：{error}"), "稍后重试"))?;
+    let payload: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+        Failure::new(
+            "发布信息不是合法 JSON",
+            "稍后重试；持续失败说明接口返回被中间层改写",
+        )
+    })?;
 
-    result.latest = payload
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    result.release_url = payload
-        .get("html_url")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&result.release_url)
-        .to_string();
-    result.published_at = payload
-        .get("published_at")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    result.download_url = payload
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|assets| {
-            assets
-                .iter()
-                .filter_map(|asset| {
-                    asset
-                        .get("browser_download_url")
-                        .and_then(serde_json::Value::as_str)
-                })
-                .find(|url| url.ends_with(".msi") || url.ends_with(".zip"))
-                .map(ToString::to_string)
-        })
-        .unwrap_or_default();
-
-    if !result.latest.is_empty() {
-        result.update_available = is_newer(&result.latest, &current);
-    }
-    Ok(result)
+    let target = crate::release_assets::current_target_triple();
+    Ok(crate::release_assets::parse_release_plan(
+        &payload,
+        current,
+        &info.releases_url,
+        token.as_deref(),
+        &target,
+    ))
 }
 
 /// 可选的 GitHub 访问令牌。
 ///
 /// 与供应商密钥同源：先把配置相邻 `.env` 载入进程凭据仓库，再按候选变量名取值，
 /// 因此令牌只存在一处，桌面端不另建存储；调用方 shell 显式设置的同名变量优先。
-fn access_token() -> Option<String> {
+pub(crate) fn access_token() -> Option<String> {
     if let Some(path) = config_env_path() {
         let _ = axon_config::load_provider_credentials_from_env_file(&path);
     }
@@ -382,7 +454,7 @@ fn with_detail(prefix: &str, status: u16, detail: &str) -> String {
 
 /// 把 `v1.2.3` 形态的版本拆成数字段与预发布标记。
 fn split_version(tag: &str) -> (Vec<u64>, bool) {
-    let trimmed = tag.trim_start_matches('v');
+    let trimmed = tag.trim().trim_start_matches(['v', 'V']);
     let (core, prerelease) = match trimmed.split_once('-') {
         Some((core, _)) => (core, true),
         None => (trimmed, false),
@@ -395,7 +467,7 @@ fn split_version(tag: &str) -> (Vec<u64>, bool) {
 }
 
 /// 判断 latest 是否比 current 更新。
-fn is_newer(latest: &str, current: &str) -> bool {
+pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
     let (left, left_prerelease) = split_version(latest);
     let (right, right_prerelease) = split_version(current);
     for index in 0..left.len().max(right.len()) {

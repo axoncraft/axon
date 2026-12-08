@@ -1,14 +1,13 @@
-import type { UpdateCheck } from '@axon/ui-core/types';
+import type { DesktopUpdateSnapshot, UpdateCheck } from '@axon/ui-core/types';
 
 /*
- * 一次版本检测的结论往哪里说、怎么说。
+ * 一次版本更新状态的唯一呈现口径。
  *
- * 同一次检测有两个落点：设置 › 关于的首屏结论句，与侧栏底部的「新版本」入口。
- * 因此「什么时候算有新版本」「失败怎么讲」「点开哪个地址」都只在这里定义一次，
- * 界面不各自判断版本高低，也不各自拼一句文案。
+ * 侧栏底部「新版本」入口、更新弹窗与设置 › 关于共用这里给出的状态文本与按钮形态，
+ * 不在各个组件各自拼接百分比或判断阶段。
  */
 
-/** 关于页首屏的检测结论：只有这三种口径，外加检测中的过渡态。 */
+/** 关于页首屏的检测结论：兼容旧签名供单测与静态检查使用。 */
 export function updateStatusText(result: UpdateCheck | null, checking: boolean): string {
   if (checking) return '正在检测…';
   if (result === null) return '尚未检测';
@@ -19,41 +18,38 @@ export function updateStatusText(result: UpdateCheck | null, checking: boolean):
 
 /** 侧栏底部入口的呈现。 */
 export interface UpdateHintView {
-  /** 是否出现：确认有新版本，且真有可打开的地址。 */
+  /** 是否出现。 */
   visible: boolean;
   /** 按钮文案。 */
   label: string;
   /** 原生提示，同时是无障碍名称。 */
   detail: string;
-  /** 点击要打开的外部地址。 */
+  /** 点击要打开的外部地址（旧接口兼容字段）。 */
   href: string;
-  /** 危险色只用于「这一次没打开成功」的重试态。 */
-  tone: 'link' | 'danger';
+  /** 按钮颜色语义。 */
+  tone: 'link' | 'danger' | 'primary';
+  /** 是否正在后台执行（渲染全站统一转圈）。 */
+  spinning: boolean;
 }
 
-/** 不出现时的值：整块不渲染，也不占位。 */
-const HIDDEN: UpdateHintView = { visible: false, label: '', detail: '', href: '', tone: 'link' };
+const HIDDEN: UpdateHintView = {
+  visible: false,
+  label: '',
+  detail: '',
+  href: '',
+  tone: 'link',
+  spinning: false,
+};
 
-/**
- * 下载入口指向哪里：优先首个安装包资产，没有资产时退回该版本的发布页。
- *
- * 关于页的「前往下载」与侧栏入口共用这一处判断，因此两处永远指向同一个地址。
- * 没有更新、或两个地址都为空时给出空串，调用方据此不渲染入口。
- */
+/** 兼容旧版：下载入口指向哪里。 */
 export function downloadHref(result: UpdateCheck | null): string {
   if (result === null || result.error.length > 0 || !result.update_available) return '';
   return result.download_url.length > 0 ? result.download_url : result.release_url;
 }
 
-/**
- * 由检测结论与「这一次打开是否失败」推出侧栏入口。
- *
- * 检测失败不进侧栏：那一行只有一个按钮的位置，讲不清一句归因；失败的详情归关于页。
- * 没有可打开的地址时同样不出现，避免摆一个点了没反应的入口。
- */
+/** 兼容旧版单测：由检测结论推出侧栏入口。 */
 export function updateHint(result: UpdateCheck | null, openFailure: string | null): UpdateHintView {
   const href = downloadHref(result);
-  // 没有更新、检测失败、或两个地址都为空：这一格不出现。
   if (result === null || href.length === 0) return HIDDEN;
   if (openFailure !== null) {
     return {
@@ -62,7 +58,115 @@ export function updateHint(result: UpdateCheck | null, openFailure: string | nul
       detail: `打开下载页失败：${openFailure}。点击重试`,
       href,
       tone: 'danger',
+      spinning: false,
     };
   }
-  return { visible: true, label: '新版本', detail: `新版本：${result.latest}`, href, tone: 'link' };
+  return {
+    visible: true,
+    label: '新版本',
+    detail: `新版本：${result.latest}`,
+    href,
+    tone: 'link',
+    spinning: false,
+  };
+}
+
+/** 由权威更新快照得出关于页状态文本。 */
+export function desktopStatusText(snapshot: DesktopUpdateSnapshot | null): string {
+  if (snapshot === null) return '尚未检测';
+  switch (snapshot.phase) {
+    case 'idle':
+      if (snapshot.hasChecked === false || (snapshot.hasChecked === undefined && snapshot.stageLabel.length === 0)) {
+        return '尚未检测';
+      }
+      return '已是最新版本';
+    case 'checking':
+      return '正在检测…';
+    case 'available':
+      return `发现新版本 ${snapshot.targetVersion}`;
+    case 'downloading':
+      return `正在后台下载 ${snapshot.targetVersion}（${snapshot.percent}%）`;
+    case 'verifying':
+      return `正在校验并预装 ${snapshot.targetVersion}…`;
+    case 'ready':
+      return `新版本 ${snapshot.targetVersion} 已准备就绪`;
+    case 'installing':
+      return snapshot.targetVersion
+        ? `正在重启更新至 ${snapshot.targetVersion}…`
+        : '正在应用更新并重启…';
+    case 'error':
+      return snapshot.failedOperation === 'check'
+        ? '暂时无法检测新版本'
+        : snapshot.error || '更新失败';
+  }
+}
+
+/** 由权威更新快照得出侧栏底部入口的呈现形态。 */
+export function desktopUpdateHint(snapshot: DesktopUpdateSnapshot | null): UpdateHintView {
+  if (snapshot === null) return HIDDEN;
+  const fallbackHref = snapshot.downloadUrl || snapshot.releaseUrl;
+  switch (snapshot.phase) {
+    case 'idle':
+    case 'checking':
+      return HIDDEN;
+    case 'available': {
+      if (snapshot.targetVersion.length === 0) return HIDDEN;
+      return {
+        visible: true,
+        label: '新版本',
+        detail: `发现新版本 ${snapshot.targetVersion}，点击查看详情并更新`,
+        href: fallbackHref,
+        tone: 'link',
+        spinning: false,
+      };
+    }
+    case 'downloading':
+      return {
+        visible: true,
+        label: `下载中 ${snapshot.percent}%`,
+        detail: `正在下载 ${snapshot.targetVersion}（${snapshot.percent}%），点击查看进度或取消`,
+        href: fallbackHref,
+        tone: 'link',
+        spinning: true,
+      };
+    case 'verifying':
+      return {
+        visible: true,
+        label: '校验中…',
+        detail: `正在校验并预装 ${snapshot.targetVersion}`,
+        href: fallbackHref,
+        tone: 'link',
+        spinning: true,
+      };
+    case 'ready':
+      return {
+        visible: true,
+        label: '重启更新',
+        detail: `新版本 ${snapshot.targetVersion} 已就绪，点击重启完成更新`,
+        href: fallbackHref,
+        tone: 'primary',
+        spinning: false,
+      };
+    case 'installing':
+      return {
+        visible: true,
+        label: '正在更新…',
+        detail: `正在切换到 ${snapshot.targetVersion} 并重启`,
+        href: fallbackHref,
+        tone: 'primary',
+        spinning: true,
+      };
+    case 'error': {
+      // 检查阶段失败留在设置 › 关于展示详情，不占侧栏底部；下载或安装失败在侧栏保留重试入口。
+      if (snapshot.failedOperation === 'check') return HIDDEN;
+      return {
+        visible: true,
+        label: '更新失败',
+        detail: `${snapshot.error || '更新失败'}，点击重试`,
+        href: fallbackHref,
+        tone: 'danger',
+        spinning: false,
+      };
+    }
+  }
 }

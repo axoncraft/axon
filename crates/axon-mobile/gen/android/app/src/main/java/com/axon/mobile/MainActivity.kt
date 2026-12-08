@@ -78,8 +78,12 @@ class MainActivity : TauriActivity() {
       }
       ViewCompat.requestApplyInsets(root)
     }
-    AxonDeepLinkBridge.record(intent?.dataString)
-    AxonShareBridge.record(this, intent)
+    val isOpenUpdate = intent?.dataString == "axon://open-update" ||
+      intent?.getBooleanExtra("axon_open_update", false) == true
+    if (!isOpenUpdate) {
+      AxonDeepLinkBridge.record(intent?.dataString)
+      AxonShareBridge.record(this, intent)
+    }
     maybeRequestNotificationPermission()
 
     onBackPressedDispatcher.addCallback(
@@ -155,6 +159,10 @@ class MainActivity : TauriActivity() {
     super.onResume()
     AxonPushNativeBridge.setForeground(true)
     AxonPushController.onAppForegrounded(this)
+    mainWebView?.evaluateJavascript(
+      "(function(){ if (window.__axonOnAppForeground) { window.__axonOnAppForeground(); } })()",
+      null,
+    )
   }
 
   override fun onPause() {
@@ -168,6 +176,15 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    val isOpenUpdate = intent.dataString == "axon://open-update" ||
+      intent.getBooleanExtra("axon_open_update", false)
+    if (isOpenUpdate) {
+      mainWebView?.evaluateJavascript(
+        "(function(){ if (window.__axonOnOpenUpdate) { window.__axonOnOpenUpdate(); } })()",
+        null,
+      )
+      return
+    }
     AxonDeepLinkBridge.record(intent.dataString)
     AxonShareBridge.record(this, intent)
     mainWebView?.evaluateJavascript(

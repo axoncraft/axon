@@ -125,7 +125,7 @@
 | MCP 与 Skill | `mcp_list`、`mcp_upsert`、`mcp_upsert_raw`、`mcp_remove`、`mcp_runtime_status`、`mcp_runtime_refresh`、`skills_list` |
 | 文档与输入历史 | `document_catalog`、`document_read`、`document_write`、`open_document`、`open_external_url`、`input_history_list`、`input_history_append` |
 | 凭据 | `secret_status_of`、`secret_set`、`secret_clear` |
-| 系统与偏好 | `system_info`、`check_update`、`gateway_health`、`gateway_start_service`、`desktop_preferences`、`desktop_set_notifications`、`desktop_set_sidebar_collapsed`、`desktop_set_theme`、`desktop_set_composer_model`、`desktop_set_composer_reasoning_effort`、`pick_directory`、`attachment_stage` |
+| 系统与偏好 | `system_info`、`check_update`、`desktop_update_state`、`desktop_update_check`、`desktop_update_download`、`desktop_update_cancel`、`desktop_update_inspect_restart`、`desktop_update_install`、`gateway_health`、`gateway_start_service`、`desktop_preferences`、`desktop_set_notifications`、`desktop_set_sidebar_collapsed`、`desktop_set_theme`、`desktop_set_composer_model`、`desktop_set_composer_reasoning_effort`、`pick_directory`、`attachment_stage` |
 | 目标看板 | `goal_list`（`limit`、`workspaceId`）、`goal_get`（`goalId`）；两条都只读，参数非法在本地直接返回中文错误，不发请求 |
 
 - 读类命令可直接用于排障（`system_info`、`gateway_health`、`conversation_history`、`cron_history`）。
@@ -138,7 +138,7 @@
 - 凭据类命令只回报状态与掩码，不打印密钥原文。
 - `system_info` 的 `github` 字段给出本次构建对应的仓库、发布页、问题反馈与许可标识（都来自构建期元数据）。
 - 连接读数只经 `connection_state` 取得：它给出生效档案、模式、后端地址与版本、延迟、能力位与健康结论。试连接（`connection_test`）只发一次 `GET /api/v1/meta`，失败按凭据不匹配、证书有问题、连不上三类分别回报；它不落档案也不落凭据库。
-- `check_update` 按该仓库读取最新发布。失败不是命令失败：`error` 是中文归因、`hint` 是下一步动作，两者都不含 HTTP 状态码或库内部字符串；界面上归因收在「关于」页的「详情」里。
+- `check_update` 与 `desktop_update_check` 按仓库读取最新发布，其中状态快照与检测命令把失败反映在状态与字段中（`idle` / `checking` / `available` / `downloading` / `verifying` / `ready` / `installing` / `error`），`desktop_update_download` 与 `desktop_update_install` 在前置条件不满足、校验失败或激活失败时返回中文错误消息，`error` 与 `hint` 不含裸库内部字符串；下载支持 `Range` 断点续传（`.part`）、SHA-256 校验（缺少有效摘要时降级为浏览器下载）与受管版本树原子预装，`desktop_update_inspect_restart` 在重启前探测本机 Daemon 活跃任务，`desktop_update_install` 原子切换 `current.json`、重启已安装的 Daemon 并经中继进程拉起新版。非受管安装模式与纯调试服务模式（`--serve`）不执行应用内切换。
 - 读取私有仓库需要令牌：配置目录 `.env` 中的 `AXON_GITHUB_TOKEN`（或 `GH_TOKEN`、`GITHUB_TOKEN`）。未配置时按匿名请求读取，额度为每小时 60 次，超限的 `hint` 会给出重置倒计时。
 - `open_external_url` 只接受 `http` 与 `https`，其余协议直接拒绝。
 

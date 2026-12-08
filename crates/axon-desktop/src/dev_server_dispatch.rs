@@ -365,9 +365,10 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         "system_info" => {
             Ok(serde_json::to_value(crate::system_info::system_info()?).map_err(stringify)?)
         }
-        "check_update" => {
-            Ok(serde_json::to_value(crate::release_channel::check_update()?).map_err(stringify)?)
-        }
+        "check_update" => Ok(
+            serde_json::to_value(crate::release_channel::check_update_sync()?)
+                .map_err(stringify)?,
+        ),
         "gateway_health" => Ok(
             serde_json::to_value(crate::service_recovery::gateway_health_sync())
                 .map_err(stringify)?,
@@ -649,7 +650,12 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             &as_str("dataBase64")?,
         )?)
         .map_err(stringify)?),
-        other => Err(format!("未知命令：{other}")),
+        other => {
+            if let Some(handled) = crate::updater::dispatch_dev_command(other, args) {
+                return handled;
+            }
+            Err(format!("未知命令：{other}"))
+        }
     }
 }
 

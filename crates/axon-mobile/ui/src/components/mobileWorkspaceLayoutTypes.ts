@@ -57,6 +57,8 @@ export interface MobileWorkspaceLayoutProps {
   onToggleTheme: () => void;
   notificationsEnabled: boolean;
   onToggleNotifications: () => void;
+  personaName: string;
+  userName: string;
   portraitUrl: string | null;
   userAvatarUrl: string | null;
   originBar: { backLabel: string; title: string; onBack: () => void } | null;

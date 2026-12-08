@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,10 +20,19 @@ object AxonNotifier {
   private const val CHANNEL_COMPLETED = "axon_turn_completed"
   private const val CHANNEL_QUESTION = "axon_question_pending"
   private const val CHANNEL_BACKGROUND = "axon_background_connection"
+  private const val CHANNEL_UPDATE = "axon_app_update"
   private const val WAKE_LOCK_TAG = "axon:notifier"
   private const val WAKE_LOCK_TIMEOUT_MS = 3_000L
 
   const val BACKGROUND_NOTIFICATION_ID = 10001
+  const val UPDATE_NOTIFICATION_ID = 10002
+  private const val UPDATE_PROGRESS_MIN_INTERVAL_MS = 500L
+
+  @Volatile
+  private var channelsEnsured = false
+
+  @Volatile
+  private var lastUpdateProgressAtMs = 0L
 
   /** 系统是否允许本应用发通知；Android 13 以下无需运行时授权。 */
   @JvmStatic
@@ -37,7 +47,7 @@ object AxonNotifier {
   }
 
   private fun ensureChannels(context: Context) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    if (channelsEnsured || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       return
     }
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -68,7 +78,19 @@ object AxonNotifier {
       enableVibration(false)
       lockscreenVisibility = Notification.VISIBILITY_SECRET
     }
-    manager.createNotificationChannels(listOf(completed, question, background))
+    val update = NotificationChannel(
+      CHANNEL_UPDATE,
+      "应用更新进度",
+      NotificationManager.IMPORTANCE_LOW
+    ).apply {
+      description = "应用安装包后台下载进度与完成提醒"
+      setShowBadge(false)
+      setSound(null, null)
+      enableLights(false)
+      enableVibration(false)
+    }
+    manager.createNotificationChannels(listOf(completed, question, background, update))
+    channelsEnsured = true
   }
 
   @JvmStatic
@@ -158,6 +180,91 @@ object AxonNotifier {
       if (wakeLock?.isHeld == true) {
         runCatching { wakeLock.release() }
       }
+    }
+  }
+
+  /** 更新后台下载进度通知（静默且带节流，避免系统通知限流）。 */
+  @JvmStatic
+  fun showUpdateProgress(
+    context: Context,
+    title: String,
+    body: String,
+    percent: Int,
+    indeterminate: Boolean,
+  ) {
+    if (!hasPermission(context)) return
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastUpdateProgressAtMs < UPDATE_PROGRESS_MIN_INTERVAL_MS) return
+    lastUpdateProgressAtMs = now
+    ensureChannels(context)
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+    val pendingIntent = PendingIntent.getActivity(
+      context,
+      UPDATE_NOTIFICATION_ID,
+      launchIntent,
+      pendingFlags
+    )
+    val clamped = percent.coerceIn(0, 100)
+    val builder = NotificationCompat.Builder(context, CHANNEL_UPDATE)
+      .setSmallIcon(R.drawable.ic_stat_axon)
+      .setColor(0xFF2F6F5E.toInt())
+      .setContentTitle(title)
+      .setContentText(body)
+      .setOngoing(true)
+      .setSilent(true)
+      .setOnlyAlertOnce(true)
+      .setProgress(100, clamped, indeterminate)
+      .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+      .setContentIntent(pendingIntent)
+    runCatching {
+      NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, builder.build())
+    }
+  }
+
+  /** 更新下载完成提醒（附带打开更新确认弹层的深链）。 */
+  @JvmStatic
+  fun showUpdateReady(context: Context, title: String, body: String) {
+    if (!hasPermission(context)) return
+    lastUpdateProgressAtMs = 0L
+    ensureChannels(context)
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      action = Intent.ACTION_VIEW
+      data = Uri.parse("axon://open-update")
+      putExtra("axon_open_update", true)
+    }
+    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+    val pendingIntent = PendingIntent.getActivity(
+      context,
+      UPDATE_NOTIFICATION_ID,
+      launchIntent,
+      pendingFlags
+    )
+    val builder = NotificationCompat.Builder(context, CHANNEL_UPDATE)
+      .setSmallIcon(R.drawable.ic_stat_axon)
+      .setColor(0xFF2F6F5E.toInt())
+      .setContentTitle(title)
+      .setContentText(body)
+      .setOngoing(false)
+      .setAutoCancel(true)
+      .setProgress(0, 0, false)
+      .setContentIntent(pendingIntent)
+    runCatching {
+      NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, builder.build())
+    }
+  }
+
+  /** 取消应用更新进度通知。 */
+  @JvmStatic
+  fun cancelUpdateNotification(context: Context) {
+    lastUpdateProgressAtMs = 0L
+    runCatching {
+      NotificationManagerCompat.from(context).cancel(UPDATE_NOTIFICATION_ID)
     }
   }
 }

@@ -16,6 +16,7 @@ import {
 import { MobileOfflinePanel } from './MobileOfflinePanel';
 import { MobileTopBar } from './MobileTopBar';
 import { MobileIncomingCall } from './MobileIncomingCall';
+import { MobileUpdatePrompt } from './MobileUpdateHint';
 import { resetCallStream } from './callStream';
 import type { MobileWorkspaceLayoutProps } from './mobileWorkspaceLayoutTypes';
 import { useDrawerSwipe } from './useDrawerSwipe';
@@ -72,6 +73,8 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   onToggleTheme,
   notificationsEnabled,
   onToggleNotifications,
+  personaName,
+  userName,
   portraitUrl,
   userAvatarUrl,
   originBar,
@@ -188,6 +191,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           statusDot={headerDot}
           onOpenHostSheet={() => onSetHostSheetOpen(true)}
           onStartCall={() => {
+            resetCallStream();
             onSetIncomingCall(true);
             voiceStartRef.current?.();
           }}
@@ -282,7 +286,10 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             voiceStartRef={voiceStartRef}
             voiceStopRef={voiceStopRef}
             sessionReloadRef={sessionReloadRef}
-            onStartCall={() => onSetIncomingCall(true)}
+            onStartCall={() => {
+              resetCallStream();
+              onSetIncomingCall(true);
+            }}
             onBumpConfigRevision={onBumpConfigRevision}
             snapshot={snapshot}
             onOpenHostSheet={() => onSetHostSheetOpen(true)}
@@ -307,6 +314,8 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
       <MobileIncomingCall
         open={incomingCall}
         shortViewport={shortViewport}
+        personaName={personaName}
+        userName={userName}
         portraitUrl={portraitUrl}
         userAvatarUrl={userAvatarUrl}
         onHangup={() => {
@@ -335,6 +344,8 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
         }}
         onCreateNew={onCreateDraft}
       />
+
+      <MobileUpdatePrompt />
     </div>
   );
 };

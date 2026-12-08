@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.view.HapticFeedbackConstants
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -147,10 +148,23 @@ object AxonNativeUi {
   }
 
   @JvmStatic
-  fun installApk(context: Context, path: String): Boolean {
+  fun canRequestPackageInstalls(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      context.packageManager.canRequestPackageInstalls()
+    } else {
+      true
+    }
+  }
+
+  @JvmStatic
+  fun installApkStatus(context: Context, path: String): String {
     return try {
-      val file = File(path)
-      if (!file.isFile) return false
+      val updatesRoot = File(context.cacheDir, "updates").canonicalFile
+      val file = File(path).canonicalFile
+      val inUpdatesDir = file.path.startsWith(updatesRoot.path + File.separator)
+      if (!inUpdatesDir || !file.isFile || !file.name.lowercase().endsWith(".apk")) {
+        return "missing_file"
+      }
       // Android 8 起安装未知应用是逐应用的显式开关：没开时先把用户送到开关页，
       // 否则 startActivity 会被系统静默拒绝，界面只能报一句无从下手的失败。
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -160,8 +174,13 @@ object AxonNativeUi {
           Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
           Uri.fromParts("package", context.packageName, null),
         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        context.startActivity(settings)
-        return false
+        try {
+          context.startActivity(settings)
+        } catch (err: Exception) {
+          Log.w("AxonNativeUi", "ACTION_MANAGE_UNKNOWN_APP_SOURCES unavailable, falling back", err)
+          openAppSettings(context)
+        }
+        return "permission_required"
       }
       val uri = FileProvider.getUriForFile(
         context,
@@ -174,9 +193,15 @@ object AxonNativeUi {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)
-      true
-    } catch (_: Exception) {
-      false
+      "launched"
+    } catch (err: Exception) {
+      Log.w("AxonNativeUi", "installApkStatus failed", err)
+      "failed"
     }
+  }
+
+  @JvmStatic
+  fun installApk(context: Context, path: String): Boolean {
+    return installApkStatus(context, path) == "launched"
   }
 }

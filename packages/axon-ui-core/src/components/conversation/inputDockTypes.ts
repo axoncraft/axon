@@ -1,6 +1,7 @@
 import type { AttachmentRef } from '../../conversation/transcript';
 import type { AnswerItem, PendingQuestion } from '../../conversation/questions';
 import type { McpCommandReceipt } from '../../conversation/mcpReading';
+import type { VoicePhase } from '../../speech/voiceProtocol';
 import type { VoiceEntry } from './useComposerVoice';
 
 /*
@@ -40,6 +41,11 @@ export interface InputDockProps {
    * 桌面端不传；写入端是输入坞本身，订阅端只有通话页的字幕块。
    */
   voiceCaptionSink?: (text: string) => void;
+  /**
+   * 通话页语音阶段出口：聆听、思考、播报或待机变化时同步一次。
+   * 桌面端不传；写入端是输入坞本身，订阅端只有通话页。
+   */
+  voicePhaseSink?: (phase: VoicePhase) => void;
   /** 是否可提交。 */
   enabled: boolean;
   /**

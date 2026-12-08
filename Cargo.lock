@@ -612,6 +612,7 @@ dependencies = [
  "clap_complete",
  "crossterm",
  "encoding_rs",
+ "flate2",
  "fs4 1.1.1",
  "hex",
  "image",
@@ -622,6 +623,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sysinfo",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -630,6 +632,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "zip",
  "zstd",
 ]
 
@@ -745,7 +748,9 @@ dependencies = [
  "axon-test-support",
  "axon-webview2-failure",
  "base64 0.23.1",
+ "flate2",
  "futures-util",
+ "hex",
  "keyring",
  "portable-pty",
  "rcgen",
@@ -753,7 +758,9 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sysinfo",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -767,6 +774,7 @@ dependencies = [
  "url",
  "uuid",
  "window-vibrancy 0.5.3",
+ "zip",
 ]
 
 [[package]]
@@ -932,10 +940,13 @@ version = "0.0.8"
 dependencies = [
  "axon-client-core",
  "axon-rustls-provider",
+ "base64 0.23.1",
+ "hex",
  "jni 0.22.4",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

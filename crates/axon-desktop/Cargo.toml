@@ -22,7 +22,9 @@ axon-rustls-provider = { path = "../axon-rustls-provider" }
 axon-shell-assoc = { path = "../axon-shell-assoc" }
 axon-webview2-failure = { path = "../axon-webview2-failure" }
 base64 = { workspace = true }
+flate2 = { workspace = true }
 futures-util = { workspace = true }
+hex = { workspace = true }
 portable-pty = { workspace = true }
 # 网关 WebSocket 需要自建 rustls 连接器：tokio-tungstenite 没有「平台验证器」
 # 这一档特性，只有 webpki-roots 与 native-roots，而后者只读根证书、不做平台策略校验。
@@ -30,6 +32,9 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-platform-verifier = "0.7"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+zip = { workspace = true }
 tauri = { version = "2.12.1", features = ["custom-protocol", "tray-icon"] }
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-global-shortcut = "2"

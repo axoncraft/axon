@@ -432,18 +432,15 @@ export interface SystemInfo {
   github: GithubInfo;
 }
 
-/** 更新检查结果。 */
-export interface UpdateCheck {
-  current: string;
-  latest: string;
-  update_available: boolean;
-  release_url: string;
-  download_url: string;
-  published_at: string;
-  error: string;
-  /** 失败时的下一步动作；成功时为空。 */
-  hint: string;
-}
+// 更新契约独立成文件，这里回导出以保持既有导入路径不变。
+export type {
+  DesktopUpdatePhase,
+  DesktopUpdateSnapshot,
+  MobileInstallOutcome,
+  MobileUpdateProgress,
+  RestartReadiness,
+  UpdateCheck,
+} from './typesUpdate';
 
 // 网关可用性与服务操作的契约类型独立成文件，这里回导出以保持既有导入路径不变。
 export type { GatewayHealth, ServiceAction } from './typesGateway';

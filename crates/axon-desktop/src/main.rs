@@ -14,12 +14,12 @@ fn parse_serve_args(args: &[String]) -> Option<(u16, Option<String>)> {
 }
 
 fn main() {
-    // 切档中继参数必须在任何 Tauri 初始化与单实例注册之前识别并消费掉：
+    // 切档与自更新中继参数必须在任何 Tauri 初始化与单实例注册之前识别并消费掉：
     // 中继不是一个界面进程，它不建窗口、不注册插件，因此不会被判成第二实例。
-    let (relay_for_pid, _) = axon_desktop::connection::relaunch::take_relaunch_argument(
+    let (relay, _) = axon_desktop::connection::relaunch::take_relaunch_mode_argument(
         std::env::args_os().skip(1).collect(),
     );
-    if let Some(old_pid) = relay_for_pid {
+    if let Some((old_pid, mode)) = relay {
         let launcher = match axon_desktop::connection::relaunch::resolve_launcher() {
             Ok(launcher) => launcher,
             Err(reason) => {
@@ -27,7 +27,8 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let code = axon_desktop::connection::relaunch::run_relay(old_pid, &launcher);
+        let code =
+            axon_desktop::connection::relaunch::run_relay_with_mode(old_pid, &launcher, mode);
         std::process::exit(code);
     }
 

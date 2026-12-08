@@ -264,6 +264,9 @@ Cron：
 | `GET /api/v1/observability/pricing/auto-sync` | 每日自动同步任务的状态（`enabled`、`status`、`lastRunAtMs`、`nextRunAtMs`） |
 | `POST /api/v1/observability/pricing/auto-sync` | 报文 `{"enabled":true|false}`：创建或启用、暂停每日同步任务 |
 | `GET /api/v1/observability/auth/probe` | 固定返回 401，用于确认鉴权链路已生效 |
+| `GET /api/v1/update/check` | 发布渠道升级检测，支持 `?channel=mobile|desktop|cli&current=<版本>`；返回版本对比、发布说明、目标资产名、体积、`SHA256SUMS` 摘要与 `proxy_available` |
+| `GET /api/v1/update/asset` | 服务端按 `?channel=mobile`（可选 `&version=<版本>` 锁定目标版本）缓存并校验官方发布资产，支持标准 HTTP `Range` 断点续传与流式回传（携带 `ETag`、`X-Axon-Sha256`、`X-Axon-Asset-Name`、`X-Axon-Version`），不接收外部 URL；仅允许 `GET`，鉴权失败返回统一 `UNAUTHORIZED` 错误模型 |
+| `GET /api/v1/update/asset/chunk` | 面向加密穿透隧道的分块代理下载，支持 `?channel=mobile&offset=<字节>&limit=<字节>`（可选 `&version=<版本>`，上限 1 MiB），返回 Base64 分块与总字节数、校验和、版本及 `ETag` |
 
 ### 错误码
 

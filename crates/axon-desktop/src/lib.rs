@@ -44,6 +44,8 @@ pub mod picker;
 pub mod pricing;
 /// 子进程启动：统一隐藏控制台窗体。
 pub mod process;
+/// GitHub 发布资产平台筛选与受管安装判定。
+pub mod release_assets;
 /// GitHub 发布渠道：仓库坐标与更新检测。
 pub mod release_channel;
 /// 密钥的可视化管理。
@@ -66,6 +68,8 @@ pub mod system_info;
 pub mod terminal;
 /// 界面进程失败时的兜底引导页。
 pub mod ui_failure;
+/// 程序内自更新协调器与版本树热切换。
+pub mod updater;
 /// 用量统计：经网关读取可观测性接口。
 pub mod usage;
 /// 语音：音色试听与麦克风上行。
@@ -147,6 +151,10 @@ use system_info::system_info;
 use tauri::Emitter;
 use terminal::{terminal_close, terminal_open, terminal_resize, terminal_shells, terminal_write};
 use ui_failure::ui_heartbeat;
+use updater::{
+    desktop_update_cancel, desktop_update_check, desktop_update_download,
+    desktop_update_inspect_restart, desktop_update_install, desktop_update_state,
+};
 use usage::{usage_diagnostics, usage_distribution, usage_events, usage_overview, usage_realtime};
 use voice::{voice_audio, voice_cancel, voice_playback_drained, voice_start, voice_stop};
 use voice_permission::{voice_microphone_status, voice_open_microphone_settings};
@@ -190,6 +198,7 @@ pub fn run() {
     // TLS 底座：网关与供应商两侧都必须用同一个 crypto provider（aws-lc-rs），
     // 否则平台根证书验证与既有握手算法的签名能力会不一致。
     axon_rustls_provider::ensure_rustls_crypto_provider();
+    updater::acquire_runtime_release_lease();
     // 上次切档是否拉起失败：消费一次并在启动早期回滚，界面随后只读最新结论。
     let relaunch_notice = connection::commands::apply_pending_relaunch_failure();
     if let Some(notice) = relaunch_notice {
@@ -267,6 +276,7 @@ pub fn run() {
             // 兜底呈现：前端首帧就绪信号与 350ms 超时，两条路只会显示一次。
             window_state::install_show_gate(app.handle());
             desktop_shell::install_global_shortcut(app.handle());
+            updater::init(app.handle().clone());
             Ok(())
         })
         .manage(state)
@@ -333,6 +343,12 @@ pub fn run() {
             system_info,
             ui_heartbeat,
             check_update,
+            desktop_update_state,
+            desktop_update_check,
+            desktop_update_download,
+            desktop_update_cancel,
+            desktop_update_inspect_restart,
+            desktop_update_install,
             gateway_health,
             gateway_start_service,
             cron_list,
@@ -432,6 +448,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 crate::voice::stop_active_session();
                 window_state::flush(app);
+                updater::release_runtime_release_lease();
             }
         });
 }

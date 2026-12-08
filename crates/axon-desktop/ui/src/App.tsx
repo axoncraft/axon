@@ -32,6 +32,7 @@ import {
   installDesktopGuards,
 } from './desktopGuards';
 import { ensureUpdateChecked } from './desktopUpdate';
+import { UpdateDialog } from './components/UpdateDialog';
 import {
   ensureConnectionLoaded,
   loadConnectionState,
@@ -671,6 +672,7 @@ export const App: React.FC = () => {
             onConfigChanged={() => setConfigRevision((value) => value + 1)}
             initialSection={settingsSection}
           />
+          <UpdateDialog />
         </>
       )}
 

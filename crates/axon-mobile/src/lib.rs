@@ -73,7 +73,10 @@ use commands::settings::{
     skills_remove, system_info, voice_channel_profile_remove, voice_channel_profile_upsert,
     voice_config_apply, voice_config_read,
 };
-use commands::update::{check_update, update_download, update_install};
+use commands::update::{
+    check_update, mobile_can_install_packages, update_cancel, update_download, update_install,
+    update_install_status,
+};
 use commands::voice::{
     voice_audio, voice_cancel, voice_microphone_status, voice_open_microphone_settings,
     voice_playback_drained, voice_runtime_status, voice_start, voice_stop, voice_tts,
@@ -283,7 +286,10 @@ pub fn run() {
             mobile_device_capabilities,
             check_update,
             update_download,
+            update_cancel,
+            mobile_can_install_packages,
             update_install,
+            update_install_status,
             voice_start,
             voice_audio,
             voice_stop,

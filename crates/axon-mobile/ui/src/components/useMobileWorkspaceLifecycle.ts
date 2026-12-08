@@ -38,6 +38,7 @@ export interface MobileWorkspaceLifecycleArgs {
   searchOpen: boolean;
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   inSessionDetail: boolean;
+  configRevision?: number;
   onSidebarCollapsedLoaded?: (collapsed: boolean) => void;
 }
 
@@ -58,6 +59,7 @@ export function useMobileWorkspaceLifecycle({
   searchOpen,
   setSearchOpen,
   inSessionDetail,
+  configRevision = 0,
   onSidebarCollapsedLoaded,
 }: MobileWorkspaceLifecycleArgs) {
   const sessionReloadRef = useRef<(() => void) | null>(null);
@@ -77,7 +79,12 @@ export function useMobileWorkspaceLifecycle({
     return workspaces.find((ws) => ws.active) ?? workspaces[0] ?? null;
   }, [workspaces, selection]);
 
-  const { portraitUrl, userAvatarUrl } = useCallPortraits(workspaces);
+  const { personaName, userName, portraitUrl, userAvatarUrl } = useCallPortraits({
+    workspaces,
+    isConnected,
+    profileKey: snapshot?.activeId ?? '',
+    refreshKey: configRevision,
+  });
 
   /** 回到前台且仍在会话详情时整页重开一次：重置投影、重订阅并重取最近一页。 */
   useEffect(() => {
@@ -334,6 +341,8 @@ export function useMobileWorkspaceLifecycle({
     notificationsEnabled,
     toggleNotifications,
     activeWorkspace,
+    personaName,
+    userName,
     portraitUrl,
     userAvatarUrl,
     originBar,

@@ -178,7 +178,7 @@
   - 弹出层退出生命周期（`useExitLifecycle`，模态与输入坞上沿面板共用）
   - 输入坞上沿状态条外壳（`ComposerStatusCell`，工作状态行使用；只定义高度、圆角、底色、阴影与内部节奏；语音连续对话态改为直接融入双层输入坞内部的声学舞台 `ComposerVoiceBar` 与顶边长按蓄力轨 `VoiceHoldProgress`）
   - 麦克风原生授权与隐私修复引导（`ComposerVoicePermissionDialog`，基于 `Dialog` 承载首次授权说明、系统隐私跳转与重新检测，宿主层静默接管本地源的 WebView 媒体权限，严禁露出浏览器 URL 权限条）
-  - 版本更新事实与入口（`desktopUpdate` 持有唯一一份检测事实，`updateNotice` 持有唯一的结论文案口径，`UpdateHint` 是侧栏底部的唯一入口，设置 › 关于共用同一份事实，不重复请求）
+  - 版本更新事实与入口（`desktopUpdate` 订阅宿主唯一的更新状态机，`updateNotice` 持有唯一的结论文案口径，`UpdateHint` 是侧栏底部的唯一入口，设置 › 关于与 `UpdateDialog` 共用同一份事实，不重复请求；状态涵盖 `idle`、`checking`、`available`、`downloading`、`verifying`、`ready`、`installing`、`error` 八档，侧栏入口原位切换为「新版本」「下载中 N%」「校验中…」「重启更新」「正在更新…」「更新失败」，进度条统一复用 `UpdateProgressBar` 且只驱动 `transform: scaleX(...)`，转圈复用全站 `.state-spinner`，更新与重启确认弹窗复用唯一 `Dialog` 并保护活跃任务）
   - 连接读数事实与入口（`connectionState` 持有唯一一份生效档案与健康结论，侧栏连接胶囊是唯一的常驻入口并直接给出延迟读数；健康结论必须把后台租约算进来：网关有响应但 `lease.active` 为 false 时档位降为 `warning`「后台已停机」，此时胶囊不写延迟；设置 › 连接 是唯一的管理面，断连弹窗、主区不可用页与侧栏加载失败条只引用不重取；不得为连接状态另建第二套轮询或第二份缓存）
   - 带勾选清单的下拉（`Dropdown` + `MenuItem.selected`：视图排序这类带当前项的清单由它承载，不再自建菜单；连接胶囊的档案清单只用它列可切换项，不复述连接状态）
 - 同一内容在不同页面出现 80% 以上相似结构时，先抽共用组件，再写页面。

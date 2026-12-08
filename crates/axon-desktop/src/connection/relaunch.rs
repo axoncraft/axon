@@ -20,8 +20,19 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// 中继参数前缀；必须隐藏、必须从 argv 消费掉、不得透传。
+/// 切档中继参数前缀；必须隐藏、必须从 argv 消费掉、不得透传。
 pub const RELAUNCH_ARG_PREFIX: &str = "--relaunch-after=";
+/// 自更新中继参数前缀；拉起失败时不写切档失败回滚记录。
+pub const UPDATE_RELAUNCH_ARG_PREFIX: &str = "--relaunch-update-after=";
+
+/// 中继启动模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayMode {
+    /// 云端/本地档案切换。
+    ProfileSwitch,
+    /// 应用内版本自更新。
+    SelfUpdate,
+}
 /// 拉起失败时留证的文件名。
 pub const FAILURE_FILE: &str = "relaunch-failed.json";
 /// 已消费的失败记录文件名（改名而不是删除，留证但不再消费）。
@@ -56,25 +67,41 @@ pub struct FailureRecord {
     pub at_ms: u64,
 }
 
+/// 从 argv 中取出并消费 `--relaunch-after=<pid>` 或 `--relaunch-update-after=<pid>`。
+#[must_use]
+pub fn take_relaunch_mode_argument(
+    args: Vec<OsString>,
+) -> (Option<(u32, RelayMode)>, Vec<OsString>) {
+    let mut relay = None;
+    let mut kept = Vec::with_capacity(args.len());
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if let Some(pid) = text
+            .strip_prefix(RELAUNCH_ARG_PREFIX)
+            .and_then(|value| value.parse::<u32>().ok())
+        {
+            relay = Some((pid, RelayMode::ProfileSwitch));
+        } else if let Some(pid) = text
+            .strip_prefix(UPDATE_RELAUNCH_ARG_PREFIX)
+            .and_then(|value| value.parse::<u32>().ok())
+        {
+            relay = Some((pid, RelayMode::SelfUpdate));
+        } else {
+            kept.push(arg);
+        }
+    }
+    (relay, kept)
+}
+
 /// 从 argv 中取出并**消费** `--relaunch-after=<pid>`。
 ///
 /// 识别必须发生在 Tauri 初始化与单实例注册之前，因此调用方在 `main` 的最前面
 /// 调用本函数，并把返回的参数表继续交给 Tauri。
 #[must_use]
 pub fn take_relaunch_argument(args: Vec<OsString>) -> (Option<u32>, Vec<OsString>) {
-    let mut old_pid = None;
-    let mut kept = Vec::with_capacity(args.len());
-    for arg in args {
-        let text = arg.to_string_lossy();
-        match text
-            .strip_prefix(RELAUNCH_ARG_PREFIX)
-            .and_then(|value| value.parse::<u32>().ok())
-        {
-            Some(pid) => old_pid = Some(pid),
-            None => kept.push(arg),
-        }
-    }
-    (old_pid, kept)
+    let (relay, kept) = take_relaunch_mode_argument(args);
+    let pid = relay.and_then(|(pid, mode)| (mode == RelayMode::ProfileSwitch).then_some(pid));
+    (pid, kept)
 }
 
 /// 安装根：`AXON_INSTALL_ROOT` 优先，否则用户主目录下的 `.axon/bin`。
@@ -164,9 +191,22 @@ pub fn resolve_launcher() -> Result<PathBuf, String> {
 pub fn spawn_relay(old_pid: u32) -> Result<(), String> {
     let exe =
         std::env::current_exe().map_err(|error| format!("无法定位桌面端自身路径：{error}"))?;
+    spawn_relay_exe(&exe, RELAUNCH_ARG_PREFIX, old_pid)
+}
+
+/// 以脱离方式启动自更新专用中继进程（优先使用新版二进制，避免旧目录被删后无法启动）。
+///
+/// # Errors
+///
+/// spawn 失败。
+pub fn spawn_update_relay(relay_exe: &Path, old_pid: u32) -> Result<(), String> {
+    spawn_relay_exe(relay_exe, UPDATE_RELAUNCH_ARG_PREFIX, old_pid)
+}
+
+fn spawn_relay_exe(exe: &Path, prefix: &str, old_pid: u32) -> Result<(), String> {
     let mut command = std::process::Command::new(exe);
     command
-        .arg(format!("{RELAUNCH_ARG_PREFIX}{old_pid}"))
+        .arg(format!("{prefix}{old_pid}"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -193,17 +233,20 @@ fn detach(command: &mut std::process::Command) {
 
 /// 中继进程主体：等旧进程消失，再经稳定入口拉起桌面端。
 ///
-/// 返回进程退出码：0 表示已拉起，非 0 表示拉起失败并已写下失败记录。
+/// 返回进程退出码：0 表示已拉起，非 0 表示拉起失败并已按模式记录。
 #[must_use]
 pub fn run_relay(old_pid: u32, launcher: &Path) -> i32 {
-    if wait_for_exit(old_pid, OLD_PID_WAIT) {
-        return launch_desktop(launcher);
+    run_relay_with_mode(old_pid, launcher, RelayMode::ProfileSwitch)
+}
+
+/// 按模式执行中继重启：`SelfUpdate` 模式失败时不写入切档失败回滚记录。
+#[must_use]
+pub fn run_relay_with_mode(old_pid: u32, launcher: &Path, mode: RelayMode) -> i32 {
+    if !wait_for_exit(old_pid, OLD_PID_WAIT) {
+        // 旧进程 30 秒仍未消失：再等 10 秒后尝试拉起。
+        let _ = wait_for_exit(old_pid, OLD_PID_EXTRA_WAIT);
     }
-    // 旧进程 30 秒仍未消失：再等 10 秒后强行尝试拉起一次。
-    if wait_for_exit(old_pid, OLD_PID_EXTRA_WAIT) {
-        return launch_desktop(launcher);
-    }
-    launch_desktop(launcher)
+    launch_desktop(launcher, mode)
 }
 
 /// 轮询等待目标进程消失。
@@ -228,7 +271,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 /// 经 launcher 拉起桌面端，失败按 200 / 500 / 1000 毫秒退避重试三次。
-fn launch_desktop(launcher: &Path) -> i32 {
+fn launch_desktop(launcher: &Path, mode: RelayMode) -> i32 {
     let mut last_error = String::new();
     for backoff in LAUNCH_BACKOFF_MS {
         match spawn_launcher(launcher) {
@@ -239,14 +282,18 @@ fn launch_desktop(launcher: &Path) -> i32 {
             }
         }
     }
-    let record = FailureRecord {
-        target_profile_id: current_target_profile(),
-        previous_profile_id: current_previous_profile(),
-        reason: last_error,
-        at_ms: now_ms(),
-    };
-    if let Err(error) = write_failure_record(&record) {
-        eprintln!("ERROR: 拉起失败记录写入失败：{error}");
+    if mode == RelayMode::ProfileSwitch {
+        let record = FailureRecord {
+            target_profile_id: current_target_profile(),
+            previous_profile_id: current_previous_profile(),
+            reason: last_error,
+            at_ms: now_ms(),
+        };
+        if let Err(error) = write_failure_record(&record) {
+            eprintln!("ERROR: 拉起失败记录写入失败：{error}");
+        }
+    } else {
+        eprintln!("ERROR: 自更新中继拉起桌面端失败：{last_error}");
     }
     1
 }

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    FAILURE_FILE, FailureRecord, HANDLED_FILE, is_launchable, launcher_relative_path,
-    resolve_launcher_at, take_relaunch_argument,
+    FAILURE_FILE, FailureRecord, HANDLED_FILE, RelayMode, is_launchable, launcher_relative_path,
+    resolve_launcher_at, take_relaunch_argument, take_relaunch_mode_argument,
 };
 
 fn os(value: &str) -> OsString {
@@ -27,6 +27,11 @@ fn relaunch_argument_is_consumed_and_never_forwarded() {
     let (pid, kept) = take_relaunch_argument(vec![os("--serve")]);
     assert_eq!(pid, None);
     assert_eq!(kept, vec![os("--serve")]);
+
+    let (relay, kept) =
+        take_relaunch_mode_argument(vec![os("--relaunch-update-after=9001"), os("--x")]);
+    assert_eq!(relay, Some((9001, RelayMode::SelfUpdate)));
+    assert_eq!(kept, vec![os("--x")]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import type { VoicePhase } from '@axon/ui-core/speech/voiceProtocol';
 import type { WorkspaceItem } from '@axon/ui-core/types';
 import {
   CAPABILITY_PENDING_PLACEHOLDER,
@@ -54,6 +55,7 @@ export interface MobileConversationDockProps {
   ensureVoiceSession: NonNullable<VoiceTargetProps['ensureSession']>;
   onVoiceTurn: NonNullable<VoiceTargetProps['onTurn']>;
   onVoiceCaptionSink: (text: string) => void;
+  onVoicePhaseSink?: (phase: VoicePhase) => void;
 }
 
 /** 对话页底部停靠区：暂存附件标签、分享确认条、计划卡、通知卡与贴底输入坞。 */
@@ -93,6 +95,7 @@ export const MobileConversationDock: React.FC<MobileConversationDockProps> = ({
   ensureVoiceSession,
   onVoiceTurn,
   onVoiceCaptionSink,
+  onVoicePhaseSink,
 }) => (
   <div className="relative z-40 shrink-0 bg-canvas">
     <div
@@ -171,6 +174,7 @@ export const MobileConversationDock: React.FC<MobileConversationDockProps> = ({
         ),
       }}
       voiceCaptionSink={onVoiceCaptionSink}
+      voicePhaseSink={onVoicePhaseSink}
       mobile
       enterSubmits={enterSubmits}
       voiceStartToken={voiceStartToken}

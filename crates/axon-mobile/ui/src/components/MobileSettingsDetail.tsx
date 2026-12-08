@@ -34,11 +34,95 @@ import {
   ToggleField,
 } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, AxonLogo, ChevronLeftIcon, GlobeIcon } from '@axon/ui-core/icons';
+import { UpdateProgressBar } from '@axon/ui-core/components/ui/UpdateProgressBar';
 import { useEnterToSendMode, type EnterToSendMode } from '../layout/enterToSendPref';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import type { MobileWindowClass } from '../layout/windowClass';
 import { MobileProfileList } from './MobileProfileList';
 import { checkForUpdate, openUpdatePrompt, useMobileUpdate } from './mobileUpdate';
+
+const MobileAboutPanel: React.FC<{ sysInfo: SystemInfo | null }> = ({ sysInfo }) => {
+  const update = useMobileUpdate();
+  const totalBytes = update.totalBytes > 0 ? update.totalBytes : (update.result?.asset_size ?? 0);
+  const busy =
+    update.phase === 'checking' ||
+    update.phase === 'verifying' ||
+    update.phase === 'installing' ||
+    update.cancelling;
+
+  let buttonLabel = '检查更新';
+  if (update.cancelling) buttonLabel = '正在取消…';
+  else if (update.phase === 'checking') buttonLabel = '正在检测…';
+  else if (update.phase === 'downloading') buttonLabel = `查看进度（${update.percent}%）`;
+  else if (update.phase === 'ready') buttonLabel = '安装新版本';
+  else if (update.phase === 'waiting_permission') buttonLabel = '继续安装';
+  else if (update.result?.update_available) buttonLabel = '立即更新';
+
+  return (
+    <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
+      <span className="p-2 rounded-[16px] bg-surface shadow-lift hairline border-border inline-flex items-center justify-center">
+        <AxonLogo size={44} />
+      </span>
+      <div className="space-y-1">
+        <Text size="base" strong className="block">
+          Axon Mobile
+        </Text>
+        <Text size="sm" className="block">
+          {BRAND_SLOGAN}
+        </Text>
+        <Text tone="secondary" size="xs" className="block">
+          客户端版本 {sysInfo?.app_version ?? '未知'}
+          {sysInfo?.github ? ` · ${sysInfo.github.license}` : ''}
+        </Text>
+      </div>
+
+      {/* 关于页是主动入口：仅本分区订阅更新事实，避免下载进度刷屏导致其他设置分区重渲染。 */}
+      <div className="w-full max-w-[320px] space-y-2.5 pt-1">
+        {update.error !== null ? (
+          <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={update.error} />
+        ) : update.phase === 'downloading' ? (
+          <Panel className="p-3 text-left">
+            <UpdateProgressBar
+              downloadedBytes={update.downloadedBytes}
+              totalBytes={totalBytes}
+              percent={update.percent}
+              speedBps={update.speedBps}
+              stageLabel={
+                update.cancelling
+                  ? '正在取消下载…'
+                  : update.source === 'proxy'
+                    ? '正在经主机代理下载…'
+                    : '正在直连下载安装包…'
+              }
+            />
+          </Panel>
+        ) : update.acting !== null ? (
+          <Text tone="secondary" size="xs" className="block">
+            {update.acting}
+          </Text>
+        ) : update.result !== null ? (
+          <Text tone="secondary" size="xs" className="block">
+            {update.result.update_available
+              ? `发现新版本 ${update.result.latest}`
+              : `已是最新版本 ${update.result.current}`}
+          </Text>
+        ) : null}
+        <Button
+          variant={update.result?.update_available ? 'primary' : 'outline'}
+          className="w-full min-h-[44px]"
+          disabled={busy}
+          onClick={() => {
+            triggerHaptic('selection');
+            if (update.result?.update_available) openUpdatePrompt();
+            else void checkForUpdate();
+          }}
+        >
+          {buttonLabel}
+        </Button>
+      </div>
+    </div>
+  );
+};
 
 export interface MobileSettingsDetailProps {
   /** 当前打开的设置分区。 */
@@ -87,7 +171,6 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
 }) => {
   const isCompact = compactContent ?? windowClass === 'compact';
   const [enterToSendMode, setEnterToSendMode] = useEnterToSendMode();
-  const update = useMobileUpdate();
   const [config, setConfig] = useState<ConfigReadResult | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -440,63 +523,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                 </div>
               )}
 
-              {section === 'about' && (
-                <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
-                  <span className="p-2 rounded-[16px] bg-surface shadow-lift hairline border-border inline-flex items-center justify-center">
-                    <AxonLogo size={44} />
-                  </span>
-                  <div className="space-y-1">
-                    <Text size="base" strong className="block">
-                      Axon Mobile
-                    </Text>
-                    <Text size="sm" className="block">
-                      {BRAND_SLOGAN}
-                    </Text>
-                   <Text tone="secondary" size="xs" className="block">
-                      客户端版本 {sysInfo?.app_version ?? '未知'}
-                      {sysInfo?.github ? ` · ${sysInfo.github.license}` : ''}
-                    </Text>
-                  </div>
-
-                  {/* 关于页是主动入口：没拿到新版本时也要能自己查一次，
-                      否则只能等启动检测的结论，用户无法确认「到底有没有更新」。 */}
-                  <div className="w-full max-w-[320px] space-y-2 pt-1">
-                    {update.result?.error ? (
-                      <Banner
-                        tone="danger"
-                        icon={<AlertCircleIcon size={14} />}
-                        title={update.result.error}
-                      />
-                    ) : update.acting !== null ? (
-                      <Text tone="secondary" size="xs" className="block">
-                        {update.acting}
-                      </Text>
-                    ) : update.result !== null ? (
-                      <Text tone="secondary" size="xs" className="block">
-                        {update.result.update_available
-                          ? `发现新版本 ${update.result.latest}`
-                          : `已是最新版本 ${update.result.current}`}
-                      </Text>
-                    ) : null}
-                    <Button
-                      variant={update.result?.update_available ? 'primary' : 'outline'}
-                      className="w-full min-h-[44px]"
-                      disabled={update.phase === 'checking' || update.acting !== null}
-                      onClick={() => {
-                        triggerHaptic('selection');
-                        if (update.result?.update_available) openUpdatePrompt();
-                        else void checkForUpdate();
-                      }}
-                    >
-                      {update.phase === 'checking'
-                        ? '正在检测…'
-                        : update.result?.update_available
-                          ? '立即更新'
-                          : '检查更新'}
-                    </Button>
-                  </div>
-                </div>
-              )}
+              {section === 'about' && <MobileAboutPanel sysInfo={sysInfo} />}
 
               {PREFIX_SETTINGS_SECTIONS.has(section) &&
                 (fields.length === 0 ? (

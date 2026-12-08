@@ -8,19 +8,23 @@
 //! 失败与「有更新」同等对待：网络不可达、限流、缺令牌都翻成中文原因与一句下一步
 //! 动作，调用方拿不到裸状态码；也不会因为一次请求失败就回「已是最新」的假结论。
 
+use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, Uri};
+use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 
-use super::super::gateway_http_response::{json_error, json_ok};
-use super::super::{BlockingClass, GatewayHttpState};
-use super::auth::authorize_request_async;
-use super::run_blocking;
+use super::super::gateway_http_response::{
+    close_if_unread_body, json_error, json_ok, request_head_bytes, request_may_have_body,
+};
+use super::super::{BlockingClass, GatewayHttpState, MAX_HEADER_BYTES};
+use super::{identify_route_async, run_blocking};
+use crate::infrastructure::gateway_kernel::GatewayKernelError;
 
 /// 仓库地址，取自构建期元数据（与桌面端同源，漂移不了）。
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
@@ -28,6 +32,18 @@ const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const API_ROOT: &str = "https://api.github.com";
 /// 单次查询的整体超时：比桌面端略宽，手机到家里的隧道本身就要多花几跳。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// GitHub 连接超时（大文件代理拉取复用）。
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// GitHub 响应头超时（大文件代理拉取复用）。
+const DOWNLOAD_RECV_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// GitHub 读数据空闲超时（大文件代理拉取复用）。
+const DOWNLOAD_RECV_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// 发布元数据缓存有效期：避免分块/Range 请求每块都重查 GitHub。
+const ASSET_CACHE_TTL: Duration = Duration::from_secs(60);
+/// 更新说明展示长度上限（字符数）。
+const RELEASE_NOTES_LIMIT: usize = 4000;
+/// 校验文件体积上限，避免异常响应体撑爆内存。
+const CHECKSUMS_MAX_BYTES: usize = 256 * 1024;
 /// 访问令牌候选变量名，按顺序取第一个非空值。
 const TOKEN_ENV_NAMES: [&str; 3] = ["AXON_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
@@ -53,6 +69,38 @@ pub(super) struct UpdateCheckDto {
     pub error: String,
     /// 失败时的下一步动作；成功时为空。
     pub hint: String,
+    /// 更新说明正文（截断后）。
+    #[serde(default)]
+    pub release_notes: String,
+    /// 匹配到的安装包文件名。
+    #[serde(default)]
+    pub asset_name: String,
+    /// 匹配到的安装包体积（字节）。
+    #[serde(default)]
+    pub asset_size: u64,
+    /// 匹配到的安装包期望 SHA-256（小写十六进制，缺失时为空）。
+    #[serde(default)]
+    pub asset_sha256: String,
+    /// 网关是否提供代理下载能力。
+    #[serde(default)]
+    pub proxy_available: bool,
+}
+
+/// 渠道安装包元数据（供网关代理下载复用）。
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedChannelAsset {
+    /// 远端版本号（tag_name 去掉可选 `v` 前缀）。
+    pub version: String,
+    /// 资产文件名。
+    pub asset_name: String,
+    /// 资产浏览器下载地址。
+    pub download_url: String,
+    /// GitHub API 资产地址（携带令牌时用于私有仓库下载）。
+    pub api_url: String,
+    /// 资产声明体积（字节）。
+    pub asset_size: u64,
+    /// 期望 SHA-256（64 位小写十六进制；缺失时为空）。
+    pub sha256: String,
 }
 
 /// 查询参数。
@@ -64,9 +112,9 @@ pub(super) struct UpdateCheckQuery {
     current: Option<String>,
 }
 
-/// 资产渠道。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Channel {
+/// `Channel` 对应的 Hash / Eq 派生用于元数据缓存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Channel {
     /// 桌面端：安装器与便携包。
     Desktop,
     /// 移动端：APK。
@@ -77,7 +125,7 @@ enum Channel {
 
 impl Channel {
     /// 解析渠道名；未知值按桌面端处理，不把客户端的一个拼写错误变成 400。
-    fn parse(raw: Option<&str>) -> Self {
+    pub(super) fn parse(raw: Option<&str>) -> Self {
         match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
             Some("mobile") | Some("android") | Some("app") => Self::Mobile,
             Some("cli") | Some("command") => Self::Cli,
@@ -96,16 +144,121 @@ impl Channel {
     }
 }
 
+/// 共享 GitHub API `ureq::Agent`（复用连接池，强制 HTTPS 与平台根证书）。
+pub(super) fn github_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        axon_rustls_provider::ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .https_only(true)
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
+}
+
+/// 共享 GitHub 大文件下载 `ureq::Agent`（空闲读超时 + 强制 HTTPS + 平台根证书）。
+pub(super) fn github_download_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        axon_rustls_provider::ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(DOWNLOAD_CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(DOWNLOAD_RECV_HEADER_TIMEOUT))
+            .timeout_per_read(Some(DOWNLOAD_RECV_IDLE_TIMEOUT))
+            .https_only(true)
+            .http_status_as_error(false)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
+}
+
+/// 校验出站 URL 仅允许 HTTPS 且落在受信任 GitHub 域名内。
+pub(super) fn is_trusted_github_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    host == "api.github.com" || host == "github.com" || host.ends_with(".githubusercontent.com")
+}
+
+/// 仅对 GitHub 主站 / API 域附带 Bearer Token。
+pub(super) fn is_github_auth_host(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    host == "api.github.com" || host == "github.com"
+}
+
+fn asset_cache() -> &'static Mutex<HashMap<Channel, (Instant, ResolvedChannelAsset)>> {
+    static CACHE: OnceLock<Mutex<HashMap<Channel, (Instant, ResolvedChannelAsset)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_resolved_asset(channel: Channel, asset: &ResolvedChannelAsset) {
+    let mut guard = asset_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.insert(channel, (Instant::now(), asset.clone()));
+}
+
+fn parse_update_check_query(raw_query: Option<&str>) -> UpdateCheckQuery {
+    let mut query = UpdateCheckQuery::default();
+    if let Some(raw) = raw_query {
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            match key.as_ref() {
+                "channel" => query.channel = Some(value.into_owned()),
+                "current" => query.current = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+    }
+    query
+}
+
 /// `GET /api/v1/update/check?channel=mobile&current=0.0.5`。
 pub(super) async fn update_check(
     State(state): State<Arc<GatewayHttpState>>,
-    Query(query): Query<UpdateCheckQuery>,
-    headers: HeaderMap,
-    uri: Uri,
+    request: Request,
 ) -> Response {
-    if !authorize_request_async(&state, &headers, &uri).await {
-        return json_error(401, "unauthorized");
+    let may_have_body = request_may_have_body(request.headers());
+    let permit = match state.context.try_acquire_connection() {
+        Ok(permit) => permit,
+        Err(GatewayKernelError::ConnectionLimitReached(_)) => {
+            return close_if_unread_body(json_error(429, "gateway_busy"), may_have_body);
+        }
+        Err(_) => {
+            return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
+        }
+    };
+    let (parts, _body) = request.into_parts();
+    if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
+    if parts.method != Method::GET {
+        return close_if_unread_body(json_error(405, "method_not_allowed"), may_have_body);
+    }
+    if let Err(response) = identify_route_async(&state, &parts.headers, &parts.uri).await {
+        return close_if_unread_body(response, may_have_body);
+    }
+
+    let query = parse_update_check_query(parts.uri.query());
     let channel = Channel::parse(query.channel.as_deref());
     let current = query
         .current
@@ -116,6 +269,7 @@ pub(super) async fn update_check(
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
     // 查询是阻塞 HTTP：放进读数池，不占 tokio IO 线程，也不和会话提交抢名额。
     run_blocking(&state, BlockingClass::Read, move || {
+        let _permit = permit;
         json_ok(&check_release(channel, &current))
     })
     .await
@@ -132,58 +286,17 @@ fn check_release(channel: Channel, current: &str) -> UpdateCheckDto {
         published_at: String::new(),
         error: String::new(),
         hint: String::new(),
+        release_notes: String::new(),
+        asset_name: String::new(),
+        asset_size: 0,
+        asset_sha256: String::new(),
+        proxy_available: false,
     };
-    let Some(repository) = repository_slug() else {
-        result.error = "构建元数据里没有仓库地址".to_owned();
-        result.hint = "请使用官方构建产物".to_owned();
-        return result;
-    };
-    let token = access_token();
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        // 非 2xx 也要把响应交回来：限流与重置时间都在响应头上，直接当异常抛出就
-        // 只剩一个状态码，讲不清「为什么失败、下一步做什么」。
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
-    let mut request = agent
-        .get(&format!("{API_ROOT}/repos/{repository}/releases/latest"))
-        .header("accept", "application/vnd.github+json")
-        .header("x-github-api-version", "2022-11-28")
-        .header("user-agent", "axon-daemon");
-    if let Some(secret) = token.as_deref() {
-        request = request.header("authorization", format!("Bearer {secret}"));
-    }
-    let mut response = match request.call() {
-        Ok(response) => response,
-        Err(error) => {
-            let (reason, hint) = transport_failure(&error);
+    let payload = match fetch_latest_release_payload() {
+        Ok(value) => value,
+        Err((reason, hint)) => {
             result.error = reason;
             result.hint = hint;
-            return result;
-        }
-    };
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let detail = response.body_mut().read_to_string().unwrap_or_default();
-        let (reason, hint) = status_failure(status, &detail, token.is_some());
-        result.error = reason;
-        result.hint = hint;
-        return result;
-    }
-    let body = match response.body_mut().read_to_string() {
-        Ok(text) => text,
-        Err(error) => {
-            result.error = format!("读取发布信息失败：{error}");
-            result.hint = "稍后重试".to_owned();
-            return result;
-        }
-    };
-    let payload: serde_json::Value = match serde_json::from_str(&body) {
-        Ok(value) => value,
-        Err(_) => {
-            result.error = "发布信息不是合法 JSON".to_owned();
-            result.hint = "稍后重试；持续失败说明接口返回被中间层改写".to_owned();
             return result;
         }
     };
@@ -202,25 +315,239 @@ fn check_release(channel: Channel, current: &str) -> UpdateCheckDto {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    result.download_url = payload
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|assets| {
-            assets
-                .iter()
-                .filter_map(|asset| {
-                    asset
-                        .get("browser_download_url")
-                        .and_then(serde_json::Value::as_str)
-                })
-                .find(|url| channel.accepts(url))
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
+    result.release_notes = truncate_notes(
+        payload
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default(),
+    );
     if !result.latest.is_empty() {
         result.update_available = is_newer(&result.latest, current);
     }
+    if let Some(asset) = select_channel_asset(&payload, channel, result.update_available) {
+        result.download_url = asset.download_url.clone();
+        result.asset_name = asset.asset_name.clone();
+        result.asset_size = asset.asset_size;
+        result.asset_sha256 = asset.sha256.clone();
+        result.proxy_available = true;
+        if result.update_available {
+            cache_resolved_asset(channel, &asset);
+        }
+    }
     result
+}
+
+/// 为网关代理下载解析最新发布的渠道资产（带进程内短期 TTL 缓存，避免逐块重查 GitHub）。
+pub(super) fn resolve_channel_asset(
+    channel: Channel,
+) -> Result<ResolvedChannelAsset, (u16, String)> {
+    {
+        let guard = asset_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_at, asset)) = guard.get(&channel)
+            && cached_at.elapsed() < ASSET_CACHE_TTL
+        {
+            return Ok(asset.clone());
+        }
+    }
+    let payload = fetch_latest_release_payload().map_err(|(reason, _)| (502, reason))?;
+    let asset = select_channel_asset(&payload, channel, true)
+        .ok_or_else(|| (404, "当前发布没有匹配渠道的安装包".to_owned()))?;
+    cache_resolved_asset(channel, &asset);
+    Ok(asset)
+}
+
+/// 发起 GitHub latest release 查询并返回解析后的 JSON。
+fn fetch_latest_release_payload() -> Result<serde_json::Value, (String, String)> {
+    let Some(repository) = repository_slug() else {
+        return Err((
+            "构建元数据里没有仓库地址".to_owned(),
+            "请使用官方构建产物".to_owned(),
+        ));
+    };
+    let token = access_token();
+    let mut request = github_agent()
+        .get(&format!("{API_ROOT}/repos/{repository}/releases/latest"))
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "axon-daemon");
+    if let Some(secret) = token.as_deref() {
+        request = request.header("authorization", format!("Bearer {secret}"));
+    }
+    let mut response = request.call().map_err(|error| transport_failure(&error))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let detail = response.body_mut().read_to_string().unwrap_or_default();
+        return Err(status_failure(status, &detail, token.is_some()));
+    }
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| (format!("读取发布信息失败：{error}"), "稍后重试".to_owned()))?;
+    serde_json::from_str(&body).map_err(|_| {
+        (
+            "发布信息不是合法 JSON".to_owned(),
+            "稍后重试；持续失败说明接口返回被中间层改写".to_owned(),
+        )
+    })
+}
+
+/// 从 release payload 中筛选目标渠道资产并按需补充 SHA256SUMS 摘要。
+fn select_channel_asset(
+    payload: &serde_json::Value,
+    channel: Channel,
+    resolve_checksum: bool,
+) -> Option<ResolvedChannelAsset> {
+    let tag = payload
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let version = tag.trim().trim_start_matches(['v', 'V']).to_owned();
+    let assets = payload
+        .get("assets")
+        .and_then(serde_json::Value::as_array)?;
+    let chosen = assets.iter().find_map(|asset| {
+        let url = asset
+            .get("browser_download_url")
+            .and_then(serde_json::Value::as_str)?;
+        if !channel.accepts(url) {
+            return None;
+        }
+        let name = asset
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let api_url = asset
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let size = asset
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        Some((name, url.to_owned(), api_url, size))
+    })?;
+    let sha256 = if resolve_checksum {
+        resolve_asset_sha256(assets, &chosen.0)
+    } else {
+        String::new()
+    };
+    Some(ResolvedChannelAsset {
+        version,
+        asset_name: chosen.0,
+        download_url: chosen.1,
+        api_url: chosen.2,
+        asset_size: chosen.3,
+        sha256,
+    })
+}
+
+/// 尝试从同次发布的 `SHA256SUMS` 或 `<name>.sha256` 读取期望摘要；失败不阻断检测。
+fn resolve_asset_sha256(assets: &[serde_json::Value], asset_name: &str) -> String {
+    if asset_name.is_empty() {
+        return String::new();
+    }
+    let token = access_token();
+    if let Some(sums_asset) = assets
+        .iter()
+        .find(|asset| asset.get("name").and_then(serde_json::Value::as_str) == Some("SHA256SUMS"))
+        && let Some(text) = fetch_small_asset_text(sums_asset, token.as_deref())
+        && let Some(hash) = parse_sha256_for_name(&text, asset_name)
+    {
+        return hash;
+    }
+    let single_name = format!("{asset_name}.sha256");
+    if let Some(single_asset) = assets.iter().find(|asset| {
+        asset.get("name").and_then(serde_json::Value::as_str) == Some(single_name.as_str())
+    }) && let Some(text) = fetch_small_asset_text(single_asset, token.as_deref())
+        && let Some(hash) = parse_single_sha256(&text)
+    {
+        return hash;
+    }
+    String::new()
+}
+
+/// 拉取小型文本资产（如 `SHA256SUMS`）。
+fn fetch_small_asset_text(asset: &serde_json::Value, token: Option<&str>) -> Option<String> {
+    let url = if token.is_some() {
+        asset
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                asset
+                    .get("browser_download_url")
+                    .and_then(serde_json::Value::as_str)
+            })
+    } else {
+        asset
+            .get("browser_download_url")
+            .and_then(serde_json::Value::as_str)
+    }?;
+    if !is_trusted_github_url(url) {
+        return None;
+    }
+    let mut request = github_agent().get(url).header("user-agent", "axon-daemon");
+    if let Some(secret) = token
+        && is_github_auth_host(url)
+    {
+        request = request
+            .header("accept", "application/octet-stream")
+            .header("authorization", format!("Bearer {secret}"));
+    }
+    let mut response = request.call().ok()?;
+    if !(200..300).contains(&response.status().as_u16()) {
+        return None;
+    }
+    let mut buf = Vec::new();
+    let mut limited =
+        std::io::Read::take(response.body_mut().as_reader(), CHECKSUMS_MAX_BYTES as u64);
+    std::io::Read::read_to_end(&mut limited, &mut buf).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+/// 解析 `SHA256SUMS` 中指定文件名的 64 位小写十六进制哈希。
+pub(super) fn parse_sha256_for_name(text: &str, target_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(raw_name) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let cleaned = raw_name.trim_start_matches('*').trim_start_matches("./");
+        let base = cleaned.rsplit(['/', '\\']).next().unwrap_or(cleaned);
+        if base == target_name && is_sha256_hex(hash) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// 解析单文件 `.sha256` 内容。
+fn parse_single_sha256(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?.trim();
+    is_sha256_hex(token).then(|| token.to_ascii_lowercase())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn truncate_notes(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= RELEASE_NOTES_LIMIT {
+        return trimmed.to_owned();
+    }
+    let prefix: String = trimmed.chars().take(RELEASE_NOTES_LIMIT).collect();
+    format!("{prefix}…")
 }
 
 /// `owner/name` 形态的仓库标识；构建元数据异常时返回 None。
@@ -238,9 +565,28 @@ fn repository_slug() -> Option<String> {
 ///
 /// 仓库是私有的，匿名请求读不到发布信息；凭据沿用配置相邻 `.env` 这条既有通道
 /// （与供应商密钥同源），调用方 shell 显式设置的同名变量优先。
-fn access_token() -> Option<String> {
+pub(super) fn access_token() -> Option<String> {
+    #[derive(Default)]
+    struct EnvFingerprint {
+        last: Option<(PathBuf, Option<SystemTime>, u64)>,
+    }
+    static ENV_FINGERPRINT: OnceLock<Mutex<EnvFingerprint>> = OnceLock::new();
     if let Some(path) = config_env_path() {
-        let _ = axon_config::load_provider_credentials_from_env_file(&path);
+        let meta = fs::metadata(&path).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mut guard = ENV_FINGERPRINT
+            .get_or_init(|| Mutex::new(EnvFingerprint::default()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = guard
+            .last
+            .as_ref()
+            .is_none_or(|(p, m, l)| p != &path || m != &modified || *l != len);
+        if changed {
+            let _ = axon_config::load_provider_credentials_from_env_file(&path);
+            guard.last = Some((path, modified, len));
+        }
     }
     TOKEN_ENV_NAMES
         .iter()
@@ -317,9 +663,9 @@ fn message_peek(detail: &str) -> String {
     trimmed.chars().take(80).collect()
 }
 
-/// 版本号拆成数字段与预发布标记；`v` 前缀不参与比较。
+/// 版本号拆成数字段与预发布标记；`v`/`V` 前缀不参与比较。
 fn split_version(tag: &str) -> (Vec<u64>, bool) {
-    let trimmed = tag.trim_start_matches('v');
+    let trimmed = tag.trim().trim_start_matches(['v', 'V']);
     let (core, prerelease) = match trimmed.split_once('-') {
         Some((core, _)) => (core, true),
         None => (trimmed, false),
@@ -346,58 +692,5 @@ fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Channel, is_newer, repository_slug, split_version};
-
-    #[test]
-    fn channel_selects_the_right_asset() {
-        assert!(Channel::Mobile.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-universal.apk"
-        ));
-        assert!(!Channel::Mobile.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-x64.msi"
-        ));
-        assert!(Channel::Desktop.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-x64.msi"
-        ));
-        assert!(Channel::Desktop.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-x64.zip"
-        ));
-        assert!(!Channel::Desktop.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-universal.apk"
-        ));
-        assert!(Channel::Cli.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/axon-0.0.6-linux-x64.tar.gz"
-        ));
-        // 大小写不该让匹配失手。
-        assert!(Channel::Mobile.accepts(
-            "https://github.com/axoncraft/axon/releases/download/v0.0.6/AXON-0.0.6-UNIVERSAL.APK"
-        ));
-    }
-
-    #[test]
-    fn channel_parsing_falls_back_to_desktop() {
-        assert_eq!(Channel::parse(Some("mobile")), Channel::Mobile);
-        assert_eq!(Channel::parse(Some(" Android ")), Channel::Mobile);
-        assert_eq!(Channel::parse(Some("cli")), Channel::Cli);
-        assert_eq!(Channel::parse(Some("desktop")), Channel::Desktop);
-        assert_eq!(Channel::parse(None), Channel::Desktop);
-        assert_eq!(Channel::parse(Some("nonsense")), Channel::Desktop);
-    }
-
-    #[test]
-    fn version_comparison_handles_tags_and_lengths() {
-        assert_eq!(split_version("v1.2.3").0, vec![1, 2, 3]);
-        assert!(is_newer("v0.2.0", "0.1.0"));
-        assert!(is_newer("1.0.1", "1.0"));
-        assert!(!is_newer("v0.1.0", "0.1.0"));
-        assert!(!is_newer("v0.0.9", "0.1.0"));
-        assert!(!is_newer("0.0.5-beta.1", "0.0.5"));
-    }
-
-    #[test]
-    fn repository_slug_comes_from_build_metadata() {
-        let slug = repository_slug().expect("工作区元数据应带仓库地址");
-        assert_eq!(slug, "axoncraft/axon");
-    }
-}
+#[path = "gateway_http_routes_update_tests.rs"]
+mod tests;
