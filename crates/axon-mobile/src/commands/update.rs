@@ -205,6 +205,7 @@ fn install_apk_android_status(
     path: &str,
 ) -> Result<MobileInstallOutcome, String> {
     use jni::objects::{JString, JValue};
+    use tauri::Manager;
 
     let updates_dir = app
         .path()
