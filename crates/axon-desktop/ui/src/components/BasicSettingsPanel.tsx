@@ -190,7 +190,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
       {/* 二级分区导航 */}
       <nav
         aria-label="设置分区"
-        className="w-[184px] shrink-0 p-2 space-y-0.5 bg-surface-sunken overflow-y-auto scroll-visible hairline-r border-border-hairline"
+        className="w-[152px] shrink-0 p-1.5 space-y-0.5 bg-surface-sunken overflow-y-auto scroll-visible hairline-r border-border-hairline"
       >
         {SETTINGS_SECTIONS.map((item) => {
           const Icon = item.icon;
