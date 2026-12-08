@@ -63,26 +63,26 @@ export const VoiceRecognitionSettings: React.FC<VoiceRecognitionSettingsProps> =
   const clampedSilence = normalizeEndSilenceMs(endSilenceMs || DEFAULT_END_SILENCE_MS);
   const issueParts: string[] = [];
   if (analysis.tooLongCount > 0) {
-    issueParts.push(`有 ${analysis.tooLongCount} 条超过 ${MAX_HOT_WORD_CHARS} 个字符已忽略`);
+    issueParts.push(`已忽略 ${analysis.tooLongCount} 个超长词（限 ${MAX_HOT_WORD_CHARS} 字）`);
   }
   if (analysis.overflowCount > 0) {
-    issueParts.push(`超出 ${MAX_HOT_WORDS} 条上限，末尾 ${analysis.overflowCount} 条不会保存`);
+    issueParts.push(`最多 ${MAX_HOT_WORDS} 个，末尾 ${analysis.overflowCount} 个不保存`);
   }
 
   return (
     <Panel className="px-3.5 py-3 space-y-3">
       <SectionHeading
         title="识别优化"
-        description="自动注入当前工作区术语与内置技术词；此处可进一步调节纠错、降噪、停顿与专属热词"
+        description="已自动识别项目术语，可按需微调"
       />
 
       <div className="space-y-3 pt-1 border-t border-border-hairline">
         <ToggleField
-          label="智能转写纠错"
-          description="利用前台快答模型修正同音错别字；听写与无前脑直投生效，双脑对话由前脑直接结合术语还原意图"
+          label="智能纠错"
+          description="自动修正同音字和错别字"
           control={
             <Switch
-              label="智能转写纠错"
+              label="智能纠错"
               checked={asrCorrection}
               disabled={busy}
               onChange={(next) => void onSavePatch({ asrCorrection: next })}
@@ -91,11 +91,11 @@ export const VoiceRecognitionSettings: React.FC<VoiceRecognitionSettingsProps> =
         />
 
         <ToggleField
-          label="服务端二次降噪"
-          description="采集端已开启系统降噪；仅在极度嘈杂环境下建议叠加本地神经降噪"
+          label="深度降噪"
+          description="嘈杂环境建议开启，日常默认已够用"
           control={
             <Switch
-              label="服务端二次降噪"
+              label="深度降噪"
               checked={uplinkDenoise}
               disabled={busy}
               onChange={(next) => void onSavePatch({ uplinkDenoise: next })}
@@ -112,16 +112,14 @@ export const VoiceRecognitionSettings: React.FC<VoiceRecognitionSettingsProps> =
         >
           <div className="min-w-0 space-y-0.5">
             <Text size="sm" className="block">
-              句末停顿阈值（ms）
+              停顿断句（ms）
             </Text>
-            {!compact && (
-              <Text size="xs" tone="secondary" className="block">
-                说话停顿超过该时长后自动定稿，默认 1100 ms（范围 400 到 3000）
-              </Text>
-            )}
+            <Text size="xs" tone="secondary" className="block">
+              停顿超过此时长自动断句，默认 1100 ms
+            </Text>
           </div>
           <NumberInput
-            label="句末停顿阈值"
+            label="停顿断句"
             value={clampedSilence}
             min={MIN_END_SILENCE_MS}
             max={MAX_END_SILENCE_MS}
@@ -143,7 +141,7 @@ export const VoiceRecognitionSettings: React.FC<VoiceRecognitionSettingsProps> =
               onChange={(event) => setHotWordsDraft(event.target.value)}
             />
             <Text size="xs" tone="secondary" className="block">
-              支持中英文逗号、顿号或换行分隔，单条 1 到 {MAX_HOT_WORD_CHARS} 字符、最多 {MAX_HOT_WORDS} 条
+              逗号、顿号或换行分隔，最多 {MAX_HOT_WORDS} 个
             </Text>
             {issueParts.length > 0 && (
               <Text size="xs" tone="warning" className="block">

@@ -284,7 +284,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
             <Text size="xs" tone="secondary" className="block">
               {frontSelection.staleCurrent
                 ? '当前值不在可用清单里（供应商已停用或模型已删除）'
-                : '语音快答与调度模型，留空跟随默认模型'}
+                : '负责语音快答，留空则用默认模型'}
             </Text>
           )}
           {compact && frontSelection.staleCurrent && (

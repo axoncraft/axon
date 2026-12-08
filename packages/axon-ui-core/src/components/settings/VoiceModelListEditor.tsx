@@ -6,7 +6,6 @@ import { Select } from '../ui/overlays';
 import { Chip, EmptyState, FormField, Panel, SectionHeading, Text } from '../ui/surfaces';
 import {
   EMPTY_VOICE_MODEL,
-  hasProtocolAsrTables,
   voiceModelIdPlaceholder,
   voiceRoleBadge,
   voiceRoleOptions,
@@ -100,14 +99,9 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
           <div className="divide-hairline divide-border-hairline">
             {models.map((model, index) => {
               const rowId = rowIds[index] ?? `voice-row-fallback-${index}`;
-              const hasTables = hasProtocolAsrTables(model, protocol);
-              const showAdvanced =
-                expandedAdvanced[rowId] === true ||
-                model.priority !== 0 ||
-                model.weight !== 1 ||
-                hasTables;
+              const showAdvanced = expandedAdvanced[rowId] === true;
               return (
-                <div key={rowId} className="px-3 py-3 space-y-2.5">
+                <div key={rowId} className="@container px-3 py-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <Text tone="secondary" size="xs" truncate className="min-w-0">
@@ -128,7 +122,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                     </Button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 @[480px]:grid-cols-2 gap-2">
                     <FormField label="类型">
                       <Select
                         label={`产品 ${index + 1} 类型`}
@@ -146,7 +140,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                         onChange={(event) => patch(index, { name: event.target.value })}
                       />
                     </FormField>
-                    <FormField label="产品 ID" className="col-span-2">
+                    <FormField label="产品 ID" className="col-span-1 @[480px]:col-span-2">
                       <Input
                         value={model.id}
                         disabled={disabled}
@@ -186,6 +180,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                       variant="ghost"
                       size="sm"
                       disabled={disabled}
+                      aria-expanded={showAdvanced}
                       onClick={() => toggleAdvanced(rowId)}
                     >
                       <ChevronDownIcon
@@ -195,7 +190,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                       高级设置
                     </Button>
                     {showAdvanced && (
-                      <div className="mt-2 grid grid-cols-2 gap-2">
+                      <div className="mt-2 grid grid-cols-1 @[480px]:grid-cols-2 gap-2">
                         <FormField label="优先级">
                           <NumberInput
                             label={`产品 ${index + 1} 优先级`}
@@ -223,7 +218,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                               <Input
                                 value={model.boostingTableId ?? ''}
                                 disabled={disabled}
-                                placeholder="可选，自学习平台热词表 ID"
+                                placeholder="可选，云端热词表 ID"
                                 onChange={(event) =>
                                   patch(index, { boostingTableId: event.target.value })
                                 }
@@ -233,7 +228,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                               <Input
                                 value={model.correctTableId ?? ''}
                                 disabled={disabled}
-                                placeholder="可选，云端替换纠错表 ID"
+                                placeholder="可选，云端替换词表 ID"
                                 onChange={(event) =>
                                   patch(index, { correctTableId: event.target.value })
                                 }
@@ -242,11 +237,11 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                           </>
                         )}
                         {model.role === 'asr' && protocol === 'dashscope' && (
-                          <FormField label="定制热词 ID" className="col-span-2">
+                          <FormField label="定制热词 ID" className="col-span-1 @[480px]:col-span-2">
                             <Input
                               value={model.vocabularyId ?? ''}
                               disabled={disabled}
-                              placeholder="可选，百炼定制热词 vocabulary_id"
+                              placeholder="可选，百炼热词 ID"
                               onChange={(event) =>
                                 patch(index, { vocabularyId: event.target.value })
                               }

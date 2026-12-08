@@ -31,7 +31,7 @@ export function voiceFrontModelOptions(
   const fallbackLabel =
     trimmedDefault.length > 0 ? `跟随默认（${trimmedDefault}）` : '跟随默认模型';
   const options: VoiceSelectOption[] = [
-    { value: '', label: fallbackLabel, hint: '低思考快答' },
+    { value: '', label: fallbackLabel, hint: '快速响应' },
     ...available.map((name) => ({ value: name, label: name })),
   ];
   const staleCurrent = trimmedCurrent.length > 0 && !available.includes(trimmedCurrent);
@@ -62,19 +62,19 @@ const PROTOCOL_META: Record<string, ProtocolMeta> = {
     label: '火山引擎',
     defaultBaseUrl: 'wss://openspeech.bytedance.com',
     defaultApiKeyEnv: 'ARK_KEY',
-    baseUrlHint: '填 wss:// 根域名自动匹配端点，勿填 https:// 地址',
+    baseUrlHint: '填 wss:// 根域名即可，勿填 https://',
   },
   dashscope: {
     label: '阿里百炼',
     defaultBaseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     defaultApiKeyEnv: 'DASHSCOPE_API_KEY',
-    baseUrlHint: '默认双向流式地址，可按需替换为自定义 wss:// 地址',
+    baseUrlHint: '默认已填好，可按需改为其他 wss:// 地址',
   },
 };
 
 const ROLE_LABELS: Record<string, { label: string; hint: string }> = {
-  asr: { label: 'ASR 识别', hint: '流式转写' },
-  tts: { label: 'TTS 合成', hint: '流式播报' },
+  asr: { label: 'ASR 识别', hint: '语音转文字' },
+  tts: { label: 'TTS 合成', hint: '文字转语音' },
 };
 
 /** 新建语音供应商的初始值（默认填入火山引擎接入基址与密钥变量名）。 */

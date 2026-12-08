@@ -117,12 +117,12 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({
           </div>
           {!compact && (
             <Text tone="secondary" size="xs" className="block">
-              指定录音麦克风，首次授权后显示设备名
+              选择麦克风，授权后显示名称
             </Text>
           )}
           {runtime?.available === false && (
             <Text size="xs" tone="danger" className="block">
-              配置供应商、ASR / TTS 产品与密钥后生效
+              需先配置下方供应商、产品和密钥
             </Text>
           )}
         </div>

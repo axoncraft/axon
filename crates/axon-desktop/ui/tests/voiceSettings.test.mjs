@@ -1,5 +1,9 @@
+import React from 'react';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { VoiceModelListEditor } from '../../../../packages/axon-ui-core/src/components/settings/VoiceModelListEditor.tsx';
+import { VoiceRecognitionSettings } from '../../../../packages/axon-ui-core/src/components/settings/VoiceRecognitionSettings.tsx';
 import {
   analyzeHotWordsInput,
   applyVoiceProtocolDefaults,
@@ -292,4 +296,74 @@ test('句末停顿阈值自动取整与钳制，且切换协议会清理异构 A
   assert.equal(submitted.models[0].boostingTableId, null);
   assert.equal(submitted.models[0].correctTableId, null);
   assert.equal(submitted.models[0].vocabularyId, 'vocab-3');
+});
+
+test('VoiceModelListEditor 高级设置默认折叠（即便 priority/weight/热词表为非默认值）', () => {
+  const models = [
+    {
+      ...EMPTY_VOICE_MODEL,
+      name: 'doubao-asr',
+      id: 'volc.seedasr.sauc.duration',
+      role: 'asr',
+      priority: 100,
+      weight: 2,
+      boostingTableId: 'boost-1',
+      correctTableId: 'correct-1',
+    },
+    {
+      ...EMPTY_VOICE_MODEL,
+      name: 'doubao-tts',
+      id: 'seed-tts-2.0',
+      role: 'tts',
+      voice: 'zh_female_cancan_uranus_bigtts',
+      priority: 100,
+      weight: 1,
+    },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(VoiceModelListEditor, {
+      protocol: 'volcengine-ark-multimodal',
+      models,
+      onChange: () => undefined,
+    }),
+  );
+
+  const advancedButtons =
+    html.match(/<button[^>]*aria-expanded="false"[^>]*>[\s\S]*?高级设置<\/button>/g) ?? [];
+  assert.equal(advancedButtons.length, 2);
+  assert.equal(html.includes('aria-expanded="true"'), false);
+  assert.equal(html.includes('优先级'), false);
+  assert.equal(html.includes('权重'), false);
+  assert.equal(html.includes('热词表 ID'), false);
+  assert.equal(html.includes('替换词表 ID'), false);
+});
+
+test('VoiceRecognitionSettings 文案口语化且兼顾移动端阅读', () => {
+  const forbiddenTerms = ['前脑', '双脑', '直投', '服务端', '采集端', '神经降噪', '阈值'];
+
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(
+      React.createElement(VoiceRecognitionSettings, {
+        asrCorrection: true,
+        uplinkDenoise: false,
+        endSilenceMs: 1100,
+        hotWords: [],
+        compact,
+        onSavePatch: () => undefined,
+      }),
+    );
+
+    assert.ok(html.includes('智能纠错'));
+    assert.ok(html.includes('自动修正同音字和错别字'));
+    assert.ok(html.includes('深度降噪'));
+    assert.ok(html.includes('嘈杂环境建议开启，日常默认已够用'));
+    assert.ok(html.includes('停顿断句（ms）'));
+    assert.ok(html.includes('停顿超过此时长自动断句，默认 1100 ms'));
+    assert.ok(html.includes('自定义热词'));
+    assert.ok(html.includes('逗号、顿号或换行分隔，最多 200 个'));
+
+    for (const term of forbiddenTerms) {
+      assert.equal(html.includes(term), false, `compact=${compact} 不应包含术语: ${term}`);
+    }
+  }
 });

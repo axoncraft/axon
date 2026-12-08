@@ -117,7 +117,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
       const nextDraft = toVoiceChannelInput(current);
       setDraft(nextDraft);
       setDraftModels(currentModels.map(toVoiceModelInput));
-      setAdvancedOpen(nextDraft.priority !== 0 || nextDraft.weight !== 1);
+      setAdvancedOpen(false);
     }
   }, [open, identity]);
 
@@ -275,7 +275,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
             <div className="col-span-1 @[480px]:col-span-2">
               <ToggleField
                 label="启用"
-                description="关闭后保留配置，但不参与调度"
+                description="关闭后暂停使用，配置仍会保留"
                 control={
                   <Switch
                     label="启用语音供应商"
@@ -292,6 +292,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
               variant="ghost"
               size="sm"
               disabled={busy}
+              aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((current) => !current)}
             >
               <ChevronDownIcon
