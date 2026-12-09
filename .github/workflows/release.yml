@@ -565,8 +565,9 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          # 只认 release 目录：debug 包自带 debug 签名，混进发布会让用户装到调试版。
-          SOURCE=$(find crates/axon-mobile/gen/android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
+          # Tauri 产物在 apk/universal/release/ 下，不能写死 apk/release；
+          # 用 *-release*.apk 兜住 release 包，同时排除 debug 包。
+          SOURCE=$(find crates/axon-mobile/gen/android/app/build/outputs/apk -name '*-release*.apk' -print -quit)
           if [ -z "${SOURCE}" ]; then
             echo "::error::没有找到 release APK 产物"
             exit 1
