@@ -148,21 +148,42 @@ fn session_list_query_uses_inbox_session_index_and_stays_within_budget() {
     let (rows, indexed_ms) = measure_session_list(&store);
     assert_eq!(rows, SESSIONS, "会话清单条数");
 
-    store
-        .with_read_connection(|connection| {
-            connection.execute_batch("DROP INDEX inbox_session_recent")
-        })
-        .expect("删除索引以取得基线");
-    let (_, baseline_ms) = measure_session_list(&store);
+    // 索引收益改用查询计划断言，不再依赖「删索引后的耗时对比」：planner 会按成本
+    // 在 `inbox_session_recent` 与 `inbox_session_kind_recent` 之间二选一，删掉前者
+    // 它会退到后者、耗时几乎不变；两条都删则退化成十亿级全表扫，根本跑不完。
+    let plan = session_index_plan(&store);
     println!(
-        "session_list sessions={SESSIONS} inbox_rows={} indexed={indexed_ms}ms baseline={baseline_ms}ms 门槛=30ms",
+        "session_list sessions={SESSIONS} inbox_rows={} indexed={indexed_ms}ms 门槛=30ms plan={plan}",
         SESSIONS * ROWS_PER_SESSION
     );
     assert!(indexed_ms < 30, "会话清单超出 30ms 门槛：{indexed_ms}ms");
     assert!(
-        indexed_ms.saturating_mul(3) < baseline_ms.max(1),
-        "索引必须带来数量级收益：indexed={indexed_ms}ms baseline={baseline_ms}ms"
+        plan.contains("inbox_session"),
+        "会话清单子查询必须命中 inbox_session_* 索引，实际计划：{plan}"
     );
+}
+
+/// 取「会话清单每行那条子查询」的查询计划，用于断言索引确实被命中。
+fn session_index_plan(store: &SqliteRuntimeStore) -> String {
+    store
+        .with_read_connection(|connection| {
+            let mut statement = connection.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT content FROM inbox
+                  WHERE session_id = 'plan-probe' AND kind = 'user_input'
+                  ORDER BY received_at_ms ASC, interaction_id ASC
+                  LIMIT 1",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut plan = String::new();
+            while let Some(row) = rows.next()? {
+                let line: String = row.get(3)?;
+                plan.push_str(&line);
+                plan.push('|');
+            }
+            Ok(plan)
+        })
+        .expect("读取查询计划")
 }
 
 #[test]

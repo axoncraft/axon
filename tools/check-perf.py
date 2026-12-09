@@ -241,6 +241,11 @@ def run_rust_measurement(command: list[str], pattern: str) -> tuple[float | None
     if match is None:
         if "running 0 tests" in output or "0 passed; 0 failed" in output:
             return None, "测量用例不存在（筛选后 0 个测试被执行，可能已改名或删除）"
+        tail = "\n".join(output.strip().splitlines()[-20:])
+        print(
+            f"[perf] 测量输出解析失败，命令：{' '.join(command)}\n{tail}",
+            file=sys.stderr,
+        )
         return None, f"读数解析失败（退出码 {completed.returncode}）"
     return float(match.group(1)), ""
 
