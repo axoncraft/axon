@@ -38,10 +38,8 @@ pub(crate) struct TurnTeardownScope {
 }
 
 impl TurnTeardownScope {
-    /// 主 turn：整轮结束，取消名下所有子代理、终止它的 shell 会话、释放它的终态作业。
-    ///
-    /// 终态作业的查询消费者随父 turn 一起消失（结果只经完成主动通知交付），
-    /// 立即释放能避免后台保留窗拖住本轮交付链路。
+    /// 主 turn：整轮结束，交还子代理登记（不取消仍在跑的）、释放终态作业；
+    /// shell 会话只在中断/失败时终止，正常完成留给会话回收器跨轮继续服务。
     pub(crate) fn primary(request: &RunRequest) -> Self {
         Self {
             subagent_cancel_tokens: Some(Arc::clone(&request.subagent_cancel_tokens)),
@@ -68,7 +66,11 @@ impl TurnTeardownScope {
                 TurnTerminalKind::Aborted => cancel_all_running_subagents(cancel_tokens),
             }
         }
-        if let Some(owner) = &self.shell_owner_session_id {
+        // Shell 会话只在中断/失败时随轮结束；正常完成不终止：
+        // 交互式会话是跨轮资产，空闲由会话回收器按 10 分钟兜底。
+        if terminal == TurnTerminalKind::Aborted
+            && let Some(owner) = &self.shell_owner_session_id
+        {
             axon_agent_runtime::ShellCommandToolRuntime::terminate_sessions_for_owner(owner);
         }
         if let Some(owner) = &self.terminal_job_owner_session_id {
@@ -143,16 +145,13 @@ fn cancel_all_running_subagents(cancel_tokens: &Arc<Mutex<HashMap<AgentPath, Run
     }
 }
 
-/// 父轮正常完成：不动子代理的执行令牌，只把登记交还。
+/// 父轮正常完成：不动子代理的执行令牌，也不摘登记。
 ///
+/// 子代理是独立工作单元，父轮收口后仍可能继续跑；登记必须留在表里，
+/// 后续 `job_kill` / 会话级显式终止才能按路径找到它。
 /// 条目由子代理自己的完成回写清理（`remove_execution_cancel_token` 只在条目仍
-/// 属于本次执行时移除），这里先摘下登记，免得同一条目继续挂在父轮作用域上。
-fn release_running_subagents(cancel_tokens: &Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>) {
-    let _ = std::mem::take(
-        &mut *cancel_tokens
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+/// 属于本次执行时移除），不摘不会泄漏。
+fn release_running_subagents(_cancel_tokens: &Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>) {
 }
 
 #[cfg(test)]
@@ -186,7 +185,11 @@ mod tests {
         release_running_subagents(&cancel_tokens);
 
         assert!(!token.is_cancelled(), "父轮正常完成不得中断在跑的子代理");
-        assert!(cancel_tokens.lock().unwrap().is_empty());
+        assert_eq!(
+            cancel_tokens.lock().unwrap().len(),
+            1,
+            "登记必须保留：父轮收口后 job_kill 仍要能按路径找到在跑的子代理"
+        );
     }
 
     /// 执行子会话不得按父轮的令牌表收尾：那会连带取消兄弟子代理。

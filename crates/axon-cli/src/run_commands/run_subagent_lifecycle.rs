@@ -15,6 +15,7 @@ use axon_protocol::wire::{
 };
 
 use super::run_progress::{RunLifecycleStatusView, RunProgressEventBus, RunProgressWireEvent};
+use super::run_stream_provider_progress::PARENT_RUN_CLOSED_REASON;
 use super::run_subagent_executor::{
     RunSubagentExecutionInput, RunSubagentExecutionOutput, RunSubagentExecutionStatus,
 };
@@ -31,6 +32,8 @@ static SUBAGENT_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 struct SubagentLifecyclePublishState {
     next_sequence: u64,
     terminal: bool,
+    /// 父 run 收口后是否已记录过首条丢弃告警。
+    closed_logged: bool,
 }
 
 #[derive(Clone)]
@@ -59,6 +62,7 @@ impl SubagentLifecyclePublisher {
             state: Arc::new(Mutex::new(SubagentLifecyclePublishState {
                 next_sequence: SUBAGENT_INITIAL_SEQUENCE,
                 terminal: false,
+                closed_logged: false,
             })),
         }
     }
@@ -110,6 +114,24 @@ impl SubagentLifecyclePublisher {
         match event_bus(event) {
             Ok(()) => Ok(true),
             Err(error) => {
+                if error == PARENT_RUN_CLOSED_REASON {
+                    // 父 run 收口后，父会话视图不再有实时消费者；这不是故障，也不是
+                    // 事件丢失：子代理仍在跑，后续进度与终态由作业通道（job_output /
+                    // 完成通知）与子代理自己的会话流呈报。终态补一条 INFO 事实便于核对，
+                    // 过程帧只留首条 debug 痕迹，不刷 WARNING。
+                    let message = format!(
+                        "[{SUBAGENT_PROJECTION_LOG_SCOPE}] 父 run 收口后子代理事件转由作业通道呈报 task_path={} run_id={} event_kind={event_kind} terminal={terminal}",
+                        self.task_path,
+                        self.run_id(),
+                    );
+                    if terminal {
+                        axon_logger::info(&message);
+                    } else if !state.closed_logged {
+                        state.closed_logged = true;
+                        axon_logger::debug(&message);
+                    }
+                    return Ok(true);
+                }
                 if terminal {
                     state.terminal = false;
                 }

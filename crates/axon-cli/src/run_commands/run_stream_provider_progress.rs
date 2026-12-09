@@ -21,6 +21,13 @@ use super::{CliRunResult, RunAgentIdentity, RunCommand, RunProgressOptions, RunS
 const LIVE_PROJECTION_FAILURE_EXIT_CODE: u8 = 1;
 const LIVE_PROJECTION_FAILURE_PREFIX: &str = "Daemon 实时事件持久化失败";
 const LIVE_PROJECTION_WORKER_PANIC: &str = "Daemon 实时投影批处理 worker 异常退出";
+/// 父 run 收口后子代理事件的通道状态原因。
+///
+/// 子代理的生命周期可以长于父 run：父 run 收口时发送端被摘除，此后每条尾随事件
+/// 都会命中这个原因。它只表示父会话视图不再接收；事件不丢，由作业通道与子代理
+/// 自己的会话流继续呈报。
+pub(super) const PARENT_RUN_CLOSED_REASON: &str =
+    "父 run 已收口，子代理事件转由作业通道呈报";
 
 /// 执行 Provider turn，并把实时事件交给有界批处理 worker。
 pub(super) fn run_with_progress(
@@ -73,7 +80,7 @@ pub(super) fn run_with_progress(
                 };
                 // 子代理进度总线闭包持有的发送端会随后台作业的终端保留窗（5 分钟）
                 // 存活，令事件 worker 的 Disconnected 迟迟不到、runner 被迫等满保留窗。
-                // 改为可摘取发送端：父 run 收口时立即摘除，尾随进度事件显式丢弃并留痕。
+                // 改为可摘取发送端：父 run 收口时立即摘除，尾随事件转由作业通道呈报。
                 let bus_sender_cell: Arc<Mutex<Option<Arc<StreamFrameSender>>>> =
                     Arc::new(Mutex::new(Some(Arc::clone(&frames))));
                 let bus_cell_for_closure = Arc::clone(&bus_sender_cell);
@@ -85,7 +92,7 @@ pub(super) fn run_with_progress(
                             .clone();
                         match frames {
                             Some(frames) => frames.send(event.event),
-                            None => Err("父 run 已收口，尾随子代理进度事件已丢弃".to_owned()),
+                            None => Err(PARENT_RUN_CLOSED_REASON.to_owned()),
                         }
                     }));
                 // 问答事件与子代理进度共用同一条实时通道：进程级问答宿主按车道身份把
