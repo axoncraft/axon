@@ -1,6 +1,7 @@
 //! FreshWindow replacement history 的稳定上下文重装与 token 计量。
 
 use super::WINDOW_ROLLOVER_CHECKPOINT_PREFIX;
+use super::skeleton::{TurnSkeleton, collect_recent_turn_skeletons};
 #[cfg(test)]
 use crate::agent_model_tool_history::normalize_provider_history;
 use crate::{
@@ -61,6 +62,7 @@ impl FreshWindowContext {
 fn rollover_note_text(
     digest: Option<&str>,
     last_reply: Option<&str>,
+    recent_turns: &[TurnSkeleton],
     recent_locators: &[String],
 ) -> String {
     let mut text = String::from(
@@ -82,12 +84,27 @@ fn rollover_note_text(
         );
         text.push_str(&truncate_reply(reply));
     }
+    append_recent_turn_skeletons(&mut text, recent_turns);
     if let Some(digest) = digest.map(str::trim).filter(|value| !value.is_empty()) {
         text.push_str("\n换窗前最近的动作（运行时回执，按时间先后）：\n");
         text.push_str(digest);
     }
     append_recent_locators(&mut text, recent_locators);
     text
+}
+
+/// 追加最近已完成轮次骨架：用户诉求、结论与已折叠的工具定位符，已是单行且有总量硬限。
+fn append_recent_turn_skeletons(text: &mut String, recent_turns: &[TurnSkeleton]) {
+    if recent_turns.is_empty() {
+        return;
+    }
+    text.push_str(
+        "\n最近已完成轮次骨架（旧到新，只供接续判断；需要原文用 builtin.history_search_contents 回读，已访问文件按路径与行区间 builtin.read_file）：",
+    );
+    for turn in recent_turns {
+        text.push('\n');
+        text.push_str(&turn.text);
+    }
 }
 
 /// 换窗说明中附带的最近工具定位符总字符上限，避免定位符本身膨胀新窗口基线。
@@ -272,15 +289,25 @@ pub(super) fn build_fresh_window_history_from_normalized(
      * 恒定下发而不是「有动作才发」：最后几步恰好都是便签写入与换窗请求时动作段为空，
      * 但路线仍是新窗口唯一拿得到的交接说明，不能跟着一起消失。
      */
+    let recent_turns = collect_recent_turn_skeletons(provider_messages);
+    // 骨架里已经列过的定位符不再在「已访问」段重复一遍。
     let recent_locators = crate::tool_result_compactor::collect_recent_tool_locators(
         provider_messages,
         ROLLOVER_RECENT_LOCATORS_LIMIT,
-    );
+    )
+    .into_iter()
+    .filter(|locator| {
+        !recent_turns
+            .iter()
+            .any(|turn| turn.locators.contains(locator))
+    })
+    .collect::<Vec<_>>();
     messages.push(AgentModelMessage::runtime_note(
         AgentRuntimeNoteKind::RolloverDigest,
         rollover_note_text(
             rollover_digest,
             last_assistant_reply(provider_messages),
+            &recent_turns,
             &recent_locators,
         ),
     ));

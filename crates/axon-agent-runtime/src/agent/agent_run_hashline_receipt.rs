@@ -4,7 +4,7 @@ use crate::{
     AgentRunToolReceiptProjection, HASHLINE_REPAIR_WARNING_PREFIX, ProviderToolCall,
     agent_run_model_tools::agent_run_model_tool_diagnostics::{
         apply_patch_diagnostics_clusters, apply_patch_diagnostics_summary,
-        post_apply_diagnostics_errors,
+        post_apply_diagnostics_errors, post_apply_diagnostics_overview,
     },
 };
 
@@ -48,6 +48,7 @@ pub fn agent_run_edit_tool_receipt(
     let diagnostics_summary = apply_patch_diagnostics_summary(&input.lsp);
     let diagnostics_clusters = apply_patch_diagnostics_clusters(&diagnostics_summary);
     let post_apply_diagnostics_errors = post_apply_diagnostics_errors(&diagnostics_clusters);
+    let post_apply_diagnostics_overview = post_apply_diagnostics_overview(&diagnostics_clusters);
     let next_actions = edit_next_actions(
         &input.files,
         &post_apply_diagnostics_errors,
@@ -65,6 +66,7 @@ pub fn agent_run_edit_tool_receipt(
         "diagnosticsSummary": diagnostics_summary,
         "diagnosticsClusters": diagnostics_clusters,
         "postApplyDiagnosticsErrors": post_apply_diagnostics_errors,
+        "postApplyDiagnosticsOverview": post_apply_diagnostics_overview,
         "lsp": input.lsp,
         "nextActions": next_actions,
     });

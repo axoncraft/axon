@@ -2,6 +2,20 @@ use super::{canonical_checkpoint, policy};
 use crate::insert_then_compress::WindowRolloverPolicyRuntime;
 use crate::{AgentModelMessage, AgentModelMessageKind};
 
+/// 换窗说明（低权威运行态 note）之外的消息正文。
+///
+/// 更早轮次只允许以骨架形式出现在换窗说明里，不得再作为独立的 user/assistant 消息回到窗口。
+fn contents_outside_digest(messages: &[AgentModelMessage]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter(|message| {
+            message.kind
+                != AgentModelMessageKind::RuntimeNote(crate::AgentRuntimeNoteKind::RolloverDigest)
+        })
+        .map(|message| message.content.as_str())
+        .collect()
+}
+
 #[test]
 fn compaction_preserves_stable_prefix_and_reloads_active_turn_context() {
     let mut runtime = WindowRolloverPolicyRuntime::new(policy(4_000));
@@ -113,12 +127,16 @@ fn fresh_window_keeps_injected_context_and_stops_at_assistant_boundary() {
         contents.contains(&"本轮问题"),
         "当前用户请求必须在：{contents:?}"
     );
-    for leaked in ["上一轮问题", "旧轮环境"] {
-        assert!(
-            !contents.iter().any(|content| content.contains(leaked)),
-            "{leaked} 属于更早的 turn，不得被带入新窗口：{contents:?}"
-        );
-    }
+    assert!(
+        !contents_outside_digest(&rebuilt.messages)
+            .iter()
+            .any(|content| content.contains("上一轮问题")),
+        "上一轮问题只能以骨架出现在换窗说明里，不得作为独立消息回到窗口：{contents:?}"
+    );
+    assert!(
+        !contents.iter().any(|content| content.contains("旧轮环境")),
+        "旧轮环境块不得被带入新窗口：{contents:?}"
+    );
 
     /*
      * 最后一条回复按新契约只出现在换窗说明的「最后一条回复」段里，不能再作为独立消息
@@ -139,6 +157,13 @@ fn fresh_window_keeps_injected_context_and_stops_at_assistant_boundary() {
             .content
             .contains("上一轮回答"),
         "最后一条回复必须出现在换窗说明里：{}",
+        rebuilt.messages[digest_index].content
+    );
+    assert!(
+        rebuilt.messages[digest_index]
+            .content
+            .contains("用户：上一轮问题"),
+        "最近已完成轮次的骨架必须带上用户诉求：{}",
         rebuilt.messages[digest_index].content
     );
     let tail = &rebuilt.messages[digest_index + 1..];
@@ -203,8 +228,14 @@ fn fresh_window_can_still_answer_the_decision_made_before_rollover() {
         "新窗口必须带上交接摘要标记：{window_text}"
     );
     assert!(
-        !window_text.contains("先看长日志"),
-        "更早的 turn 不得被搬进新窗口：{window_text}"
+        !contents_outside_digest(&rebuilt.messages)
+            .iter()
+            .any(|content| content.contains("先看长日志")),
+        "更早的 turn 只能以骨架出现在换窗说明里，不得作为独立消息搬进新窗口：{window_text}"
+    );
+    assert!(
+        window_text.contains("用户：先看长日志"),
+        "换窗说明必须带上最近已完成轮次的骨架：{window_text}"
     );
     let read_back =
         NotesStore::read_file(session_dir, "checkpoint.md", None, None).expect("回读工作便签");
@@ -368,11 +399,15 @@ fn fresh_window_preserves_recent_tool_locators_without_leaking_prior_user_prompt
     assert!(digest.content.contains("10-85"));
     assert!(!digest.content.contains("builtin.notes_write_file"));
     assert!(
-        rebuilt
-            .messages
+        contents_outside_digest(&rebuilt.messages)
             .iter()
-            .all(|message| !message.content.contains("上一轮排查任务")),
-        "上一轮用户消息不得泄露进新窗口"
+            .all(|content| !content.contains("上一轮排查任务")),
+        "上一轮用户消息只能以骨架出现在换窗说明里，不得作为独立消息回到窗口"
+    );
+    assert!(
+        digest.content.contains("用户：上一轮排查任务"),
+        "换窗说明必须带上最近已完成轮次的骨架：{}",
+        digest.content
     );
 }
 

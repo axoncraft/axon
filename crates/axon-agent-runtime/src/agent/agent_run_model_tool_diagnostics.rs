@@ -80,6 +80,15 @@ pub(crate) fn apply_patch_diagnostics_clusters(
 
 const POST_APPLY_DIAGNOSTICS_MAX_ERRORS: usize = 5;
 
+/// 严重度为 error（或未标注严重度）的诊断簇。
+fn is_error_cluster(diagnostic: &serde_json::Value) -> bool {
+    diagnostic
+        .get("severity")
+        .and_then(serde_json::Value::as_i64)
+        .is_none_or(|severity| severity == 1)
+}
+
+/// 编辑落盘后供模型修复的 error 诊断：只保留前 `POST_APPLY_DIAGNOSTICS_MAX_ERRORS` 个簇。
 pub(crate) fn post_apply_diagnostics_errors(
     diagnostics_clusters: &serde_json::Value,
 ) -> serde_json::Value {
@@ -87,16 +96,36 @@ pub(crate) fn post_apply_diagnostics_errors(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|diagnostic| {
-            diagnostic
-                .get("severity")
-                .and_then(serde_json::Value::as_i64)
-                .is_none_or(|severity| severity == 1)
-        })
+        .filter(|diagnostic| is_error_cluster(diagnostic))
         .take(POST_APPLY_DIAGNOSTICS_MAX_ERRORS)
         .cloned()
         .collect::<Vec<_>>();
     serde_json::json!(errors)
+}
+
+/// 截断概览：让模型知道前 5 个 error 簇之外还剩多少，而不必携带全部诊断。
+pub(crate) fn post_apply_diagnostics_overview(
+    diagnostics_clusters: &serde_json::Value,
+) -> serde_json::Value {
+    let clusters = diagnostics_clusters
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let error_clusters = clusters
+        .iter()
+        .filter(|diagnostic| is_error_cluster(diagnostic))
+        .collect::<Vec<_>>();
+    let error_diagnostics = error_clusters
+        .iter()
+        .filter_map(|cluster| cluster.get("count").and_then(serde_json::Value::as_u64))
+        .sum::<u64>();
+    let shown = error_clusters.len().min(POST_APPLY_DIAGNOSTICS_MAX_ERRORS);
+    serde_json::json!({
+        "errorClusters": error_clusters.len(),
+        "errorDiagnostics": error_diagnostics,
+        "shownErrorClusters": shown,
+        "truncatedErrorClusters": error_clusters.len() - shown,
+        "otherSeverityClusters": clusters.len() - error_clusters.len(),
+    })
 }
 
 fn diagnostic_cluster_key(diagnostic: &serde_json::Value) -> String {
@@ -209,5 +238,36 @@ mod tests {
         assert_eq!(items.len(), 5);
         assert_eq!(items[0]["message"], "err-1");
         assert_eq!(items[4]["message"], "err-5");
+    }
+
+    #[test]
+    fn post_apply_diagnostics_overview_reports_truncated_error_clusters() {
+        let input = json!([
+            { "severity": 2, "count": 9 },
+            { "severity": 1, "count": 2 },
+            { "severity": 1, "count": 1 },
+            { "severity": 1, "count": 1 },
+            { "severity": 1, "count": 4 },
+            { "severity": 1, "count": 1 },
+            { "severity": 1, "count": 3 },
+            { "severity": 1, "count": 1 }
+        ]);
+
+        let overview = super::post_apply_diagnostics_overview(&input);
+
+        assert_eq!(overview["errorClusters"], 7);
+        assert_eq!(overview["errorDiagnostics"], 13);
+        assert_eq!(overview["shownErrorClusters"], 5);
+        assert_eq!(overview["truncatedErrorClusters"], 2);
+        assert_eq!(overview["otherSeverityClusters"], 1);
+    }
+
+    #[test]
+    fn post_apply_diagnostics_overview_is_zeroed_without_diagnostics() {
+        let overview = super::post_apply_diagnostics_overview(&json!([]));
+
+        assert_eq!(overview["errorClusters"], 0);
+        assert_eq!(overview["truncatedErrorClusters"], 0);
+        assert_eq!(overview["otherSeverityClusters"], 0);
     }
 }

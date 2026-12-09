@@ -350,7 +350,7 @@ pub fn agent_run_tool_receipt_write_scan(
         if metadata
             .get("postApplyDiagnosticsErrors")
             .and_then(serde_json::Value::as_array)
-            .is_some()
+            .is_some_and(|errors| !errors.is_empty())
         {
             post_apply_diagnostics_errors_detected = true;
         }

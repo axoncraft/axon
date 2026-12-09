@@ -681,7 +681,7 @@ fn provider_visible_edit_metadata_keeps_diff_hashline_and_clusters() {
     assert!(meta.get("diagnosticsSummary").is_none());
     assert!(meta["lsp"].get("documents").is_none());
     assert_eq!(meta["lsp"]["status"], "scheduled");
-    assert_eq!(meta["diagnosticsClusters"][0]["code"], "E0425");
+    assert!(meta.get("diagnosticsClusters").is_none());
     assert_eq!(meta["postApplyDiagnosticsErrors"][0]["code"], "E0425");
     assert_eq!(meta["files"][0]["diff"], "@@\n-old\n+new");
     assert_eq!(meta["files"][0]["hashline"]["header"], "[src/lib.rs#H2]");

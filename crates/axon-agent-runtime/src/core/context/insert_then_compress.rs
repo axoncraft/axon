@@ -29,6 +29,8 @@ mod digest;
 mod notice;
 #[path = "post_turn_compact.rs"]
 mod post_turn_compact;
+#[path = "rollover_turn_skeleton.rs"]
+mod skeleton;
 use completion::{
     CompactionCompletionContext, CompactionFailureMetrics, complete_compaction,
     compression_failed_event,

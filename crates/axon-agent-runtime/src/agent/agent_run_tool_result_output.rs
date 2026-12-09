@@ -401,7 +401,12 @@ fn strip_mcp_metadata(object: &mut serde_json::Map<String, serde_json::Value>, s
 }
 
 fn strip_edit_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
-    remove_metadata_keys(object, &["summary", "diagnosticsSummary"]);
+    // 模型只看前 5 个 error 簇（postApplyDiagnosticsErrors）与截断概览；全量簇留给界面与审计，
+    // 不进 Provider 可见回执，避免一次大范围编辑把成百上千条诊断灌进上下文。
+    remove_metadata_keys(
+        object,
+        &["summary", "diagnosticsSummary", "diagnosticsClusters"],
+    );
     if let Some(lsp) = object
         .get_mut("lsp")
         .and_then(serde_json::Value::as_object_mut)
