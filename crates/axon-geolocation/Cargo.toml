@@ -49,8 +49,8 @@ objc2-foundation = { version = "0.3.2", optional = true, default-features = fals
 path = "src/lib.rs"
 doctest = false
 
-# 仅 macOS CoreLocation 适配需要调用 objc2 FFI；Windows (WinRT)、Linux (D-Bus) 与
-# 全部坐标纠偏、反 IP 漂移过滤、逆地理编码模块均为 100% 安全 Rust 代码。
+# 仅 macOS CoreLocation 适配需要调用 objc2 FFI；在 native/mod.rs 上以局部 #[allow(unsafe_code)]
+# 收口，其余全部模块与 Windows / Linux 适配器在编译期严格保持零 unsafe。
 [lints.rust]
 missing_docs = "warn"
-unsafe_code = "allow"
+unsafe_code = "deny"

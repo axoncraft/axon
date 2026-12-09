@@ -128,6 +128,8 @@ struct ThreadSpawnNodeRecord {
     created_at_ms: u64,
     last_task_message: Option<String>,
     status_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
     ended_at_ms: Option<u64>,
 }
 
@@ -144,6 +146,7 @@ impl ThreadSpawnNodeRecord {
         node.agent_path = self.agent_path;
         node.last_task_message = self.last_task_message;
         node.status_snapshot = self.status_snapshot;
+        node.role = self.role;
         node.ended_at_ms = self.ended_at_ms;
         node.is_root = self.is_root;
         node
@@ -163,6 +166,7 @@ impl From<ThreadSpawnNode> for ThreadSpawnNodeRecord {
             created_at_ms: node.created_at_ms,
             last_task_message: node.last_task_message,
             status_snapshot: node.status_snapshot,
+            role: node.role,
             ended_at_ms: node.ended_at_ms,
         }
     }
@@ -361,6 +365,7 @@ mod tests {
                     .with_agent_path("/root"),
                 ThreadSpawnNode::new(2, "review".into(), "E:/zbg".into(), 1, Some(1), now)
                     .with_agent_path("/root/review")
+                    .with_role(Some("read_only".to_owned()))
                     .with_last_task_message(Some("审查当前改动".to_owned())),
                 ThreadSpawnNode::new(3, "security".into(), "E:/zbg".into(), 2, Some(2), now)
                     .with_agent_path("/root/review/security"),
@@ -397,6 +402,10 @@ mod tests {
                 .map(|agent| agent.agent_name.as_str())
                 .collect::<Vec<_>>(),
             ["/root", "/root/review", "/root/review/security"]
+        );
+        assert!(runtime.is_read_only_agent(&crate::AgentPath::parse("/root/review").unwrap()));
+        assert!(
+            !runtime.is_read_only_agent(&crate::AgentPath::parse("/root/review/security").unwrap())
         );
         assert_eq!(
             runtime.status(&crate::AgentPath::parse("/root/build").unwrap()),

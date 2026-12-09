@@ -89,6 +89,12 @@ pub enum ThreadEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         affect_sequence: Vec<String>,
     },
+    /// 本轮在模型上下文中已折叠为单行定位符的工具回执集合。
+    ToolResultsFolded {
+        /// 已折叠的 `provider_call_id` 列表。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        call_ids: Vec<String>,
+    },
     /// 恢复 thread。
     ThreadResumed,
     /// 安装压缩后的上下文历史。

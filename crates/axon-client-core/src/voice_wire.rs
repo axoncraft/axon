@@ -31,6 +31,7 @@ pub(super) struct StartFrameParams<'a> {
     pub submit: bool,
     pub model: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
+    pub client_location: Option<&'a crate::location::ClientLocationSubmission>,
 }
 
 /// `start` 首帧：字段与 PROTOCOL 2.1 一一对应。
@@ -44,6 +45,7 @@ pub(super) fn start_frame(params: StartFrameParams<'_>) -> String {
         submit,
         model,
         reasoning_effort,
+        client_location,
     } = params;
     let mut payload = serde_json::json!({
         "type": "start",
@@ -73,6 +75,11 @@ pub(super) fn start_frame(params: StartFrameParams<'_>) -> String {
         .filter(|value| !value.is_empty())
     {
         payload["reasoningEffort"] = serde_json::Value::String(effort.to_owned());
+    }
+    if let Some(location) = client_location
+        && let Ok(encoded) = serde_json::to_value(location)
+    {
+        payload["clientLocation"] = encoded;
     }
     payload.to_string()
 }

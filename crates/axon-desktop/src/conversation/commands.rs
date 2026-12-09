@@ -36,7 +36,7 @@ pub fn conversation_submit(
     reasoning_effort: Option<String>,
 ) -> Result<SubmissionReceipt, String> {
     let client_location = crate::location::capture_for_message_send();
-    submit::submit_message_with_location(
+    let receipt = submit::submit_message_with_location(
         &workspace_id,
         session_id.as_deref(),
         &destination,
@@ -44,8 +44,10 @@ pub fn conversation_submit(
         attachments.as_deref().unwrap_or_default(),
         model.as_deref(),
         reasoning_effort.as_deref(),
-        client_location,
-    )
+        client_location.clone(),
+    )?;
+    crate::location::schedule_backfill_after_submit(client_location.as_ref());
+    Ok(receipt)
 }
 
 /// Tauri IPC 命令：提交待决提问的答案。

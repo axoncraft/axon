@@ -315,6 +315,16 @@ fn stable_prompt_defines_tool_and_workplace_boundaries() {
         "无匹配时必须给出终止判据，避免模型反复重试"
     );
     assert!(
+        tool_usage_guidance.contains("在同一轮一次性并发发出多条只读工具调用"),
+        "互不依赖的只读检索必须提示并行批处理"
+    );
+    assert!(
+        tool_usage_guidance.contains("用 `offset` 与 `limit` 精准切片"),
+        "读取大文件必须提示先搜索定位再精准切片"
+    );
+    assert!(tool_usage_guidance.contains("`builtin.read_file` 的 `files` 数组"));
+    assert!(tool_usage_guidance.contains("`builtin.spawn_agent(..., read_only: true)`"));
+    assert!(
             tool_usage_guidance.contains(
                 "`grep`、`rg`、`diff`、`test`、`cmp`、`git diff --quiet` 等命令返回非零通常代表“无匹配”或“判断为假”"
             ),
@@ -429,6 +439,27 @@ fn context_window_guidance_matches_notes_and_history_protocol() {
     assert!(guidance.contains("builtin.history_list_items"));
     assert!(guidance.contains("builtin.history_search_contents"));
     assert!(guidance.contains("[id: "));
+    assert!(guidance.contains("# Task State"));
+    for heading in [
+        "## 1. 当前目标",
+        "## 2. 用户明确要求",
+        "## 3. 已确认事实",
+        "## 4. 关键决策",
+        "## 5. 已完成工作",
+        "## 6. 当前状态",
+        "## 7. 未解决问题",
+        "## 8. 关键细节",
+        "## 9. 下一步",
+        "## 10. 原始记录索引",
+    ] {
+        assert!(
+            guidance.contains(heading),
+            "换窗指引必须包含 10 节标题 {heading}：{guidance}"
+        );
+    }
+    assert!(guidance.contains("区分事实与推测"));
+    assert!(guidance.contains("精确数据"));
+    assert!(guidance.contains("可追溯性"));
     assert!(guidance.contains("<memory_window_protocol>"));
     assert!(guidance.contains("严禁向用户提及"));
     assert!(guidance.contains("未写入会被系统直接拦截"));

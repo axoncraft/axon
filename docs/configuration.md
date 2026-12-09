@@ -78,7 +78,7 @@ Axon 使用以下用户级目录布局：
 | `models[].id` | 字符串 | 非空字符串 | `""` |
 | `models[].provider` | 字符串 | 已配置 Provider 的 `name` | `""` |
 | `models[].context_window` | 无符号整数 | 非 embedding 模型必须 `> 0`；embedding 模型可为 `0` | `128000` |
-| `models[].max_output_tokens` | 无符号整数 | `> 0` 或省略 | `128000` |
+| `models[].max_output_tokens` | 无符号整数 | `> 0` 或省略 | `32768` |
 | `models[].supports_vision` | 布尔值 | `true`、`false` | `true` |
 | `models[].supports_embedding` | 布尔值 | `true`、`false` | `false` |
 | `models[].embedding_dimension` | 无符号整数 | embedding 模型必须 `> 0`，其他模型必须为 `0` | `0` |
@@ -353,7 +353,7 @@ Provider streaming 的 WebSocket 当前只适用于 OpenAI Responses（`protocol
 
 `[[models]]` 只描述模型如何连接 provider，以及模型是否支持视觉或 embedding；不要在 `[[models]]` 内配置 `tier`、`reasoning_effort`、`service_tier`、`reasoning_summary` 或 `supports_tools`。
 
-`max_output_tokens` 可省略，默认值为 `128000`；需要覆盖模型输出能力时可显式配置大于 `0` 的值。
+`max_output_tokens` 可省略，默认值为 `32768`；需要覆盖模型输出能力时可显式配置大于 `0` 的值。实际发送到上游以及用于自动压缩输出预留时，都会收敛到 `min(max_output_tokens, context_window / 4)`（当 `context_window` 为 `0` 时不裁剪）。
 
 ### 自动上下文压缩
 

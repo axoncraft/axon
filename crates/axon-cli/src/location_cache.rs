@@ -32,9 +32,51 @@ const CAPABILITY_PROBE_TTL_MS: u64 = 5 * 60 * 1_000;
 
 static LOCATION_RUNTIME: OnceLock<Mutex<LocationRuntimeState>> = OnceLock::new();
 static PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static ENV_FINGERPRINT: OnceLock<Mutex<EnvFingerprintCache>> = OnceLock::new();
 static LAST_PERSISTED_REVISION: AtomicU64 = AtomicU64::new(0);
 static DAEMON_CAPTURE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static L2_IN_FLIGHT: OnceLock<(Mutex<HashSet<String>>, Condvar)> = OnceLock::new();
+
+type EnvStatFingerprint = Option<(Option<std::time::SystemTime>, u64)>;
+
+#[derive(Default)]
+struct EnvFingerprintCache {
+    recorded: Option<(PathBuf, EnvStatFingerprint)>,
+}
+
+fn env_fingerprint_lock() -> &'static Mutex<EnvFingerprintCache> {
+    ENV_FINGERPRINT.get_or_init(|| Mutex::new(EnvFingerprintCache::default()))
+}
+
+fn read_env_stat_fingerprint(env_path: &Path) -> EnvStatFingerprint {
+    fs::metadata(env_path)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()))
+}
+
+/// 按 `.env` 文件路径、修改时间与字节长度判断是否需要重新解析磁盘凭据文件。
+pub(crate) fn should_reload_env_file(env_path: &Path, force: bool) -> bool {
+    if force {
+        return true;
+    }
+    let current = read_env_stat_fingerprint(env_path);
+    let guard = env_fingerprint_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match guard.recorded.as_ref() {
+        Some((recorded_path, recorded_fp)) => recorded_path != env_path || *recorded_fp != current,
+        None => true,
+    }
+}
+
+/// 记录本次已读取并同步到进程内凭据仓的 `.env` 文件指纹。
+pub(crate) fn record_env_file_loaded(env_path: &Path) {
+    let fp = read_env_stat_fingerprint(env_path);
+    let mut guard = env_fingerprint_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.recorded = Some((env_path.to_path_buf(), fp));
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,16 +225,14 @@ fn load_l2_cache(runtime_root: &Path) -> HashMap<String, L2CacheEntry> {
 }
 
 fn write_l2_snapshot(runtime_root: &Path, entries: &HashMap<String, L2CacheEntry>) -> bool {
-    let Ok(serialized) = serde_json::to_string_pretty(entries) else {
+    let Ok(serialized) = serde_json::to_vec(entries) else {
         return false;
     };
     if let Err(error) = fs::create_dir_all(runtime_root) {
         axon_logger::warning(&format!("location_cache_dir_failed: {error}"));
         return false;
     }
-    if let Err(error) =
-        replace_file_atomically(&cache_file_path(runtime_root), serialized.as_bytes())
-    {
+    if let Err(error) = replace_file_atomically(&cache_file_path(runtime_root), &serialized) {
         axon_logger::warning(&format!("location_cache_write_failed: {error:?}"));
         return false;
     }
@@ -217,6 +257,17 @@ pub(crate) fn persist_l2_cache_with_revision(
     } else {
         false
     }
+}
+
+/// 后台异步落盘 L2 空间网格快照，避免文件 fsync 阻塞当前回合关键路径。
+pub(crate) fn persist_l2_cache_async(
+    runtime_root: PathBuf,
+    entries: HashMap<String, L2CacheEntry>,
+    revision: u64,
+) {
+    std::thread::spawn(move || {
+        let _ = persist_l2_cache_with_revision(&runtime_root, &entries, revision);
+    });
 }
 
 /// 直接写入 L2 空间网格快照（供测试预置缓存调用）。
@@ -258,8 +309,8 @@ pub(crate) fn lookup_l2(
         guard.l2_revision = guard.l2_revision.saturating_add(1);
         (guard.l2_entries.clone(), guard.l2_revision)
     };
-    // 锁释放后再执行磁盘 fsync，并按递增版本号阻止旧快照倒写。
-    persist_l2_cache_with_revision(runtime_root, &evicted_snapshot, revision);
+    // 锁释放后交由后台线程按递增版本号原子落盘，避免阻塞当前读取路径。
+    persist_l2_cache_async(runtime_root.to_path_buf(), evicted_snapshot, revision);
     None
 }
 
@@ -299,7 +350,7 @@ pub(crate) fn insert_l2(
         guard.l2_revision = guard.l2_revision.saturating_add(1);
         (guard.l2_entries.clone(), guard.l2_revision)
     };
-    persist_l2_cache_with_revision(runtime_root, &snapshot, revision);
+    persist_l2_cache_async(runtime_root.to_path_buf(), snapshot, revision);
 }
 
 pub(crate) fn read_daemon_l1_if_fresh(
@@ -316,6 +367,16 @@ pub(crate) fn read_daemon_l1_if_fresh(
     } else {
         None
     }
+}
+
+/// 读取仍处于 24 小时 TTL 内的网关坐标，供切换地图服务商时直接复用、免去重采硬件定位。
+pub(crate) fn read_daemon_l1_coords_if_fresh(
+    runtime_root: &Path,
+    now_ms: u64,
+) -> Option<GeoCoordinates> {
+    let guard = lock_state(runtime_root);
+    let cached = guard.daemon_l1.as_ref()?;
+    (now_ms.saturating_sub(cached.captured_at_ms) <= DAEMON_L1_TTL_MS).then_some(cached.coords)
 }
 
 pub(crate) fn is_daemon_in_failure_backoff(runtime_root: &Path, now_ms: u64) -> bool {
@@ -418,6 +479,11 @@ pub(crate) fn invalidate_daemon_backoff_and_capability() {
     guard.daemon_failure_until_ms = None;
     guard.last_daemon_note = None;
     guard.capability_cache = None;
+    drop(guard);
+    let mut env_guard = env_fingerprint_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    env_guard.recorded = None;
 }
 
 #[cfg(test)]

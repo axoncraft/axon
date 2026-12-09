@@ -8,11 +8,11 @@ pub mod model;
 pub mod ports;
 
 pub use application::{
-    AgentTurnExecutor, ContinuationResult, ORIGIN_CHANNEL_GOAL, ORIGIN_CHANNEL_KEY,
-    PRIMARY_TURN_ACTION_KIND, ProviderToolEnvironment, ProviderTurnRequest, ProviderTurnResult,
-    ProviderTurnRunner, RuntimeProfile, RuntimeProfileSelector, SnapshotChunker,
-    TerminalAccounting, TerminalFailureOwner, TurnContextProfile, TurnOrigin, TurnProfile,
-    wire_event_to_runtime_event,
+    AgentTurnExecutor, ContinuationResult, ORIGIN_CHANNEL_CRON, ORIGIN_CHANNEL_GOAL,
+    ORIGIN_CHANNEL_KEY, ORIGIN_CHANNEL_SESSION_TITLE, PRIMARY_TURN_ACTION_KIND,
+    ProviderToolEnvironment, ProviderTurnRequest, ProviderTurnResult, ProviderTurnRunner,
+    RuntimeProfile, RuntimeProfileSelector, SnapshotChunker, TerminalAccounting,
+    TerminalFailureOwner, TurnContextProfile, TurnOrigin, TurnProfile, wire_event_to_runtime_event,
 };
 pub use model::{
     ActionExecutionRequest, NextExecutionRequest, RuntimeEvent, SessionExecutionContext,

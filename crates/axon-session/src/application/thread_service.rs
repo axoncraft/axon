@@ -324,6 +324,7 @@ where
         mut detail: ThreadDetail,
     ) -> Result<(), String> {
         detail.compacted_history = Some(command.compaction);
+        detail.folded_tool_call_ids.clear();
         detail.thread.updated_at_ms = command.recorded_at_ms;
         let checkpoint = ThreadEventRecord {
             schema_version: THREAD_EVENT_SCHEMA_VERSION,

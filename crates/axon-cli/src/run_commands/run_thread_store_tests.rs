@@ -631,6 +631,7 @@ fn session_record(user: &str, assistant: &str, at_ms: u64) -> RunSessionRecord {
         ttft_ms: None,
         generation_speed_tps: None,
         injected_context_messages: Vec::new(),
+        folded_tool_call_ids: Vec::new(),
     }
 }
 

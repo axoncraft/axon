@@ -196,10 +196,27 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
                 [],
             )
             .expect("写一行待保留数据");
-        // 回到 15 版本并删掉本轮新增的表：等价于升级前的存量库。
+        // 回到 15 版本并还原至升级前的表与列状态：等价于升级前的存量库。
         connection
             .execute_batch(
-                "DROP TABLE projection_state; DROP TABLE projection_log_identity; \
+                "DROP INDEX IF EXISTS inbox_session_kind_recent; \
+                 DROP INDEX IF EXISTS inbox_claimable_recent; \
+                 DROP TABLE projection_state; \
+                 DROP TABLE projection_log_identity; \
+                 DROP TABLE session_plan; \
+                 DROP TABLE session_job; \
+                 DROP TABLE projection_epoch; \
+                 ALTER TABLE sessions DROP COLUMN title_locked; \
+                 ALTER TABLE inbox DROP COLUMN kind; \
+                 ALTER TABLE inbox DROP COLUMN title; \
+                 ALTER TABLE inbox DROP COLUMN notify_status; \
+                 ALTER TABLE inbox DROP COLUMN icon; \
+                 ALTER TABLE inbox DROP COLUMN wake; \
+                 ALTER TABLE inbox DROP COLUMN correlation_key; \
+                 ALTER TABLE inbox DROP COLUMN expires_at_ms; \
+                 ALTER TABLE inbox DROP COLUMN payload_json; \
+                 ALTER TABLE inbox DROP COLUMN dismissed_at_ms; \
+                 ALTER TABLE inbox DROP COLUMN client_location_json; \
                  PRAGMA user_version = 15;",
             )
             .expect("构造旧版本库");
@@ -223,8 +240,13 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
         })
         .expect("读对照版本");
     assert_eq!(version, fresh_version, "迁移后版本号必须推进到当前版本");
-    // 本轮新增的三张表必须真的建出来：只推进版本号而没建表，读侧会在第一次查询时炸。
-    for table in ["session_plan", "session_job", "projection_epoch"] {
+    // 新增表与逐级增量列必须全部建出，确保跨多版本升级完整闭环。
+    for table in [
+        "projection_log_identity",
+        "session_plan",
+        "session_job",
+        "projection_epoch",
+    ] {
         let exists: i64 = migrated
             .with_read_connection(|connection| {
                 connection.query_row(
@@ -235,6 +257,21 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
             })
             .expect("读表清单");
         assert_eq!(exists, 1, "迁移必须建出 {table}");
+    }
+    for (table, column) in [
+        ("sessions", "title_locked"),
+        ("inbox", "client_location_json"),
+    ] {
+        let has_col: i64 = migrated
+            .with_read_connection(|connection| {
+                connection.query_row(
+                    &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"),
+                    [column],
+                    |row| row.get(0),
+                )
+            })
+            .expect("读表列信息");
+        assert_eq!(has_col, 1, "迁移必须补齐 {table}.{column}");
     }
     let kept: i64 = migrated
         .with_read_connection(|connection| {
@@ -302,6 +339,7 @@ fn version_20_database_migrates_client_location_column_and_round_trips() {
         cached_address: Some("上海市浦东新区陆家嘴街道".to_owned()),
         cached_provider: Some("tencent".to_owned()),
         client_kind: Some("desktop".to_owned()),
+        local_loopback: None,
     });
     assert!(migrated.append(&record).expect("写入").inserted);
     let loaded = migrated
@@ -309,4 +347,49 @@ fn version_20_database_migrates_client_location_column_and_round_trips() {
         .expect("读取")
         .expect("记录应存在");
     assert_eq!(loaded.client_location, record.client_location);
+}
+
+#[test]
+fn version_19_database_migrates_across_multiple_steps_to_v21() {
+    let directory = axon_test_support::test_temp_dir();
+    let db_path = directory.path().join("runtime.sqlite3");
+    let store = SqliteRuntimeStore::new(&db_path);
+    store.initialize().expect("建库");
+    let control = store.path().to_path_buf();
+    drop(store);
+    {
+        let connection = rusqlite::Connection::open(&control).expect("打开控制面库");
+        connection
+            .execute_batch(
+                "ALTER TABLE sessions DROP COLUMN title_locked; \
+                 ALTER TABLE inbox DROP COLUMN client_location_json; \
+                 PRAGMA user_version = 19;",
+            )
+            .expect("构造 v19 库");
+    }
+
+    let migrated = SqliteRuntimeStore::new(&db_path);
+    migrated.initialize().expect("v19 必须跨多步升级到 v21");
+    let version: i64 = migrated
+        .with_read_connection(|connection| {
+            connection.query_row("PRAGMA user_version", [], |row| row.get(0))
+        })
+        .expect("读版本");
+    assert_eq!(version, 21);
+
+    for (table, column) in [
+        ("sessions", "title_locked"),
+        ("inbox", "client_location_json"),
+    ] {
+        let has_col: i64 = migrated
+            .with_read_connection(|connection| {
+                connection.query_row(
+                    &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"),
+                    [column],
+                    |row| row.get(0),
+                )
+            })
+            .expect("读表列信息");
+        assert_eq!(has_col, 1, "v19 -> v21 必须补齐 {table}.{column}");
+    }
 }

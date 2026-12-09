@@ -596,6 +596,7 @@ fn tool_lifecycle_turn_events_share_receipt_part_id() {
             event
         }],
         max_tokens_truncated: false,
+        folded_tool_call_ids: Vec::new(),
     };
 
     let events = tool_lifecycle_turn_events(&report);
@@ -614,4 +615,24 @@ fn tool_lifecycle_turn_events_share_receipt_part_id() {
     assert_eq!(tool_events[1].part_id, tool_events[0].part_id);
     assert_eq!(tool_events[0].recorded_at_ms, 9_750);
     assert_eq!(tool_events[1].recorded_at_ms, 10_000);
+}
+
+#[test]
+fn effective_compaction_reservations_scale_for_smaller_context_windows() {
+    let cases = [
+        (1_000_000_u64, None, 32_768_u64, 65_536_u64, 800_000_u64),
+        (1_000_000, Some(128_000), 128_000, 65_536, 800_000),
+        (160_000, None, 32_768, 16_000, 111_232),
+        (128_000, None, 32_000, 12_800, 83_200),
+        (128_000, Some(16_384), 16_384, 12_800, 98_816),
+    ];
+    for (window, configured, expected_output, expected_headroom, expected_trigger) in cases {
+        let (output, headroom) = effective_compaction_reservations(window, configured);
+        assert_eq!(output, expected_output, "window={window}");
+        assert_eq!(headroom, expected_headroom, "window={window}");
+        let policy = CompressionPolicy::for_window_budget(window, 0.8, output, headroom)
+            .expect("预留不得撑爆窗口")
+            .expect("非零窗口应生成压缩策略");
+        assert_eq!(policy.trigger_tokens, expected_trigger, "window={window}");
+    }
 }

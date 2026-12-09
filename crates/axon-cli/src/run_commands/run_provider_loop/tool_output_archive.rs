@@ -1,9 +1,8 @@
 //! Provider turn 工具结果的完整输出归档。
 
 use axon_agent_runtime::{
-    AgentRunToolOutputPolicy, AgentRunToolResultReceipt, CONTENT_ARCHIVE_RESULT_STREAM,
-    ContentArchiveRuntime, agent_run_tool_result_archive_text,
-    agent_run_tool_result_receipt_from_facts, agent_run_tool_result_requires_archive,
+    AgentRunToolOutputPolicy, CONTENT_ARCHIVE_RESULT_STREAM, ContentArchiveRuntime,
+    agent_run_tool_result_archive_text, agent_run_tool_result_receipt_from_facts,
     tool_output_source_trace_from_dispatch_name,
 };
 
@@ -16,6 +15,9 @@ const TOOL_OUTPUT_ARCHIVE_FAILURE_SUMMARY: &str = "工具完整输出归档失�
 const TOOL_OUTPUT_ARCHIVE_FAILED_METADATA_KEY: &str = "archiveFailed";
 const TOOL_OUTPUT_ARCHIVE_MISSING_REF_ERROR: &str = "归档未生成 OutputRef";
 const TOOL_OUTPUT_METADATA_OBJECT_ERROR: &str = "工具回执 metadata 必须是对象";
+/// 超过该字符数的非超限工具摘要顺手写入归档，保留原文供模型当轮阅读并供后续折叠引用。
+const TOOL_RESULT_SHADOW_ARCHIVE_MIN_CHARS: usize = 512;
+const READ_FILE_TOOL_NAME: &str = "builtin.read_file";
 
 pub(super) fn archive_oversized_tool_receipts(
     request: &RunRequest,
@@ -27,33 +29,71 @@ pub(super) fn archive_oversized_tool_receipts(
             continue;
         }
         let runtime_receipt = agent_run_tool_result_receipt_from_facts(receipt);
-        if !agent_run_tool_result_requires_archive(&runtime_receipt, output_policy) {
+        let archive_text = agent_run_tool_result_archive_text(&runtime_receipt);
+        if archive_text.len() > output_policy.max_output_bytes() {
+            if let Err(error) =
+                archive_oversized_tool_receipt(request, receipt, &archive_text, output_policy)
+            {
+                block_tool_receipt_for_archive_failure(receipt, &error);
+            }
             continue;
         }
-        if let Err(error) =
-            archive_oversized_tool_receipt(request, receipt, &runtime_receipt, output_policy)
+        if receipt.tool_name != READ_FILE_TOOL_NAME
+            && receipt.summary.chars().count() > TOOL_RESULT_SHADOW_ARCHIVE_MIN_CHARS
+            && let Err(error) = shadow_archive_medium_tool_receipt(request, receipt, &archive_text)
         {
-            block_tool_receipt_for_archive_failure(receipt, &error);
+            axon_logger::warning(&format!(
+                "中等工具输出影子归档跳过（不影响主流程）: call_id={} error={error}",
+                receipt.provider_call_id
+            ));
         }
     }
+}
+
+fn shadow_archive_medium_tool_receipt(
+    request: &RunRequest,
+    receipt: &mut RunToolReceipt,
+    archive_text: &str,
+) -> Result<(), String> {
+    if receipt
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_object())
+    {
+        return Err(TOOL_OUTPUT_METADATA_OBJECT_ERROR.to_owned());
+    }
+    let archive_root = crate::runtime_paths::runtime_axon_data_path_static(&request.config_path)
+        .map_err(ToOwned::to_owned)?;
+    let source_trace = tool_output_source_trace_from_dispatch_name(&receipt.tool_name);
+    let archived = ContentArchiveRuntime::default()
+        .archive_text_shadow(
+            &archive_root,
+            CONTENT_ARCHIVE_RESULT_STREAM,
+            archive_text,
+            &source_trace,
+        )
+        .map_err(|error| error.to_string())?;
+    let output_ref = archived
+        .output_ref
+        .ok_or_else(|| TOOL_OUTPUT_ARCHIVE_MISSING_REF_ERROR.to_owned())?;
+    attach_archived_tool_output(receipt, output_ref, &archive_root)
 }
 
 fn archive_oversized_tool_receipt(
     request: &RunRequest,
     receipt: &mut RunToolReceipt,
-    runtime_receipt: &AgentRunToolResultReceipt,
+    archive_text: &str,
     output_policy: AgentRunToolOutputPolicy,
 ) -> Result<(), String> {
     let archive_root = crate::runtime_paths::runtime_axon_data_path_static(&request.config_path)
         .map_err(ToOwned::to_owned)?;
-    let archive_text = agent_run_tool_result_archive_text(runtime_receipt);
     let preview = bounded_bytes_preview(&receipt.summary, output_policy.max_output_bytes());
     let source_trace = tool_output_source_trace_from_dispatch_name(&receipt.tool_name);
     let archived = ContentArchiveRuntime::default()
         .archive_text_with_preview(
             &archive_root,
             CONTENT_ARCHIVE_RESULT_STREAM,
-            &archive_text,
+            archive_text,
             &source_trace,
             &preview,
             true,

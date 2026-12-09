@@ -25,10 +25,17 @@ pub(super) struct WsEventRequest {
     /// 客户端显式指定的本轮推理强度；与 HTTP 信封同语义。
     #[serde(default)]
     reasoning_effort: Option<String>,
+    /// 客户端按需采集并上报的地理位置（强制抹除客户端自报的回环标志）。
+    #[serde(default)]
+    client_location: Option<axon_domain::ClientLocationPayload>,
 }
 
 impl WsEventRequest {
     pub(super) fn into_event(self) -> ExternalEventEnvelope {
+        let client_location = self.client_location.map(|mut loc| {
+            loc.local_loopback = None;
+            loc
+        });
         ExternalEventEnvelope {
             client: None,
             source_channel: self.source_channel,
@@ -48,7 +55,7 @@ impl WsEventRequest {
             model: self.model,
             reasoning_effort: self.reasoning_effort,
             voice: false,
-            client_location: None,
+            client_location,
         }
     }
 }

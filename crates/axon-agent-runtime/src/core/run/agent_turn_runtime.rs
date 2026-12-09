@@ -21,6 +21,8 @@ mod provider_retry;
 mod request_window;
 #[path = "agent_turn_runtime/tool_failure_loop_guard.rs"]
 mod tool_failure_loop_guard;
+#[path = "agent_turn_runtime/tool_fold_guard.rs"]
+mod tool_fold_guard;
 
 #[cfg(test)]
 #[path = "agent_turn_runtime/agent_turn_runtime_test_support.rs"]
@@ -28,6 +30,7 @@ mod test_support;
 
 use provider_retry::*;
 use tool_failure_loop_guard::ToolLoopGuard;
+use tool_fold_guard::InTurnToolFoldGuard;
 
 mod turn_id_serde {
     use axon_domain::TurnId;
@@ -101,6 +104,8 @@ pub struct AgentTurnRuntimeReport<TReceipt> {
     /// 结束，也不能把「这一轮曾被预算掐断」这一事实抹掉，否则终态与退出原因
     /// 会随最后一步的运气而漂移。
     pub max_tokens_truncated: bool,
+    /// 本轮内已被折叠成单行定位符的工具回执 `call_id` 列表。
+    pub folded_tool_call_ids: Vec<String>,
 }
 
 /// 当前 turn 在安全边界吸收运行中用户输入的来源。
@@ -198,6 +203,7 @@ impl AgentTurnRuntime {
         // 模型每次迭代都会再次命中同一个请求，于是一轮 turn 内无限换窗（真机实测
         // 两分钟换了 42 个窗口）。第一次兑现后该标记置位，后续只走自动策略。
         let mut requested_rollover_honored = false;
+        let mut tool_fold_guard = InTurnToolFoldGuard::default();
         // 守卫的独立去重标记：与预算提醒的 `reminder_emitted` 无关，
         // 共享标记会让其中一方被另一方静默吞掉（设计 §6.3）。
         let mut pre_final_guard_emitted = false;
@@ -259,7 +265,24 @@ impl AgentTurnRuntime {
                  * 读数对应的是上一次请求，本轮新增的工具输出还没被它覆盖，漏掉这段会在
                  * 真正快溢出时不换窗，而 ContextOverflow 不会被重试或压缩，只会直接失败。
                  */
-                let compression_reading = current_context_tokens.and(estimated_context_tokens);
+                let mut compression_reading = current_context_tokens.and(estimated_context_tokens);
+                if !explicit_rollover
+                    && compression_reading
+                        .is_some_and(|tokens| tokens >= active.runtime.policy.trigger_tokens / 2)
+                    && !active
+                        .runtime
+                        .should_compress(&messages, compression_reading)
+                    && tool_fold_guard.maybe_fold(
+                        &mut messages,
+                        turn_index,
+                        active.runtime.policy.trigger_tokens,
+                    )
+                {
+                    request_input.server_conversation_state_ref = None;
+                    current_context_tokens = None;
+                    provider_accounted_message_count = None;
+                    compression_reading = None;
+                }
                 let compression_outcome = if explicit_rollover {
                     active.maybe_compress_requested(
                         &mut messages,
@@ -278,6 +301,7 @@ impl AgentTurnRuntime {
                 match compression_outcome {
                     CompressionOutcome::Compressed => {
                         request_input.server_conversation_state_ref = None;
+                        tool_fold_guard.reset_after_rollover();
                         window_changed = true;
                         window_replaced = true;
                         // 窗口已真的被替换：本轮的溢出重试已经兑现。
@@ -535,6 +559,7 @@ impl AgentTurnRuntime {
                         ),
                         CompressionOutcome::Compressed
                     ) {
+                        tool_fold_guard.reset_after_rollover();
                         publish_active_window_best_effort(active, &mut idle_history);
                     }
                 }
@@ -556,6 +581,7 @@ impl AgentTurnRuntime {
                     turn_reports,
                     turn_events,
                     max_tokens_truncated,
+                    folded_tool_call_ids: tool_fold_guard.into_folded_call_ids(),
                 });
             }
             match execute_tools(&report, &final_messages, turn_id)? {
@@ -631,6 +657,7 @@ impl AgentTurnRuntime {
                         turn_reports,
                         turn_events,
                         max_tokens_truncated,
+                        folded_tool_call_ids: tool_fold_guard.into_folded_call_ids(),
                     });
                 }
             }

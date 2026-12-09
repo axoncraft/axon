@@ -276,22 +276,13 @@ fn mirror_session_to_thread_inner(
                 )
                 .map(|()| None)
         }
-        Ok(None) => service
-            .start_thread(
-                &root,
-                StartThreadCommand {
-                    thread_id: record.thread_id.clone(),
-                    session_root_id: record.thread_id.clone(),
-                    parent_thread_id: record.parent_thread_id.clone(),
-                    forked_from_thread_id: None,
-                    source: ThreadSource::CliRun,
-                    ephemeral: false,
-                    settings: settings_from_record(record),
-                    created_at_ms: record.created_at_ms,
-                    turn,
-                },
-            )
-            .map(|()| None),
+        Ok(None) => mirror_turn::mirror_new_thread_completed_turn(
+            &service,
+            &root,
+            record,
+            turn,
+            settings_from_record(record),
+        ),
         // 读不出来不是「不存在」：向上报，由调用方重试，绝不重置已有历史。
         Err(error) => Err(error),
     }

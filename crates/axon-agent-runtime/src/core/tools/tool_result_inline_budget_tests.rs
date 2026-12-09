@@ -314,3 +314,34 @@ fn history_clip_is_replayable_and_idempotent() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn medium_tool_output_over_512_chars_is_shadow_archived_without_truncating_inline_summary() {
+    let root = test_root("shadow-archive-medium");
+    let text = "line-item-data;".repeat(70);
+    assert!(text.chars().count() > 512);
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(search_tool())
+        .expect("测试工具注册应成功");
+
+    let result = registry
+        .materialize_output_with_archive_root(
+            "builtin",
+            "search",
+            &ToolOutput { text: text.clone() },
+            None,
+            Some(&root),
+        )
+        .expect("中等长度结果应正常物化");
+
+    assert!(!result.metadata.truncated);
+    assert_eq!(result.summary, text);
+    assert_eq!(result.inline_output.as_deref(), Some(text.as_str()));
+    let output_ref = result.output_ref.expect("超过 512 字符应生成 OutputRef");
+    let read_back = ContentArchiveRuntime::default()
+        .read_output(&root, &output_ref)
+        .expect("影子归档应可完整读回");
+    assert_eq!(read_back, text.as_bytes());
+    let _ = std::fs::remove_dir_all(root);
+}

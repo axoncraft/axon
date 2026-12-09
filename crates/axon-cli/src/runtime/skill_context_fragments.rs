@@ -23,7 +23,7 @@ impl AvailableSkillsDeveloperFragment {
 
 impl PromptFragment for AvailableSkillsDeveloperFragment {
     fn metadata(&self) -> PromptFragmentMetadata {
-        PromptFragmentMetadata::dynamic_developer()
+        PromptFragmentMetadata::stable_developer()
     }
 
     fn markers(&self) -> (&'static str, &'static str) {

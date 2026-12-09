@@ -213,16 +213,19 @@ pub fn gateway_health() -> MobileGatewayHealthDto {
     }
     let target = endpoint::http_base();
     match gateway::probe_raw_with_timeout("/workspaces", REMOTE_HEALTH_TIMEOUT) {
-        Ok((status, _)) if (200..300).contains(&status) => MobileGatewayHealthDto {
-            connected: true,
-            available: true,
-            consecutive_failures: 0,
-            listening: true,
-            responding: true,
-            target,
-            reason: "远程网关已连接，运行态数据可用".to_owned(),
-            actions: Vec::new(),
-        },
+        Ok((status, _)) if (200..300).contains(&status) => {
+            crate::commands::location::prewarm_status_async();
+            MobileGatewayHealthDto {
+                connected: true,
+                available: true,
+                consecutive_failures: 0,
+                listening: true,
+                responding: true,
+                target,
+                reason: "远程网关已连接，运行态数据可用".to_owned(),
+                actions: Vec::new(),
+            }
+        }
         Ok((401 | 403, _)) => MobileGatewayHealthDto {
             connected: false,
             available: false,

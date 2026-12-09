@@ -287,7 +287,7 @@ Hashline 头的 apply_patch 噪声剥离：方括号头里混入 `***`、`Update
 
 流式只读预览：编辑载荷在 provider 流式生成期间即被投影为只读 diff 快照。PathDiff 走补信封解析；Hashline 正文只携带新内容，因此预览会按**当前工作区文件内容**渲染真实前后对比（与 omp 的 `applyPartialTo(text, …)` 同思路）。预览全程只读且容错：目标文件缺失、section 标签陈旧、操作尚未写完时对应文件被跳过，不发出任何事件；读取被限制在工作区内（拒绝绝对路径与父目录跳转，只接受一般名称组件）。
 
-read_file 的多格式投影：除纯 UTF-8 文本外，已支持 Notebook、PDF、Word、Excel、PowerPoint、压缩包安全清单，以及 **SQLite 数据库文件**。SQLite 以只读方式打开，投影「对象清单 + schema + 每表有界数据行」（对象数、行数、列数与单元格长度均有界，输出再经统一上限收敛），**绝不创建、修改或写入目标文件**。所有派生文档都不产生 Hashline 快照与 seenLines，因此不能直接参与 Hashline 编辑。
+`read_file` 支持单文件 `path`（可选 `offset`、`limit`、`filter_level`）与批量 `files` 数组（1 到 8 项，与 `path` 二选一，适合单轮合并读取多个文本/文档切片；图片仍仅限单文件 `path` 模式；批量 `files` 共享内联返回预算，超过总预算时优先保留小文件完整内容并在大文件的换行边界截断，同时通过回执与 `page.nextOffset` 标明续读起始行）。除纯 UTF-8 文本外，已支持 Notebook、PDF、Word、Excel、PowerPoint、压缩包安全清单，以及 **SQLite 数据库文件**。SQLite 以只读方式打开，投影「对象清单 + schema + 每表有界数据行」（对象数、行数、列数与单元格长度均有界，输出再经统一上限收敛），**绝不创建、修改或写入目标文件**。所有派生文档都不产生 Hashline 快照与 seenLines，因此不能直接参与 Hashline 编辑。
 
 编辑解析回归观测：Hashline 写入后，运行时用既有 tree-sitter 语法判断该文件是否由「可解析」变为「解析失败」，**只有本次编辑引入回归时**才在回执 `warnings` 追加 `[解析回归] <path> 由本次编辑从「可解析」变为「解析失败」（约行 X-Y）`。肇事区取所有 ERROR / MISSING 节点行范围的并集，向两侧扩 6 行上下文；跨度超过 150 行时退回错误节点原始范围。该观测**不阻断写入、不自动改写文件**，修复决策留给上层与模型；未知扩展名（无可用语法）时跳过判定而不报错。配套的修复接受判据（供上层使用）：候选内容必须重新解析成功，且**不得**是整段回退到编辑前文本，只满足其一都会被拒绝（前者防"删干净蒙混"，后者防"接受仍然坏的候选"）。
 
@@ -368,7 +368,7 @@ Axon 会为每次执行注入模型友好的环境变量：非 TTY 场景注入 
 
 **后台子代理是同一类临时 Job**：`builtin.delegate_to_fast` 缺省后台执行（`run_in_background` 默认 true），回执带 `jobId`，其生命周期与 Shell 后台作业完全同构：同一个注册表、同一套 owner 校验、同一保留与墓碑窗口，用 `builtin.job_output` 读取结果与终态、`builtin.job_kill` 完整中断（中止当前 turn → 关闭会话 → 投影统一终态 → 触发完成通知 → 回收）；显式传 `run_in_background: false` 时才走同步路径，直接返回回执且**不产生** `job_id`。该工具的 `intent` 必填（写法与长度同 `builtin.shell_command.intent`）：折叠态只显示这一句话，`task` 原文留在展开态。
 
-`builtin.spawn_agent` 是模型可见的第二个创建类工具，一律后台执行：`intent`、`task_name`、`task` 必填，`model` 与 `reasoning_effort` 可选。省略两者时子代理继承当前模型、渠道链与思考强度（`modelPolicy: inherit`）；显式给出 `model` 时按模型名重新做渠道均衡选择（`modelPolicy: explicit`），并逐字写进回执。`model` 的取值必须落在环境上下文 `delegatable_models` 通告的清单内，越界在参数层被拒绝并回列可用值；`reasoning_effort` 取 `none|minimal|low|medium|high|xhigh|max`，协议不支持的档位由 provider 协商层按上限收敛而不报错。两个创建类工具都是 `ParallelSafe`，互不依赖的委派可以同批发出。
+`builtin.spawn_agent` 是模型可见的第二个创建类工具，一律后台执行：`intent`、`task_name`、`task` 必填，`model`、`reasoning_effort` 与 `read_only` 可选。省略模型与档位时子代理继承当前模型、渠道链与思考强度（`modelPolicy: inherit`）；显式给出 `model` 时按模型名重新做渠道均衡选择（`modelPolicy: explicit`），并逐字写进回执。`model` 的取值必须落在环境上下文 `delegatable_models` 通告的清单内，越界在参数层被拒绝并回列可用值；`reasoning_effort` 取 `none|minimal|low|medium|high|xhigh|max`，协议不支持的档位由 provider 协商层按上限收敛而不报错。传入 `read_only: true` 时子代理只授予只读文件、搜索、便签/历史读取与记忆查询工具，屏蔽 `edit`、`shell_command` 及写入类工具，回执载荷附加 `readOnly: true`。两个创建类工具都是 `ParallelSafe`，互不依赖的委派可以同批发出。
 
 寻址规则写死：**生命周期操作走 `job_id`，协作操作走 `AgentPath`**。`builtin.send_message` / `builtin.list_agents` 只接受 AgentPath（root 与当前代理自身都会被稳定拒绝）；`job_id` 传给这两个工具、或把 AgentPath 传给作业工具，都会被稳定拒绝。
 

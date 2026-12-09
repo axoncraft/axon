@@ -241,6 +241,97 @@ fn invalid_metadata_shape_blocks_oversized_receipt() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+fn medium_summary_receipt_gets_shadow_output_ref_without_truncation_hint() {
+    let root = temp_workspace("medium-shadow-archive");
+    let request = fixture_request(root.clone());
+    let summary = "search-match-line;".repeat(65);
+    assert!(summary.chars().count() > 512);
+    let mut receipt = completed_receipt("provider-call-medium", &summary, None);
+
+    archive_oversized_tool_receipts(&request, std::slice::from_mut(&mut receipt));
+
+    assert_eq!(receipt.status, "completed");
+    assert_eq!(receipt.summary, summary);
+    let output_ref = receipt
+        .output_ref
+        .as_ref()
+        .expect("超过 512 字符的中等输出应顺手生成 OutputRef");
+    assert!(output_ref.preview.is_empty());
+    assert!(
+        receipt.metadata.as_ref().unwrap()["archivePath"]
+            .as_str()
+            .is_some_and(|path| std::path::Path::new(path).is_absolute())
+    );
+
+    let runtime_receipt = agent_run_tool_result_receipt_from_facts(&receipt);
+    let messages = agent_run_tool_result_messages(
+        &[axon_agent_runtime::ProviderToolCall::new(
+            "provider-call-medium",
+            "builtin.search",
+            r#"{"query":"medium"}"#,
+        )],
+        &[runtime_receipt],
+        None,
+        AgentRunToolOutputPolicy::inline_budget(),
+    )
+    .expect("影子归档回执应可投影");
+    let tool_result = messages[1]
+        .provider_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.tool_result.as_ref())
+        .expect("应生成 tool result");
+    let provider_payload: serde_json::Value = serde_json::from_str(&tool_result.output).unwrap();
+    assert_eq!(provider_payload["summary"], summary);
+    assert!(provider_payload["output_ref"].is_null());
+    assert!(provider_payload["archive_read_hint"].is_null());
+    assert!(provider_payload["metadata"].get("archiveRef").is_none());
+    let expected_archive_path = receipt.metadata.as_ref().unwrap()["archivePath"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        tool_result.shadow_archive_path.as_deref(),
+        Some(expected_archive_path.as_str())
+    );
+
+    let mut folded_slice = vec![messages[1].clone()];
+    let fold_report = axon_agent_runtime::fold_tool_results_in_prefix(&mut folded_slice);
+    assert_eq!(fold_report.folded_count, 1);
+    let folded_output: serde_json::Value = serde_json::from_str(
+        &folded_slice[0]
+            .provider_metadata
+            .as_ref()
+            .unwrap()
+            .tool_result
+            .as_ref()
+            .unwrap()
+            .output,
+    )
+    .unwrap();
+    assert_eq!(folded_output["archivePath"], expected_archive_path);
+
+    let archived = read_archived_payload(&request, &receipt);
+    assert_eq!(archived["summary"], summary);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn medium_read_file_receipt_skips_shadow_archive() {
+    let root = temp_workspace("medium-read-file-no-shadow");
+    let request = fixture_request(root.clone());
+    let summary = "line content;\n".repeat(80);
+    assert!(summary.chars().count() > 512);
+    let mut receipt = completed_receipt("provider-call-read", &summary, None);
+    receipt.tool_name = "builtin.read_file".to_owned();
+
+    archive_oversized_tool_receipts(&request, std::slice::from_mut(&mut receipt));
+
+    assert_eq!(receipt.status, "completed");
+    assert!(receipt.output_ref.is_none());
+    let _ = fs::remove_dir_all(root);
+}
+
 fn completed_receipt(
     provider_call_id: &str,
     summary: &str,

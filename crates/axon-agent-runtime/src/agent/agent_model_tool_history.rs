@@ -304,7 +304,8 @@ fn provider_role(message: &AgentModelMessage, conversation_started: bool) -> (&'
     }
     let phase_normalized = conversation_started
         && matches!(role, ROLE_SYSTEM | ROLE_DEVELOPER)
-        && message.source != crate::AgentModelMessageSource::Context;
+        && (message.source != crate::AgentModelMessageSource::Context
+            || message.kind == AgentModelMessageKind::InjectedContext);
     (
         if phase_normalized { ROLE_USER } else { role },
         phase_normalized,

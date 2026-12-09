@@ -247,6 +247,9 @@ pub struct AgentModelToolResultMetadata {
     pub output: String,
     /// 工具是否成功完成。
     pub success: bool,
+    /// 影子归档的完整输出路径；未截断/未折叠时不进 Provider wire JSON，折叠时再回填定位符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_archive_path: Option<String>,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -363,10 +366,24 @@ impl AgentModelMessage {
                 call_id,
                 output: output.into(),
                 success,
+                shadow_archive_path: None,
             }),
             ..AgentModelMessageProviderMetadata::default()
         });
         message
+    }
+
+    /// 附加影子归档的完整输出路径（仅用于折叠与换窗定位，不直接进未折叠 wire JSON）。
+    #[must_use]
+    pub fn with_shadow_archive_path(mut self, path: Option<String>) -> Self {
+        if let Some(result) = self
+            .provider_metadata
+            .as_mut()
+            .and_then(|metadata| metadata.tool_result.as_mut())
+        {
+            result.shadow_archive_path = path.filter(|value| !value.trim().is_empty());
+        }
+        self
     }
 
     /// 附加 Anthropic assistant thinking / redacted_thinking 块。

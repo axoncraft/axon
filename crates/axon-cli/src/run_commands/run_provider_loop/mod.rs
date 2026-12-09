@@ -98,6 +98,7 @@ pub(super) struct ChannelResumeState {
     pub(super) tool_calls: Vec<axon_agent_runtime::ProviderToolCall>,
     pub(super) reasoning: Vec<AgentRunReasoningMessage>,
     pub(super) turn_events: Vec<AgentTurnEvent>,
+    pub(super) folded_tool_call_ids: Vec<String>,
 }
 
 impl ProviderTransportPlan {
@@ -225,15 +226,17 @@ pub(super) fn run_provider_single_channel(
     };
 
     // 触发线对齐 DSH：min(W × ratio, W − 输出预留 − 压缩余量)。
-    // 输出预留取本次请求声明的上限，未声明时用插件默认（与 DSH llm-pi-ai 一致）。
-    let output_reservation_tokens = channel_model
-        .max_output_tokens
-        .unwrap_or(axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS);
+    // 1M 等大窗口沿用配置上限与默认余量；缩窗到 128K-200K 时按窗口比例封顶预留，
+    // 防止默认 128K 输出预留 + 65K 余量直接挤爆窗口。
+    let (output_reservation_tokens, headroom_tokens) = effective_compaction_reservations(
+        channel_model.context_window,
+        channel_model.max_output_tokens,
+    );
     let compression_policy = CompressionPolicy::for_window_budget(
         channel_model.context_window,
         request.auto_compaction_threshold,
         output_reservation_tokens,
-        axon_config::DEFAULT_COMPACTION_HEADROOM_TOKENS,
+        headroom_tokens,
     )
     .map_err(|error| {
         Box::new(agent_run_execution_error_from_axon_error::<RunToolReceipt>(
@@ -589,11 +592,40 @@ fn connect_failure_resume_state(
         tool_calls: state.tool_calls.borrow().clone(),
         reasoning: state.reasoning.borrow().clone(),
         turn_events: state.turn_events.borrow().clone(),
+        folded_tool_call_ids: folded_call_ids_in_messages(
+            transport_request.attempt.messages.as_slice(),
+        ),
     })
+}
+
+fn folded_call_ids_in_messages(messages: &[axon_agent_runtime::AgentModelMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let result = message
+                .provider_metadata
+                .as_ref()
+                .and_then(|meta| meta.tool_result.as_ref())?;
+            result
+                .output
+                .trim_start()
+                .starts_with("{\"folded\":true")
+                .then(|| result.call_id.clone())
+        })
+        .collect()
 }
 
 /// 把续跑现场里已经落地的本轮事实并回响应，保证换渠道续跑后交付物不丢上一段成果。
 fn prepend_resume_state(response: &mut RunResponse, state: &ChannelResumeState) {
+    if !state.folded_tool_call_ids.is_empty() {
+        let mut folded = state.folded_tool_call_ids.clone();
+        for call_id in response.folded_tool_call_ids.drain(..) {
+            if !folded.contains(&call_id) {
+                folded.push(call_id);
+            }
+        }
+        response.folded_tool_call_ids = folded;
+    }
     if !state.tool_receipts.is_empty() {
         let mut tool_receipts = state.tool_receipts.clone();
         tool_receipts.append(&mut response.tool_receipts);
@@ -633,4 +665,21 @@ pub(super) fn record_checkpoint_source(
         window_number,
     )
     .map_err(|error| format!("写入摘要来源失败：{error:?}"))
+}
+
+/// 计算窗口压缩策略的有效输出预留与压缩余量。
+///
+/// 1M 等大窗口沿用配置输出上限与 65536 余量；将 `context_window` 调低到 128K-200K 时，
+/// 两项预留分别封顶到窗口的 1/4 与 1/10（合计不超过 35%），避免触发 `reserved >= window`
+/// 死锁或把可用上下文挤得过窄。
+pub(super) fn effective_compaction_reservations(
+    context_window: u64,
+    configured_max_output_tokens: Option<u64>,
+) -> (u64, u64) {
+    let output_reservation = axon_agent_runtime::effective_model_max_output_tokens(
+        context_window,
+        configured_max_output_tokens,
+    );
+    let headroom = axon_config::DEFAULT_COMPACTION_HEADROOM_TOKENS.min(context_window / 10);
+    (output_reservation, headroom)
 }

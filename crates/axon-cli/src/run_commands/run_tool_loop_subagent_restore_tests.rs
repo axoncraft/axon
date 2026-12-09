@@ -102,6 +102,7 @@ fn previous_session_record(session_id: &str) -> RunSessionRecord {
         ttft_ms: None,
         generation_speed_tps: None,
         injected_context_messages: Vec::new(),
+        folded_tool_call_ids: Vec::new(),
     }
 }
 

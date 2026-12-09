@@ -25,10 +25,10 @@ pub use crate::builtin_subagent_tool_spec::{
     DELEGATE_TO_FAST_TOOL_NAME, LIST_AGENTS_TOOL_ID, LIST_AGENTS_TOOL_NAME, SEND_MESSAGE_TOOL_ID,
     SEND_MESSAGE_TOOL_NAME, SPAWN_AGENT_TOOL_ID, SPAWN_AGENT_TOOL_NAME,
     SUBAGENT_TOOL_FORK_TURNS_FIELD, SUBAGENT_TOOL_MESSAGE_FIELD, SUBAGENT_TOOL_MODEL_FIELD,
-    SUBAGENT_TOOL_PATH_PREFIX_FIELD, SUBAGENT_TOOL_REASONING_EFFORT_FIELD,
-    SUBAGENT_TOOL_SCHEMA_VERSION, SUBAGENT_TOOL_TASK_FIELD, SUBAGENT_TOOL_TASK_NAME_FIELD,
-    list_agents_tool_definition, send_message_tool_definition, spawn_agent_tool_definition,
-    subagent_tool_definitions,
+    SUBAGENT_TOOL_PATH_PREFIX_FIELD, SUBAGENT_TOOL_READ_ONLY_FIELD,
+    SUBAGENT_TOOL_REASONING_EFFORT_FIELD, SUBAGENT_TOOL_SCHEMA_VERSION, SUBAGENT_TOOL_TASK_FIELD,
+    SUBAGENT_TOOL_TASK_NAME_FIELD, list_agents_tool_definition, send_message_tool_definition,
+    spawn_agent_tool_definition, subagent_tool_definitions,
 };
 use crate::provider_tool_call::ProviderToolCall;
 
@@ -36,7 +36,7 @@ use crate::provider_tool_call::ProviderToolCall;
 mod builtin_subagent_tool_args;
 
 use builtin_subagent_tool_args::{
-    DelegateArgs, ListAgentsArgs, SendMessageArgs, optional_string, parse_arguments,
+    DelegateArgs, ListAgentsArgs, SendMessageArgs, optional_bool, optional_string, parse_arguments,
     parse_delegate_args, parse_list_agents_args, parse_send_message_args, required_string,
     required_task_name, subagent_tool_name, validate_allowed_fields, validate_fork_turns,
 };
@@ -55,6 +55,8 @@ pub const SUBAGENT_TOOL_REASON_CHILD_SPAWN_BLOCKED: &str = "subagent_tool:child_
 pub const SUBAGENT_TOOL_REASON_UNKNOWN_FIELD: &str = "subagent_tool:unknown_field";
 const DELEGATE_FAST_TASK_NAME: &str = "delegate_fast";
 const DELEGATE_KIND_FAST: &str = "fast";
+/// 只读调研子代理的持久化角色标记。
+pub const SUBAGENT_ROLE_READ_ONLY: &str = "read_only";
 const DELEGATE_FAST_MODEL_POLICY: &str = "fast_model";
 const SUBAGENT_FORK_TURNS_NONE: &str = "none";
 /// 委托模式字段：缺失时回执表示后台作业（带 `jobId`）。
@@ -65,6 +67,8 @@ pub const SUBAGENT_PAYLOAD_MODEL: &str = "model";
 pub const SUBAGENT_PAYLOAD_MODEL_POLICY: &str = "modelPolicy";
 /// 回执中的子代理思考强度字段。
 pub const SUBAGENT_PAYLOAD_REASONING_EFFORT: &str = "reasoningEffort";
+/// 回执中的子代理只读模式字段。
+pub const SUBAGENT_PAYLOAD_READ_ONLY: &str = "readOnly";
 /// 模型策略：继承当前主代理。
 pub const SUBAGENT_MODEL_POLICY_INHERIT: &str = "inherit";
 /// 模型策略：按请求显式指定。
@@ -247,6 +251,8 @@ struct SpawnAgentToolRequest {
     model: Option<String>,
     /// 显式指定的子代理思考强度；`None` 表示继承当前主代理档位。
     reasoning_effort: Option<String>,
+    /// 是否限制为只读调研工具集。
+    read_only: bool,
     role: Option<String>,
 }
 
@@ -284,6 +290,7 @@ fn execute_spawn(
             SUBAGENT_TOOL_FORK_TURNS_FIELD,
             SUBAGENT_TOOL_MODEL_FIELD,
             SUBAGENT_TOOL_REASONING_EFFORT_FIELD,
+            SUBAGENT_TOOL_READ_ONLY_FIELD,
             // 与 schema 必填的展示字段同名同义：只影响折叠态，不进入执行语义。
             crate::TOOL_INTENT_FIELD,
         ],
@@ -295,6 +302,7 @@ fn execute_spawn(
     let model = optional_string(&arguments, SUBAGENT_TOOL_MODEL_FIELD);
     let reasoning_effort = optional_string(&arguments, SUBAGENT_TOOL_REASONING_EFFORT_FIELD);
     validate_reasoning_effort(reasoning_effort.as_deref())?;
+    let read_only = optional_bool(&arguments, SUBAGENT_TOOL_READ_ONLY_FIELD)?.unwrap_or(false);
     execute_spawn_agent_request(
         control,
         SpawnAgentToolRequest {
@@ -304,7 +312,8 @@ fn execute_spawn(
             fork_turns,
             model,
             reasoning_effort,
-            role: None,
+            read_only,
+            role: read_only.then(|| SUBAGENT_ROLE_READ_ONLY.to_owned()),
         },
     )
 }
@@ -364,6 +373,12 @@ fn execute_spawn_agent_request(
             object.insert(
                 SUBAGENT_PAYLOAD_REASONING_EFFORT.to_owned(),
                 serde_json::Value::String(effort.to_owned()),
+            );
+        }
+        if request.read_only {
+            object.insert(
+                SUBAGENT_PAYLOAD_READ_ONLY.to_owned(),
+                serde_json::json!(true),
             );
         }
     }
@@ -446,6 +461,7 @@ fn execute_delegate(
             // 快速委托固定使用宿主配置的快速模型槽位，不接受模型名与档位覆盖。
             model: None,
             reasoning_effort: None,
+            read_only: false,
             role: Some(DELEGATE_KIND_FAST.to_owned()),
         },
     )?;

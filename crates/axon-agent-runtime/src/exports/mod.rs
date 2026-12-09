@@ -114,6 +114,7 @@ pub use crate::agent_session_stable_context::{
     SESSION_STABLE_SOUL_END_MARKER, SESSION_STABLE_SOUL_START_MARKER,
     SESSION_STABLE_USER_AGENTS_END_MARKER, SESSION_STABLE_USER_AGENTS_START_MARKER,
     WORKSPACE_INSTRUCTIONS_END_MARKER, WORKSPACE_INSTRUCTIONS_START_MARKER,
+    is_stable_prefix_context_message,
 };
 pub use crate::agent_subagent_fork_context::{
     SUBAGENT_FORK_CONTEXT_REASON_CHILD_USAGE_HINT_ADDED, SUBAGENT_FORK_CONTEXT_REASON_FULL_HISTORY,
@@ -487,6 +488,10 @@ pub use crate::token_usage::{
 };
 pub use crate::tool_registry::{
     ModelToolDefinition, ToolInputValidationError, ToolInputValidationIssue, ToolRegistry,
+};
+pub use crate::tool_result_compactor::{
+    TOOL_RESULT_FOLD_MIN_SAVINGS_CHARS, ToolResultFoldReport, fold_stale_tool_results_batch,
+    fold_tool_results_by_call_ids, fold_tool_results_in_prefix,
 };
 pub use crate::vision::{
     DEFAULT_VISION_ATTACHMENT_REF_TOKENS, DEFAULT_VISION_TOOL_RESERVED_TOKENS, PreparedVisionInput,

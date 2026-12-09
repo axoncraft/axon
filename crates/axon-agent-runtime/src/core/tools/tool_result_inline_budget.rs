@@ -133,6 +133,9 @@ pub(crate) struct ToolResultInlineClip {
     pub(crate) omitted_chars: usize,
 }
 
+/// 超过此字符数的非超限结果顺手写入归档以生成 `OutputRef`，不裁剪当轮内联正文。
+pub(crate) const TOOL_RESULT_ARCHIVE_THRESHOLD_CHARS: usize = 512;
+
 /// 入账裁剪的产物。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolResultInlineIngest {

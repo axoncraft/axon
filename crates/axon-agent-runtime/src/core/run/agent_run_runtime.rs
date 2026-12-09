@@ -92,6 +92,8 @@ pub struct AgentRunResponse<ToolReceipt> {
     pub turn_events: Vec<AgentTurnEvent>,
     /// 本轮是否被输出 token 上限截断过（任一 step 被截断即为真）。
     pub max_tokens_truncated: bool,
+    /// 本轮内已被折叠成单行定位符的工具回执 `call_id` 列表。
+    pub folded_tool_call_ids: Vec<String>,
 }
 
 /// Provider reasoning content persisted as an assistant transcript part.
@@ -275,16 +277,30 @@ pub fn validate_agent_run_provider_protocol(provider: &ProviderConfig) -> Result
         .map_err(|error| format!("{error:?}"))
 }
 
+/// 计算模型实际生效的最大输出 token 数（与压缩输出预留统一口径）。
+#[must_use]
+pub fn effective_model_max_output_tokens(
+    context_window: u64,
+    configured_max_output_tokens: Option<u64>,
+) -> u64 {
+    let raw = configured_max_output_tokens.unwrap_or(axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS);
+    if context_window == 0 {
+        raw
+    } else {
+        raw.min((context_window / 4).max(1))
+    }
+}
+
 /// Build provider streaming transport input for a headless run channel.
 pub fn agent_run_provider_streaming_transport_input<ToolReceipt>(
     input: AgentRunProviderTransportInput<'_>,
 ) -> Result<ProviderStreamingTransportInput, Box<AgentRunExecutionError<ToolReceipt>>> {
     let protocol = ProviderStreamProtocol::from_code(&input.provider.protocol)
         .map_err(|error| Box::new(agent_run_configuration_error(format!("{error:?}"))))?;
-    let max_output_tokens = input
-        .model
-        .max_output_tokens
-        .unwrap_or(axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS);
+    let max_output_tokens = effective_model_max_output_tokens(
+        input.model.context_window,
+        input.model.max_output_tokens,
+    );
     let anthropic_max_tokens = if protocol == ProviderStreamProtocol::AnthropicMessages {
         max_output_tokens
     } else {
@@ -383,6 +399,7 @@ pub fn agent_run_response_from_turn_report<ToolReceipt>(
         reasoning_messages,
         turn_events: input.turn_events,
         max_tokens_truncated: input.report.max_tokens_truncated,
+        folded_tool_call_ids: input.report.folded_tool_call_ids,
     }
 }
 

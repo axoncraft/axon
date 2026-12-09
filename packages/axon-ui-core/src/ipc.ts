@@ -52,7 +52,11 @@ import { expandStreamPayload } from './conversation/wire';
 import type { AnswerItem, QuestionSnapshot } from './conversation/questions';
 import { BRIDGE_PORT, call, isDesktopHost, singleFlight } from './backend';
 import { getHostBridge } from './hostBridge';
-import { triggerMobileWebLocationRefreshIfStale } from './ipcLocation';
+import {
+  ensureMobileWebLocationFreshBeforeSubmit,
+  prewarmMobileWebLocationStatus,
+  withLocationCacheInvalidation,
+} from './ipcLocation';
 
 const CONVERSATION_EVENT = 'axon://conversation';
 
@@ -106,7 +110,7 @@ export const connectionRenameProfile = (id: string, label: string): Promise<Conn
 
 /** 切换档案：写 id 后重启应用。 */
 export const connectionSwitchProfile = (id: string): Promise<SwitchOutcome> =>
-  call('connection_switch_profile', { id });
+  withLocationCacheInvalidation(call('connection_switch_profile', { id }));
 
 /** 记录本次会话内输入的凭据（仅本次会话有效的档案用）。 */
 export const connectionSetSessionSecret = (secret: string): Promise<ConnectionSnapshot> =>
@@ -139,7 +143,7 @@ export const validateConfig = (tomlContent: string): Promise<ConfigValidateResul
   call('config_validate', { tomlContent });
 
 export const writeConfig = (tomlContent: string): Promise<ConfigWriteResult> =>
-  call('config_write', { tomlContent });
+  withLocationCacheInvalidation(call('config_write', { tomlContent }));
 
 /** 读取脱敏后的整段语音配置（含权威候选与真实密钥配置状态）。 */
 export const readVoiceConfig = (): Promise<VoiceConfigDto> => call('voice_config_read');
@@ -162,11 +166,11 @@ export const removeVoiceChannelProfile = (name: string): Promise<ConfigWriteResu
 
 /** 批量应用配置键值，后端校验并备份后直接写入。 */
 export const applyConfigValues = (values: Record<string, string>): Promise<ConfigWriteResult> =>
-  call('config_apply_values', { values });
+  withLocationCacheInvalidation(call('config_apply_values', { values }));
 
 /** 把单个配置项恢复为内置默认值。 */
 export const resetConfigKey = (key: string): Promise<ConfigWriteResult> =>
-  call('config_reset_key', { key });
+  withLocationCacheInvalidation(call('config_reset_key', { key }));
 
 /** 对一批待应用变更做纯内存试算校验，不落盘。 */
 export const validateConfigValues = (
@@ -284,10 +288,11 @@ export const secretStatus = (key: string): Promise<boolean> => call('secret_stat
 
 /** 写入或更新一个密钥到配置相邻的 .env。 */
 export const secretSet = (key: string, value: string): Promise<void> =>
-  call('secret_set', { key, value });
+  withLocationCacheInvalidation(call('secret_set', { key, value }));
 
 /** 从 .env 中清除一个密钥。 */
-export const secretClear = (key: string): Promise<void> => call('secret_clear', { key });
+export const secretClear = (key: string): Promise<void> =>
+  withLocationCacheInvalidation(call('secret_clear', { key }));
 
 // ------------------------------------------------------------ 系统信息
 
@@ -300,7 +305,10 @@ export const checkUpdate = (): Promise<UpdateCheck> => call('check_update');
 // ------------------------------------------------------------ 网关可用性
 
 /** 探测网关是否可用；应用启动即调用。 */
-export const gatewayHealth = (): Promise<GatewayHealth> => call('gateway_health');
+export const gatewayHealth = (): Promise<GatewayHealth> => {
+  prewarmMobileWebLocationStatus();
+  return call('gateway_health');
+};
 
 /** 启动、注册或重启 Axon 后台服务。 */
 export const gatewayStartService = (mode: 'start' | 'install' | 'restart'): Promise<ServiceAction> =>
@@ -309,7 +317,7 @@ export const gatewayStartService = (mode: 'start' | 'install' | 'restart'): Prom
 // ------------------------------------------------------------ 会话事件流
 
 /** 提交一条用户消息，返回服务端回执。 */
-export const conversationSubmit = (
+export const conversationSubmit = async (
   workspaceId: string,
   sessionId: string | null,
   destination: string,
@@ -320,7 +328,7 @@ export const conversationSubmit = (
   // 用户在本会话里显式选定的推理强度；未选择时交给 agent.reasoning_effort 决定。
   reasoningEffort: string | null = null,
 ): Promise<SubmissionReceipt> => {
-  triggerMobileWebLocationRefreshIfStale();
+  await ensureMobileWebLocationFreshBeforeSubmit();
   return call('conversation_submit', {
     workspaceId,
     sessionId,

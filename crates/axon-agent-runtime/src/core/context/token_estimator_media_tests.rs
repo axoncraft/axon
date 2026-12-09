@@ -158,6 +158,7 @@ fn combined_tool_call_and_result_history_matches_normalized_wire_budget() {
         call_id: "call-1".to_owned(),
         output: "tool output with enough bytes to expose undercount".to_owned(),
         success: true,
+        shadow_archive_path: None,
     });
     let source = [message];
 

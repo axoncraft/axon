@@ -90,6 +90,8 @@ pub struct ThreadSpawnNode {
     pub last_task_message: Option<String>,
     /// 最近状态快照
     pub status_snapshot: Option<String>,
+    /// 代理角色（如 `read_only`、`fast`）
+    pub role: Option<String>,
     /// 结束时间戳（毫秒），仅在线程结束时填充
     pub ended_at_ms: Option<u64>,
 }
@@ -116,6 +118,7 @@ impl ThreadSpawnNode {
             created_at_ms,
             last_task_message: None,
             status_snapshot: None,
+            role: None,
             ended_at_ms: None,
         }
     }
@@ -138,6 +141,13 @@ impl ThreadSpawnNode {
     #[must_use]
     pub fn with_status_snapshot(mut self, status_snapshot: Option<String>) -> Self {
         self.status_snapshot = status_snapshot;
+        self
+    }
+
+    /// 设置代理角色。
+    #[must_use]
+    pub fn with_role(mut self, role: Option<String>) -> Self {
+        self.role = role;
         self
     }
 

@@ -152,5 +152,6 @@ fn empty_thread_detail() -> ThreadDetail {
         },
         turns: Vec::<Turn>::new(),
         compacted_history: None,
+        folded_tool_call_ids: std::collections::BTreeSet::new(),
     }
 }

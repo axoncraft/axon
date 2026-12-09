@@ -96,9 +96,14 @@ pub(super) fn fetch_json(
 
 pub(super) fn redact_secret(text: &str, secret: &str) -> String {
     if secret.is_empty() {
-        text.to_owned()
+        return text.to_owned();
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    let masked = text.replace(secret, "<redacted>");
+    if encoded != secret && !encoded.is_empty() {
+        masked.replace(&encoded, "<redacted>")
     } else {
-        text.replace(secret, "<redacted>")
+        masked
     }
 }
 
@@ -109,4 +114,19 @@ pub(super) fn json_string(value: Option<&serde_json::Value>) -> String {
         .filter(|text| !text.is_empty())
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_secret;
+
+    #[test]
+    fn redacts_raw_and_percent_encoded_secrets() {
+        let secret = "key+with/slash=123";
+        let url_error = "request failed for https://example.com?key=key%2Bwith%2Fslash%3D123";
+        let masked = redact_secret(url_error, secret);
+        assert!(!masked.contains("key+with"));
+        assert!(!masked.contains("key%2Bwith"));
+        assert!(masked.contains("<redacted>"));
+    }
 }

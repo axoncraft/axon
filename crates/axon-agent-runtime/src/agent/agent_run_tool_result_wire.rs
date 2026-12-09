@@ -25,7 +25,9 @@ pub use agent_run_tool_result_output::{
     TOOL_RESULT_OMISSION_SEPARATOR, agent_run_tool_result_archive_text,
     agent_run_tool_result_requires_archive, retain_head_tail_bytes, tool_result_omission_notice,
 };
-use agent_run_tool_result_output::{tool_result_output, tool_result_success};
+use agent_run_tool_result_output::{
+    tool_result_output, tool_result_shadow_archive_path, tool_result_success,
+};
 #[path = "agent_run_tool_result_wire_provider_receipt.rs"]
 mod agent_run_tool_result_wire_provider_receipt;
 pub use agent_run_tool_result_wire_provider_receipt::{
@@ -243,7 +245,8 @@ pub fn agent_run_tool_result_messages(
                 tool_result_output(receipt, output_policy),
                 tool_result_success(receipt),
             )
-            .with_output_ref_if_present(receipt.output_ref.as_ref()),
+            .with_output_ref_if_present(receipt.output_ref.as_ref())
+            .with_shadow_archive_path(tool_result_shadow_archive_path(receipt)),
         );
         annotations.extend(receipt_model_messages(receipt));
         let images = tool_result_local_images(receipt);

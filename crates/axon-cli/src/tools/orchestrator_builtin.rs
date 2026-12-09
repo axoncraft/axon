@@ -43,7 +43,7 @@ const SESSION_STORAGE_DIRECTORY_NAME: &str = "sessions";
 const GET_CONTEXT_REMAINING_INPUT_GUIDANCE: &str =
     "请使用空参数调用 builtin.get_context_remaining。";
 const NEW_CONTEXT_INPUT_GUIDANCE: &str = "请仅提供可选的 reason 文本，说明当前为何适合开启新窗口。";
-const NEW_CONTEXT_REQUIRES_SAVED_STATE: &str = "换窗未执行：当前窗口尚未成功写入任务便签。请先调用 builtin.notes_write_file 或 builtin.notes_append_to_file，写入目标、关键决策、进展、经验教训与下一步动作，以及仍在处理的相关请求和重要工具动作的 window ID、item ID；便签写入成功后，再调用 builtin.new_context。";
+const NEW_CONTEXT_REQUIRES_SAVED_STATE: &str = "换窗未执行：当前窗口尚未成功写入任务便签。请先调用 builtin.notes_write_file 或 builtin.notes_append_to_file，写入 checkpoint.md（推荐 `# Task State` 10 节：当前目标、用户明确要求、已确认事实、关键决策、已完成工作、当前状态、未解决问题、关键细节、下一步、原始记录索引），严格区分已确认事实与未验证推测、原样保留路径/版本号/报错/参数/ID 等精确数据，并附带 `[id: <window_id>:<ordinal>]`、日志或文档定位以保留可追溯性；便签写入成功后，再调用 builtin.new_context。";
 
 /// 更新当前会话的预算快照，并顺带维护步均采样。
 ///

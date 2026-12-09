@@ -10,6 +10,9 @@ use objc2_foundation::{NSDate, NSRunLoop};
 use super::NativeCapabilityStatus;
 use crate::{GeoCoordinates, GeoPositionSource, NativeLocationError, filter, now_unix_ms};
 
+/// 允许采信的系统缓存定位最大新鲜度（秒），避免返回数小时前的陈旧或 IP 缓存坐标。
+const MAX_CACHED_LOCATION_AGE_SECS: f64 = 600.0;
+
 pub(super) fn probe_capability() -> NativeCapabilityStatus {
     // SAFETY: CLLocationManager 类/实例方法遵循 macOS CoreLocation 线程调用契约。
     unsafe {
@@ -48,7 +51,11 @@ pub(super) fn capture(timeout_ms: u64) -> Result<GeoCoordinates, NativeLocationE
             if let Some(loc) = manager.location() {
                 let coord = loc.coordinate();
                 let accuracy = loc.horizontalAccuracy();
-                if accuracy >= 0.0 {
+                let age_secs = loc.timestamp().timeIntervalSinceNow().abs();
+                if accuracy >= 0.0
+                    && age_secs.is_finite()
+                    && age_secs <= MAX_CACHED_LOCATION_AGE_SECS
+                {
                     captured = Some((coord.latitude, coord.longitude, accuracy));
                     break;
                 }
@@ -70,7 +77,7 @@ pub(super) fn capture(timeout_ms: u64) -> Result<GeoCoordinates, NativeLocationE
             latitude,
             longitude,
             accuracy_meters,
-            source: GeoPositionSource::Wifi,
+            source: GeoPositionSource::Unknown,
             captured_at_ms: now_unix_ms(),
         };
         filter::filter_coordinates(coords)

@@ -519,3 +519,61 @@ fn pinned_model_command() -> RunCommand {
         tool: Vec::new(),
     }
 }
+
+#[test]
+fn session_title_turn_uses_minimal_two_message_zero_tool_payload() {
+    let (workspace, config_path, config) = pinned_model_fixture();
+    let skill_dir = workspace.join(".axon").join("skills").join("review");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "工作区编码规范").unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: review\ndescription: 代码审查\n---\n执行代码审查",
+    )
+    .unwrap();
+    let startup = Arc::new(RunStartupSnapshot::build(&config_path, &workspace).unwrap());
+    let mut command = pinned_model_command();
+    command.prompt = "总结会话标题：\n1. 修复登录超时".to_owned();
+    command.reasoning_effort = None;
+
+    let request = RunRequest::from_command(
+        &command,
+        &config,
+        &config_path,
+        RunRequestSession::with_id(None, super::unique_test_run_identities()),
+        Some(&workspace),
+        RunRequestBuildOptions {
+            transport_context: Some(serde_json::json!({ "originChannel": "axon-title" })),
+            client_channel: ClientChannel::Cli,
+            startup,
+            cancel_token: None,
+            subagent_event_bus: None,
+            subagent_session_sinks: None,
+            agent_identity: RunAgentIdentity::PrimaryPrivate,
+            performance: None,
+            workspace_snapshot_prewarm: None,
+        },
+    )
+    .expect("会话标题生成 RunRequest 应可构造");
+
+    assert_eq!(request.model_payload.messages.len(), 2);
+    assert_eq!(request.model_payload.messages[0].role, "system");
+    assert_eq!(
+        request.model_payload.messages[0].content,
+        super::super::run_session_title::SESSION_TITLE_SYSTEM_PROMPT
+    );
+    assert_eq!(request.model_payload.messages[1].role, "user");
+    assert_eq!(request.model_payload.messages[1].content, command.prompt);
+    assert!(request.model_payload.model_tools.is_empty());
+    assert!(request.reasoning_effort.is_none());
+    assert!(
+        request
+            .execution_tools
+            .read()
+            .unwrap()
+            .model_tools_for_provider()
+            .is_empty()
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}

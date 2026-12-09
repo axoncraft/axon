@@ -617,6 +617,7 @@ fn response_from_payload(
             .collect(),
         turn_events: record.turn_events.clone(),
         max_tokens_truncated: false,
+        folded_tool_call_ids: Vec::new(),
     }
 }
 

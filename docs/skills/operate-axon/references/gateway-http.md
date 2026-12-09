@@ -109,6 +109,7 @@ Authorization: Bearer <token>
 - `localFiles` 为本地附件的绝对路径数组，可省略；单条事件最多 15 个，每个路径必须是真实存在的文件。超限或路径不可读时整条事件被拒（`403 event_rejected`，`reason` 分别为 `attachments_too_many` 与 `attachment_unreadable`）。
 - `model` 可省略；给出时表示这一轮显式使用该模型（引用已配置模型的 `name` 或 `id`）。它优先于「运行中会话最近一轮的模型」与 `agent.default_model`，空白值按未指定处理。桌面工作台在输入坞改过模型时才填它。
 - `reasoningEffort` 可省略；给出时表示这一轮显式使用该思考强度（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），优先于「运行中会话最近一轮的强度」与 `agent.reasoning_effort`，空白值按未指定处理。它与 `model` 同源同生命周期：只作用于该轮，不写回配置，桌面工作台与 TUI 在会话内改过档位时才填它。
+- `clientLocation` 可省略；客户端按需上报硬件地理位置，必填 `latitude`、`longitude`、`source`（`satellite` / `wifi` / `cellular` / `unknown`）、`capturedAtMs`，可选 `accuracyMeters`、`cachedAddress`、`cachedProvider`、`clientKind`（`desktop` / `app`）。其中的 `localLoopback` 标记一律由网关入站层根据连接回环状态覆写，不信任客户端自报。
 - `sourceChannel` 为 `desktop` 时提交方同时给出显式 `workspaceId`。
 
 ### provider 路由的前置条件
@@ -146,6 +147,15 @@ Authorization: Bearer <token>
 | `DELETE /api/v1/skills/{id}` | 移除技能：删除运行时根下 `skills/{id}` 整个目录，回执 `{"removed":"<id>"}`，**不可撤销**。`{id}` 只接受单层目录名：点开头目录、含路径分隔符或首尾空白的标识、软链接与技能根之外的目的一律 400 `invalid_skill_id`；目录不存在 404 `skill_not_found`；删除失败 500 `remove_failed`。请求不带正文 |
 | `GET /api/v1/documents/soul`、`GET /api/v1/documents/agents` | `SOUL.md` 与全局 `AGENTS.md` 原文；文件不存在时返回空串而不是 404 |
 | `PUT /api/v1/documents/soul`、`PUT /api/v1/documents/agents` | 写入体 `{"text":"..."}` |
+
+地理位置管理面：
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /api/v1/location/status` | 查询网关地理位置总开关、`provider`、`apiKeyEnv`、`apiKeyConfigured`、网关当前地址与 L2 缓存条目数 |
+| `POST /api/v1/location/refresh` | 立即采集网关所在机器硬件定位并解析街道文本，更新并返回状态 |
+| `POST /api/v1/location/test` | 测试地图服务商逆地理连通性与密钥有效性；请求体可选 `{"provider":"tencent"\|"amap"}` |
+| `POST /api/v1/location/resolve` | 按当前配置厂商与 L2 网格解析坐标，请求体为 `{"latitude":<f64>,"longitude":<f64>,"accuracyMeters":<f64?>,"source":"...","background":<bool?>}` |
 
 正文上限按路由分别判定，未登记的路径统一按 4 MiB 收体：声明了 `Content-Length` 且超限的，在读体之前直接 413；只有 `Transfer-Encoding: chunked` 而无长度的返回 411；两者都没有的视为无正文。
 

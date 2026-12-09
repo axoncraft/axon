@@ -47,8 +47,11 @@ impl RunRequest {
         };
         let channel_chain = balanced.chain;
         let model = balanced.model;
-        // 快速子代理不继承主 turn 的思考强度：交由模型自身默认值决定。
-        let reasoning_effort = if agent_identity.is_primary() {
+        let session_title_turn = super::run_session_title::is_session_title_transport(
+            options.transport_context.as_ref(),
+        );
+        // 快速子代理与标题生成不继承主 turn 的思考强度：交由模型自身默认值决定。
+        let reasoning_effort = if !session_title_turn && agent_identity.is_primary() {
             Some(resolve_run_reasoning_effort(command, config))
         } else {
             None
@@ -58,41 +61,68 @@ impl RunRequest {
         let model_profile_id = resolve_model_profile_id(config, &provider.name, &model.name)
             .unwrap_or(CLI_RUN_DEFAULT_MODEL_PROFILE_ID);
         validate_run_provider(&provider)?;
-        // 快速子代理不装配主 turn 工具策略：使用按身份裁剪的稳定前缀。
-        let stable_prefix = if agent_identity.is_primary() {
-            &startup.prompt_context.stable_prefix
+        let (mut model_input, execution_tools) = if session_title_turn {
+            // 标题生成是一次性无工具摘要：跳过工作区快照、Skill、AGENTS.md、记忆与全部工具 schema。
+            let model_payload = AgentModelPayload {
+                messages: vec![
+                    axon_agent_runtime::AgentModelMessage::text(
+                        "system",
+                        super::run_session_title::SESSION_TITLE_SYSTEM_PROMPT,
+                    ),
+                    axon_agent_runtime::AgentModelMessage::text("user", prompt.clone()),
+                ],
+                model_tools: Vec::new(),
+                context_section_count: 0,
+                agent_pane_included: false,
+                injected_context_messages: Vec::new(),
+            };
+            (
+                BuildRunModelPayloadOutput {
+                    persona_warnings: Vec::new(),
+                    model_payload,
+                    skill_selection: Default::default(),
+                    memory_recall: None,
+                    memory_disclosure_policy: agent_identity.memory_disclosure_policy(),
+                },
+                Arc::new(RwLock::new(ToolRegistry::new())),
+            )
         } else {
-            &startup.prompt_context.subagent_stable_prefix
+            // 快速子代理不装配主 turn 工具策略：使用按身份裁剪的稳定前缀。
+            let stable_prefix = if agent_identity.is_primary() {
+                &startup.prompt_context.stable_prefix
+            } else {
+                &startup.prompt_context.subagent_stable_prefix
+            };
+            let runtime_input = BuildRunModelPayloadInput {
+                config_path,
+                client_channel: options.client_channel,
+                config,
+                cwd: &cwd,
+                command,
+                startup: &startup,
+                stable_prefix,
+                prompt_for_model: &prompt,
+                session_id: &session_id,
+                model_history_json: model_history_json.as_deref(),
+                attached_files: &attached_files,
+                supports_vision: model.supports_vision,
+                transport_context: options.transport_context.as_ref(),
+                notification_chat_id: None,
+                context_window: model.context_window,
+                include_user_soul: agent_identity.includes_user_soul(),
+                include_personal_memory: agent_identity.includes_personal_memory(),
+                memory_disclosure_policy: agent_identity.memory_disclosure_policy(),
+                performance: performance.as_deref(),
+                workspace_snapshot_prewarm: options.workspace_snapshot_prewarm,
+                // 只有主 turn 能创建子代理：选型事实随同一身份判定注入。
+                include_delegation_catalog: agent_identity.is_primary(),
+            };
+            prepare_model_input_and_tools(&runtime_input)?
         };
-        let runtime_input = BuildRunModelPayloadInput {
-            config_path,
-            client_channel: options.client_channel,
-            config,
-            cwd: &cwd,
-            command,
-            startup: &startup,
-            stable_prefix,
-            prompt_for_model: &prompt,
-            session_id: &session_id,
-            model_history_json: model_history_json.as_deref(),
-            attached_files: &attached_files,
-            supports_vision: model.supports_vision,
-            transport_context: options.transport_context.as_ref(),
-            notification_chat_id: None,
-            context_window: model.context_window,
-            include_user_soul: agent_identity.includes_user_soul(),
-            include_personal_memory: agent_identity.includes_personal_memory(),
-            memory_disclosure_policy: agent_identity.memory_disclosure_policy(),
-            performance: performance.as_deref(),
-            workspace_snapshot_prewarm: options.workspace_snapshot_prewarm,
-            // 只有主 turn 能创建子代理：选型事实随同一身份判定注入。
-            include_delegation_catalog: agent_identity.is_primary(),
-        };
-        let (mut model_input, execution_tools) = prepare_model_input_and_tools(&runtime_input)?;
         // 非主 turn 身份（快速子代理）与 spawn_agent 子代理共用同一套工具收口：
         // 主 turn 专属能力既不下发给模型，也不留在执行注册表里。两条子代理构建路径
         // 必须用同一判据，否则同一类子代理会拿到不同的 tools 字段，前缀缓存随之作废。
-        let execution_tools = if agent_identity.is_primary() {
+        let execution_tools = if session_title_turn || agent_identity.is_primary() {
             execution_tools
         } else {
             model_input

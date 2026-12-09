@@ -638,3 +638,45 @@ fn test_prompt_cache_plan(format: PromptCacheProviderWireFormat) -> ProviderProm
         })
         .unwrap()
 }
+
+#[test]
+fn anthropic_places_system_cache_control_on_cacheable_workspace_skills_prefix() {
+    let plan = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
+        format: PromptCacheProviderWireFormat::AnthropicMessages,
+        capabilities: axon_config::ProviderCapabilities::for_protocol(
+            axon_config::PROVIDER_PROTOCOL_ANTHROPIC,
+        ),
+        supports_vision: true,
+        messages: vec![
+            AgentModelMessage::text("system", "基础系统指令"),
+            AgentModelMessage::context("developer", "<soul-context>soul</soul-context>"),
+            AgentModelMessage::context(
+                "developer",
+                "# AGENTS.md instructions\n\n<INSTRUCTIONS>repo rules</INSTRUCTIONS>",
+            ),
+            AgentModelMessage::context(
+                "developer",
+                "<available-skills-context>skill-a</available-skills-context>",
+            ),
+            AgentModelMessage::text("user", "第一轮提问"),
+        ]
+        .into(),
+        model_tools: vec![model_tool()],
+        prompt_cache_plan: test_prompt_cache_plan(PromptCacheProviderWireFormat::AnthropicMessages),
+    });
+
+    assert_eq!(plan.anthropic_system.len(), 4);
+    assert!(plan.anthropic_system[0].get("cache_control").is_none());
+    assert!(plan.anthropic_system[1].get("cache_control").is_none());
+    assert!(plan.anthropic_system[2].get("cache_control").is_none());
+    assert_eq!(
+        plan.anthropic_system[3]["cache_control"]["type"],
+        PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
+    );
+    assert!(
+        plan.anthropic_system[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<available-skills-context>")
+    );
+}

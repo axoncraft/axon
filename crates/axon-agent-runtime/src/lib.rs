@@ -502,6 +502,11 @@ mod tokenizer;
 mod tool_name_resolution;
 #[path = "core/tools/tool_registry.rs"]
 mod tool_registry;
+#[path = "core/context/tool_result_compactor.rs"]
+mod tool_result_compactor;
+#[cfg(test)]
+#[path = "core/context/tool_result_compactor_tests.rs"]
+mod tool_result_compactor_tests;
 #[path = "core/tools/tool_runtime_budget.rs"]
 mod tool_runtime_budget;
 mod turn_execution_ledger;

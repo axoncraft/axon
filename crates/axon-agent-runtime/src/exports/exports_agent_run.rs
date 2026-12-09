@@ -19,6 +19,10 @@ pub use crate::agent_run_model_tools::{
     agent_run_search_tool_receipt_summary, agent_run_shell_tool_receipt,
     agent_run_shell_tool_receipt_summary, agent_run_subagent_tool_receipt,
 };
+pub use crate::agent_run_read_file_receipt::{
+    READ_FILE_BATCH_SHARED_SUMMARY_BYTES, ReadFileBatchItemOutcome,
+    agent_run_read_file_batch_tool_receipt,
+};
 pub use crate::agent_run_runtime::{
     AGENT_RUN_ERROR_TYPE_CONFIGURATION, AGENT_RUN_ERROR_TYPE_INTERRUPTED,
     AGENT_RUN_ERROR_TYPE_MEMORY_PERSISTENCE, AGENT_RUN_ERROR_TYPE_PROVIDER_PROTOCOL,
@@ -32,7 +36,8 @@ pub use crate::agent_run_runtime::{
     agent_run_provider_reasoning_id, agent_run_provider_streaming_transport_input,
     agent_run_reasoning_part_id, agent_run_response_from_turn_report,
     agent_run_wire_transport_from_config, classify_agent_run_failover_error,
-    run_agent_channel_failover, validate_agent_run_provider_protocol,
+    effective_model_max_output_tokens, run_agent_channel_failover,
+    validate_agent_run_provider_protocol,
 };
 pub use crate::agent_run_tool_args::{
     AGENT_RUN_EDIT_DEFAULT_SUMMARY, AgentRunEditToolArgs, AgentRunJobToolArgs,
@@ -41,6 +46,7 @@ pub use crate::agent_run_tool_args::{
     agent_run_glob_tool_input_from_provider_args,
     agent_run_invoke_skill_tool_input_from_provider_args,
     agent_run_job_tool_args_from_provider_input, agent_run_read_file_tool_input_from_provider_args,
+    agent_run_read_file_tool_requests_from_provider_args,
     agent_run_search_tool_input_from_provider_args, agent_run_shell_tool_args_from_provider_input,
     agent_run_write_stdin_tool_input_from_provider_args,
 };

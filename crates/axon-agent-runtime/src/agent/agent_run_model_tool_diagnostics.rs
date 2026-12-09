@@ -78,6 +78,8 @@ pub(crate) fn apply_patch_diagnostics_clusters(
     serde_json::json!(output)
 }
 
+const POST_APPLY_DIAGNOSTICS_MAX_ERRORS: usize = 5;
+
 pub(crate) fn post_apply_diagnostics_errors(
     diagnostics_clusters: &serde_json::Value,
 ) -> serde_json::Value {
@@ -91,6 +93,7 @@ pub(crate) fn post_apply_diagnostics_errors(
                 .and_then(serde_json::Value::as_i64)
                 .is_none_or(|severity| severity == 1)
         })
+        .take(POST_APPLY_DIAGNOSTICS_MAX_ERRORS)
         .cloned()
         .collect::<Vec<_>>();
     serde_json::json!(errors)
@@ -187,5 +190,24 @@ mod tests {
         assert_eq!(clusters.len(), 7);
         assert_eq!(clusters[0]["truncation"]["retainedClusters"], 7);
         assert_eq!(clusters[0]["truncation"]["truncatedClusters"], 0);
+    }
+
+    #[test]
+    fn post_apply_diagnostics_errors_caps_at_five_clusters() {
+        let input = json!([
+            { "severity": 2, "message": "warning ignored" },
+            { "severity": 1, "message": "err-1" },
+            { "severity": 1, "message": "err-2" },
+            { "severity": 1, "message": "err-3" },
+            { "severity": 1, "message": "err-4" },
+            { "severity": 1, "message": "err-5" },
+            { "severity": 1, "message": "err-6" },
+            { "severity": 1, "message": "err-7" }
+        ]);
+        let errors = super::post_apply_diagnostics_errors(&input);
+        let items = errors.as_array().expect("errors array");
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[0]["message"], "err-1");
+        assert_eq!(items[4]["message"], "err-5");
     }
 }

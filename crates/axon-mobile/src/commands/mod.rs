@@ -12,6 +12,8 @@ pub mod conversation;
 pub mod gateway_extra;
 /// 移动端地理位置采集与状态查询命令。
 pub mod location;
+/// Android 原生位置权限与 LocationManager 定位桥接。
+mod location_android;
 /// 移动端外观与视图偏好命令。
 pub mod preferences;
 /// 目标看板、记忆与用量统计只读命令。

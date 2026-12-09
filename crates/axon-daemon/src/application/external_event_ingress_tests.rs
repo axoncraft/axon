@@ -411,6 +411,7 @@ fn client_location_accepts_missing_accuracy_and_preserves_client_kind() {
         cached_address: None,
         cached_provider: None,
         client_kind: Some("app".to_owned()),
+        local_loopback: None,
     });
 
     adapter

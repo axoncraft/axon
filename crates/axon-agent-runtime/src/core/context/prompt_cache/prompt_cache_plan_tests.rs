@@ -492,3 +492,58 @@ fn stable_prefix_hash_is_identical_after_warmup_and_three_rounds() {
         assert_eq!(round.namespace_key, rounds[0].namespace_key);
     }
 }
+
+#[test]
+fn cacheable_workspace_stable_context_keeps_base_hashes_invariant_across_workspaces() {
+    let build = |workspace_rules: &str, skills: &str| {
+        provider_prompt_cache_plan(vec![
+            AgentModelMessage::context("system", "基础系统指令"),
+            AgentModelMessage::context(
+                "system",
+                "<assistant-profile-context>soul</assistant-profile-context>",
+            ),
+            AgentModelMessage::context(
+                "developer",
+                "<user-agents-context>global</user-agents-context>",
+            ),
+            AgentModelMessage::context(
+                "developer",
+                format!(
+                    "# AGENTS.md instructions\n\n<INSTRUCTIONS>{workspace_rules}</INSTRUCTIONS>"
+                ),
+            ),
+            AgentModelMessage::context(
+                "developer",
+                format!("<available-skills-context>{skills}</available-skills-context>"),
+            ),
+            AgentModelMessage::text("user", "第一轮提问"),
+        ])
+    };
+    let ws_a = build("repo-a rules", "skill-a");
+    let ws_b = build("repo-b rules", "skill-b");
+
+    assert_eq!(ws_a.namespace_key, ws_b.namespace_key);
+    assert_eq!(ws_a.stable_prefix_hash, ws_b.stable_prefix_hash);
+    assert_eq!(
+        ws_a.session_stable_context_hash,
+        ws_b.session_stable_context_hash
+    );
+    let ws_a_kinds = ws_a
+        .segments
+        .iter()
+        .map(|segment| segment.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ws_a_kinds,
+        vec![
+            PromptCacheSegmentKind::System,
+            PromptCacheSegmentKind::Soul,
+            PromptCacheSegmentKind::UserAgents,
+            PromptCacheSegmentKind::WorkspaceStable,
+            PromptCacheSegmentKind::WorkspaceStable,
+            PromptCacheSegmentKind::ModelProfile,
+        ]
+    );
+    assert_ne!(ws_a.segments[3].hash, ws_b.segments[3].hash);
+    assert_ne!(ws_a.segments[4].hash, ws_b.segments[4].hash);
+}

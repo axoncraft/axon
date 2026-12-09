@@ -510,6 +510,7 @@ fn turn_record_from_part(
         reflection_notice: metadata.reflection_notice.clone(),
         turn_trace: None,
         origin_channel: metadata.origin_channel.clone(),
+        folded_tool_call_ids: Vec::new(),
     }
 }
 

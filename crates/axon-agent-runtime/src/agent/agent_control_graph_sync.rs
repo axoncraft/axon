@@ -221,6 +221,7 @@ fn node_from_agent(
     )
     .with_agent_path(agent.path.to_string())
     .with_status_snapshot(Some(status_snapshot(&agent.status)))
+    .with_role(agent.role.clone())
     .with_last_task_message(agent.last_task_message.clone())
 }
 

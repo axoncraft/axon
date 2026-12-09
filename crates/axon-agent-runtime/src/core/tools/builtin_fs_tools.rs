@@ -50,6 +50,10 @@ pub const READ_FILE_TOOL_FILTER_LEVEL_FIELD: &str = "filter_level";
 pub const READ_FILE_TOOL_OFFSET_FIELD: &str = "offset";
 /// read_file 工具可选 limit 字段。
 pub const READ_FILE_TOOL_LIMIT_FIELD: &str = "limit";
+/// read_file 批量读取可选 files 字段。
+pub const READ_FILE_TOOL_FILES_FIELD: &str = "files";
+/// read_file 单次批量读取最大文件切片数。
+pub const READ_FILE_BATCH_MAX_FILES: usize = 8;
 
 /// 只读 FS 工具只读执行原因。
 pub const FS_TOOL_REASON_READ_ONLY: &str = "fs_tool:read_only";
@@ -271,22 +275,22 @@ impl ReadOnlyFsToolRuntime {
 pub(crate) fn read_file_tool_definition() -> ToolDefinition {
     let mut schema = ToolSchema::object(
         READ_FILE_TOOL_SCHEMA_VERSION,
-        [READ_FILE_TOOL_PATH_FIELD],
+        std::iter::empty::<&str>(),
         vec![
             ToolSchemaField::new(
                 READ_FILE_TOOL_PATH_FIELD,
                 ToolSchemaFieldKind::NonBlankString,
-                "文件路径；相对路径基于 root，也接受绝对路径和父目录路径。",
+                "单文件读取路径；相对路径基于 root，也接受绝对路径和父目录路径。与 files 二选一。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_OFFSET_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选 1-based 起始行；默认从首行开始。",
+                "可选 1-based 起始行（仅用于单文件 path 模式）；默认从首行开始。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_LIMIT_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选最大返回行数，必须为正整数。",
+                "可选最大返回行数（仅用于单文件 path 模式），必须为正整数。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_FILTER_LEVEL_FIELD,
@@ -298,11 +302,44 @@ pub(crate) fn read_file_tool_definition() -> ToolDefinition {
     schema.input_schema["properties"][READ_FILE_TOOL_OFFSET_FIELD]["minimum"] =
         serde_json::json!(1);
     schema.input_schema["properties"][READ_FILE_TOOL_LIMIT_FIELD]["minimum"] = serde_json::json!(1);
+    schema.input_schema["properties"][READ_FILE_TOOL_FILES_FIELD] = serde_json::json!({
+        "type": "array",
+        "description": "可选批量读取列表（1 到 8 项，与 path 二选一）；适合一次读取多个互不依赖的文本或文档切片，图片仍需单独用 path 读取。",
+        "minItems": 1,
+        "maxItems": READ_FILE_BATCH_MAX_FILES,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [READ_FILE_TOOL_PATH_FIELD],
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "pattern": "\\S",
+                    "description": "文件路径；相对路径基于 root，也接受绝对路径和父目录路径。"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选 1-based 起始行；默认从首行开始。"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选最大返回行数，必须为正整数。"
+                },
+                "filter_level": {
+                    "type": "string",
+                    "enum": ["none", "minimal", "aggressive"],
+                    "description": "输出过滤强度；默认沿用外层 filter_level 或 none。"
+                }
+            }
+        }
+    });
     ToolDefinition {
         id: READ_FILE_TOOL_ID,
         namespace: crate::AGENT_TOOL_NAMESPACE.to_owned(),
         name: READ_FILE_TOOL_NAME.to_owned(),
-        description: "读取一个本地文件。文本与受支持文档返回带原始行号的文本页，内容较长时用 offset 和 limit 分页，返回的行号、标签和 nextOffset 可用于继续读取或精确编辑；PNG/JPEG/WebP/GIF 图片返回图片本身，此时只用 path，offset、limit 与 filter_level 会被忽略。看图片不要去安装图像库、写解码脚本或生成缩略图，同一张图已在本轮读过就不要重复读取。图片会自动归一化为单帧 8-bit sRGB 并按像素与字节预算降采样，回执给出实际尺寸与坐标换算比例；源图上限为 50 MiB、6400 万像素、长边 65535 px，超过时按提示先缩小。支持绝对路径和包含 .. 的路径。".to_owned(),
+        description: "读取一个或多个本地文件。单文件模式传 path（可选 offset、limit、filter_level）；需要一次查看多个不连续切片或独立文本/文档文件时改传 files 数组（最多 8 项，与 path 二选一，节省往返轮次）。文本与受支持文档返回带原始行号的文本页、标签和 nextOffset；PNG/JPEG/WebP/GIF 图片仅支持单文件 path 模式，返回图片本身并自动归一化为单帧 8-bit sRGB、按像素与字节预算降采样（源图上限 50 MiB、6400 万像素、长边 65535 px）。支持绝对路径和包含 .. 的路径。".to_owned(),
         schema,
         enabled: true,
         concurrency_policy: axon_domain::ToolConcurrencyPolicy::ParallelSafe,

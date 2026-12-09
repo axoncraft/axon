@@ -181,6 +181,7 @@ pub fn gateway_health_sync() -> GatewayHealthDto {
     let (available, consecutive_failures) = record_probe(connected, active_profile.as_deref());
 
     let (reason, actions) = if connected {
+        crate::location::prewarm_status_async();
         ("网关已连接，运行态数据可用".to_string(), Vec::new())
     } else if !listening {
         (

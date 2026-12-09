@@ -114,12 +114,28 @@ fn update_status_cache(status: &DaemonLocationStatus) -> SoftStatusCache {
 
 /// 使网关位置开关软缓存与失败退避失效（在设置页切换开关、厂商、切档或保存密钥后立即调用）。
 pub fn invalidate_status_cache() {
-    let mut guard = runtime_mutex()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.status_cache = None;
-    guard.capture_failure_until_ms = None;
-    guard.capability_cache = None;
+    {
+        let mut guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.status_cache = None;
+        guard.capture_failure_until_ms = None;
+        guard.capability_cache = None;
+    }
+    spawn_background_status_refresh();
+}
+
+/// 网关连通后异步预热位置开关状态，使默认关闭态首条消息达到 0ms 零阻塞。
+pub fn prewarm_status_async() {
+    let should_fetch = {
+        let guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.status_cache.is_none()
+    };
+    if should_fetch {
+        spawn_background_status_refresh();
+    }
 }
 
 fn spawn_background_status_refresh() {
@@ -208,11 +224,9 @@ fn read_soft_status() -> Option<SoftStatusCache> {
         if now.saturating_sub(entry.fetched_at_ms) <= ttl {
             return Some(entry);
         }
-        // 关闭态过期时后台异步刷新，本轮发消息保持 0ms 零延迟。
-        if !entry.enabled {
-            spawn_background_status_refresh();
-            return Some(entry);
-        }
+        // stale-while-revalidate：无论开关启用或关闭，过期后均由后台异步刷新，热路径保持 0ms。
+        spawn_background_status_refresh();
+        return Some(entry);
     }
 
     let fresh = core_location_status_fast().ok()?;
@@ -256,42 +270,56 @@ pub fn capture_for_message_send() -> Option<ClientLocationSubmission> {
     }
 
     let now = now_unix_ms();
-    {
+    let mut updated_entry_to_persist = None;
+    let cached_hit = {
         let mut guard = runtime_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure_l1_loaded(&mut guard);
-        if let Some(entry) = guard.l1_cache.as_ref()
+        if let Some(entry) = guard.l1_cache.as_mut()
             && is_l1_fresh(entry.captured_at_ms, now, DESKTOP_L1_TTL_MS)
-            && entry.provider.as_deref() == Some(status.provider.as_str())
         {
-            if entry.address.is_none() {
-                spawn_l1_address_backfill(
-                    entry.latitude,
-                    entry.longitude,
-                    entry.accuracy_meters,
-                    entry.source.clone(),
-                    entry.captured_at_ms,
-                    status.provider.clone(),
-                );
+            if entry.provider.as_deref() == Some(status.provider.as_str()) {
+                Some(ClientLocationSubmission {
+                    latitude: entry.latitude,
+                    longitude: entry.longitude,
+                    accuracy_meters: entry.accuracy_meters,
+                    source: entry.source.clone(),
+                    captured_at_ms: entry.captured_at_ms,
+                    cached_address: entry.address.clone(),
+                    cached_provider: entry.provider.clone(),
+                    client_kind: "desktop".to_owned(),
+                })
+            } else {
+                // 切换服务商时复用 4h 新鲜坐标，不重采硬件定位，由网关按新厂商补齐街道。
+                entry.provider = Some(status.provider.clone());
+                entry.address = None;
+                updated_entry_to_persist = Some(entry.clone());
+                Some(ClientLocationSubmission {
+                    latitude: entry.latitude,
+                    longitude: entry.longitude,
+                    accuracy_meters: entry.accuracy_meters,
+                    source: entry.source.clone(),
+                    captured_at_ms: entry.captured_at_ms,
+                    cached_address: None,
+                    cached_provider: None,
+                    client_kind: "desktop".to_owned(),
+                })
             }
-            return Some(ClientLocationSubmission {
-                latitude: entry.latitude,
-                longitude: entry.longitude,
-                accuracy_meters: entry.accuracy_meters,
-                source: entry.source.clone(),
-                captured_at_ms: entry.captured_at_ms,
-                cached_address: entry.address.clone(),
-                cached_provider: entry.provider.clone(),
-                client_kind: "desktop".to_owned(),
-            });
-        }
-        if guard
+        } else if guard
             .capture_failure_until_ms
             .is_some_and(|until_ms| now < until_ms)
         {
             return None;
+        } else {
+            None
         }
+    };
+    if let Some(entry) = updated_entry_to_persist {
+        persist_l1_entry(&entry);
+    }
+    if let Some(hit) = cached_hit {
+        return Some(hit);
     }
 
     let coords = match capture_native_location(NATIVE_TIMEOUT_DESKTOP_MS) {
@@ -347,17 +375,6 @@ pub fn capture_for_message_send() -> Option<ClientLocationSubmission> {
     }
     persist_l1_entry(&updated_entry);
 
-    if cached_address.is_none() {
-        spawn_l1_address_backfill(
-            coords.latitude,
-            coords.longitude,
-            Some(coords.accuracy_meters),
-            coords.source.as_str().to_owned(),
-            coords.captured_at_ms,
-            status.provider,
-        );
-    }
-
     Some(ClientLocationSubmission {
         latitude: coords.latitude,
         longitude: coords.longitude,
@@ -368,6 +385,36 @@ pub fn capture_for_message_send() -> Option<ClientLocationSubmission> {
         cached_provider,
         client_kind: "desktop".to_owned(),
     })
+}
+
+/// 消息成功提交网关后，按需在后台回填桌面端 L1 缓存中的街道地址，避免提交失败时白耗额度。
+pub fn schedule_backfill_after_submit(submission: Option<&ClientLocationSubmission>) {
+    let Some(sample) = submission else {
+        return;
+    };
+    if sample.cached_address.is_some() {
+        return;
+    }
+    let expected_provider = {
+        let guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .status_cache
+            .as_ref()
+            .map(|status| status.provider.clone())
+    };
+    let Some(provider) = expected_provider else {
+        return;
+    };
+    spawn_l1_address_backfill(
+        sample.latitude,
+        sample.longitude,
+        sample.accuracy_meters,
+        sample.source.clone(),
+        sample.captured_at_ms,
+        provider,
+    );
 }
 
 /// 读取网关侧地理位置总状态与网关当前位置。

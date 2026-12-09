@@ -86,19 +86,30 @@ fn capture_blocking(timeout_ms: u64) -> Result<GeoCoordinates, NativeLocationErr
         }
     })?;
 
+    struct GeoClueStopGuard<'a>(&'a Proxy<'a>);
+    impl Drop for GeoClueStopGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.call::<_, _, ()>("Stop", &());
+        }
+    }
+    let _stop_guard = GeoClueStopGuard(&client);
+
     let deadline =
         std::time::Instant::now() + Duration::from_millis(timeout_ms.saturating_sub(150));
     let mut location_path: Option<OwnedObjectPath> = None;
-    while std::time::Instant::now() < deadline {
+    loop {
         if let Ok(path) = client.get_property::<OwnedObjectPath>("Location")
             && path.as_str() != "/"
         {
             location_path = Some(path);
             break;
         }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
         thread::sleep(Duration::from_millis(120));
     }
-    let _ = client.call::<_, _, ()>("Stop", &());
+    drop(_stop_guard);
 
     let Some(path) = location_path else {
         return Err(NativeLocationError::Timeout);

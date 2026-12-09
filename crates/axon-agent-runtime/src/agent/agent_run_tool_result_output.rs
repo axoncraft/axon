@@ -113,13 +113,14 @@ pub fn agent_run_tool_result_archive_text(receipt: &AgentRunToolResultReceipt) -
     let metadata = receipt
         .metadata
         .as_ref()
-        .map(provider_visible_metadata)
+        .map(|metadata| provider_visible_metadata(metadata, &receipt.summary))
         .unwrap_or(serde_json::Value::Null);
     serialize(&output_payload(
         receipt,
         receipt.summary.clone(),
         metadata,
         feedback,
+        false,
     ))
 }
 
@@ -128,12 +129,16 @@ pub(super) fn tool_result_output(
     policy: AgentRunToolOutputPolicy,
 ) -> String {
     let feedback = tool_feedback(receipt);
-    let provider_metadata = receipt.metadata.as_ref().map(provider_visible_metadata);
+    let provider_metadata = receipt
+        .metadata
+        .as_ref()
+        .map(|metadata| provider_visible_metadata(metadata, &receipt.summary));
     let full = output_payload(
         receipt,
         receipt.summary.clone(),
         provider_metadata.clone().unwrap_or(serde_json::Value::Null),
         feedback.clone(),
+        false,
     );
     let serialized = serialize(&full);
     if serialized.len() <= policy.max_output_bytes() {
@@ -171,7 +176,7 @@ pub(super) fn tool_result_output(
             .cloned()
             .unwrap_or(serde_json::Value::Null),
         "output_ref": output_ref_value(receipt, true),
-        "archive_read_hint": archive_read_hint(receipt),
+        "archive_read_hint": archive_read_hint(receipt, true),
         "metadata": {
             "truncated": true,
             "marker": TOOL_OUTPUT_TRUNCATION_MARKER,
@@ -188,6 +193,7 @@ fn output_payload(
     summary: String,
     metadata: serde_json::Value,
     feedback: Option<serde_json::Value>,
+    truncated: bool,
 ) -> serde_json::Value {
     let session_id = receipt
         .metadata
@@ -196,6 +202,11 @@ fn output_payload(
         .filter(|value| !value.is_null())
         .cloned()
         .unwrap_or(serde_json::Value::Null);
+    let output_ref = if is_shadow_only_output_ref(receipt, truncated) {
+        serde_json::Value::Null
+    } else {
+        output_ref_value(receipt, true)
+    };
     let mut payload = serde_json::json!({
         "tool": receipt.tool_name,
         "status": receipt.status,
@@ -205,8 +216,8 @@ fn output_payload(
         "summary": summary,
         "metadata": metadata,
         "session_id": session_id,
-        "output_ref": output_ref_value(receipt, false),
-        "archive_read_hint": archive_read_hint(receipt),
+        "output_ref": output_ref,
+        "archive_read_hint": archive_read_hint(receipt, truncated),
     });
     if let Some(feedback) = feedback {
         payload["feedback"] = feedback;
@@ -278,13 +289,135 @@ fn truncated_metadata(metadata: &str, policy: AgentRunToolOutputPolicy) -> serde
     })
 }
 
-fn provider_visible_metadata(metadata: &serde_json::Value) -> serde_json::Value {
+/// 对 Provider 可见的回执 metadata 做去重裁剪。
+///
+/// 原始 `receipt.metadata` 仍完整保留供 TUI、桌面端、事件流与写后检查消费；
+/// 仅在构造发往模型（及归档等价文本）的工具消息时剥离与 `receipt.summary`、
+/// 外层信封或内部遥测重复的字段，降低单次工具调用的 Token 占用。
+fn provider_visible_metadata(metadata: &serde_json::Value, summary: &str) -> serde_json::Value {
     let mut metadata = metadata.clone();
-    if let Some(object) = metadata.as_object_mut() {
-        object.remove("modelMessages");
-        object.remove(TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY);
+    let Some(object) = metadata.as_object_mut() else {
+        return metadata;
+    };
+    object.remove("modelMessages");
+    object.remove("archiveRef");
+    object.remove(TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY);
+    match object.get("kind").and_then(serde_json::Value::as_str) {
+        Some("exec") => strip_exec_metadata(object),
+        Some("job") => strip_job_metadata(object),
+        Some("read_file") => strip_read_file_metadata(object),
+        Some("read_file_batch") => {
+            object.remove("lspBackground");
+        }
+        Some("search") => strip_search_metadata(object),
+        Some("glob") => strip_glob_metadata(object),
+        Some("mcp") => strip_mcp_metadata(object, summary),
+        Some("edit") => strip_edit_metadata(object),
+        _ => {}
     }
     metadata
+}
+
+fn remove_metadata_keys(object: &mut serde_json::Map<String, serde_json::Value>, keys: &[&str]) {
+    for key in keys {
+        object.remove(*key);
+    }
+}
+
+fn strip_output_stream_previews(object: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(output) = object
+        .get_mut("output")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    for stream_key in ["stdout", "stderr"] {
+        if let Some(stream) = output
+            .get_mut(stream_key)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            remove_metadata_keys(stream, &["preview", "sha256"]);
+        }
+    }
+}
+
+fn strip_exec_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    remove_metadata_keys(
+        object,
+        &[
+            "summary",
+            "outputPreview",
+            "toolName",
+            "status",
+            "remoteTriggerAllowed",
+            "sessionId",
+        ],
+    );
+    strip_output_stream_previews(object);
+}
+
+fn strip_job_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    remove_metadata_keys(object, &["summary", "outputPreview", "toolName", "status"]);
+    strip_output_stream_previews(object);
+}
+
+fn strip_read_file_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    remove_metadata_keys(
+        object,
+        &[
+            "seenLines",
+            "lspBackground",
+            "contentSha256",
+            "originalChars",
+            "filteredChars",
+            "filter",
+        ],
+    );
+}
+
+fn strip_search_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    object.remove("files");
+}
+
+fn strip_glob_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    object.remove("entries");
+}
+
+fn strip_mcp_metadata(object: &mut serde_json::Map<String, serde_json::Value>, summary: &str) {
+    object.remove("outputPreview");
+    let single_text_matches_summary = object
+        .get("contentBlocks")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|blocks| {
+            let [single] = blocks.as_slice() else {
+                return false;
+            };
+            single.get("kind").and_then(serde_json::Value::as_str) == Some("text")
+                && single.get("text").and_then(serde_json::Value::as_str) == Some(summary)
+        });
+    if single_text_matches_summary {
+        object.remove("contentBlocks");
+    }
+}
+
+fn strip_edit_metadata(object: &mut serde_json::Map<String, serde_json::Value>) {
+    remove_metadata_keys(object, &["summary", "diagnosticsSummary"]);
+    if let Some(lsp) = object
+        .get_mut("lsp")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        lsp.remove("documents");
+    }
+    if let Some(files) = object
+        .get_mut("files")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for file in files {
+            if let Some(file_object) = file.as_object_mut() {
+                remove_metadata_keys(file_object, &["blockResolutions", "seenLines"]);
+            }
+        }
+    }
 }
 
 fn bounded_chars(value: &str, max_chars: usize) -> String {
@@ -349,6 +482,7 @@ fn compact_output_payload(
             candidate.clone(),
             metadata.clone(),
             feedback.clone(),
+            true,
         );
         if serialize(&payload).len() <= policy.max_output_bytes() {
             best = candidate;
@@ -359,7 +493,39 @@ fn compact_output_payload(
             high = candidate_chars - 1;
         }
     }
-    output_payload(receipt, best, metadata, feedback)
+    output_payload(receipt, best, metadata, feedback, true)
+}
+
+fn is_shadow_only_output_ref(receipt: &AgentRunToolResultReceipt, truncated: bool) -> bool {
+    !truncated
+        && receipt
+            .output_ref
+            .as_ref()
+            .is_some_and(|output_ref| output_ref.preview.is_empty())
+}
+
+pub(super) fn tool_result_shadow_archive_path(
+    receipt: &AgentRunToolResultReceipt,
+) -> Option<String> {
+    let output_ref = receipt
+        .output_ref
+        .as_ref()
+        .filter(|output_ref| output_ref.preview.is_empty())?;
+    receipt
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            output_ref
+                .archive_ref
+                .as_ref()
+                .map(|archive| archive.relative_path.trim().to_owned())
+                .filter(|path| !path.is_empty())
+        })
 }
 
 fn minimal_output_ref(output_ref: &axon_domain::OutputRef) -> axon_domain::OutputRef {
@@ -394,16 +560,18 @@ fn output_ref_value(receipt: &AgentRunToolResultReceipt, clear_preview: bool) ->
     value
 }
 
-fn archive_read_hint(receipt: &AgentRunToolResultReceipt) -> Option<&'static str> {
-    receipt.output_ref.as_ref().and_then(|_| {
-        receipt
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get(TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY))
-            .and_then(serde_json::Value::as_str)
-            .filter(|path| !path.trim().is_empty())
-            .map(|_| TOOL_OUTPUT_ARCHIVE_READ_HINT)
-    })
+fn archive_read_hint(receipt: &AgentRunToolResultReceipt, truncated: bool) -> Option<&'static str> {
+    let output_ref = receipt.output_ref.as_ref()?;
+    if !truncated && output_ref.preview.is_empty() {
+        return None;
+    }
+    receipt
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY))
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(|_| TOOL_OUTPUT_ARCHIVE_READ_HINT)
 }
 
 fn serialize(value: &serde_json::Value) -> String {

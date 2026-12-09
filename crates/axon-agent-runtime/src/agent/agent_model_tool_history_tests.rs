@@ -93,6 +93,7 @@ fn provider_normalize_splits_conflicting_tool_metadata_without_loss() {
         call_id: "call-1".to_owned(),
         output: "完成".to_owned(),
         success: true,
+        shadow_archive_path: None,
     });
 
     let messages = [message];

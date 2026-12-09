@@ -61,6 +61,34 @@ where
         )
     }
 
+    /// 记录本轮内已在模型上下文折叠的工具回执 `call_id` 集合，供跨轮重建逐字节对齐。
+    pub fn record_folded_tool_calls(
+        &self,
+        root: &Path,
+        thread_id: &str,
+        call_ids: Vec<String>,
+        recorded_at_ms: u64,
+    ) -> Result<(), String> {
+        let mut unique = std::collections::BTreeSet::new();
+        for call_id in call_ids {
+            let trimmed = call_id.trim();
+            if !trimmed.is_empty() {
+                unique.insert(trimmed.to_owned());
+            }
+        }
+        if unique.is_empty() {
+            return Ok(());
+        }
+        self.append_simple(
+            root,
+            thread_id,
+            recorded_at_ms,
+            ThreadEvent::ToolResultsFolded {
+                call_ids: unique.into_iter().collect(),
+            },
+        )
+    }
+
     pub(super) fn append_simple(
         &self,
         root: &Path,
@@ -225,6 +253,14 @@ impl ThreadService<crate::JsonlThreadEventStore> {
                     .or(turn.interrupted_at_ms)
                     .unwrap_or(turn.started_at_ms),
                 ThreadEvent::TurnCompleted { turn: turn.clone() },
+            ));
+        }
+        if !detail.folded_tool_call_ids.is_empty() {
+            events.push((
+                thread.updated_at_ms,
+                ThreadEvent::ToolResultsFolded {
+                    call_ids: detail.folded_tool_call_ids.iter().cloned().collect(),
+                },
             ));
         }
         let records = events

@@ -3,9 +3,10 @@
 use super::model::{Skill, SkillLoadOutcome, SkillScope};
 use std::collections::BTreeSet;
 
-const DEFAULT_SKILL_METADATA_CHAR_BUDGET: usize = 16_000;
+const DEFAULT_SKILL_METADATA_CHAR_BUDGET: usize = 64_000;
 const SKILL_METADATA_CONTEXT_WINDOW_PERCENT: u64 = 2;
 const APPROX_CHARS_PER_TOKEN: u64 = 4;
+const RELEVANT_SKILLS_TOP_LIMIT: usize = 5;
 const SKILL_NAME_WEIGHT: usize = 8;
 const SKILL_DESCRIPTION_WEIGHT: usize = 4;
 const SKILL_CONTENT_WEIGHT: usize = 1;
@@ -18,7 +19,8 @@ pub struct SkillRenderBudget {
 }
 
 impl SkillRenderBudget {
-    /// 按 Codex 同类策略使用模型上下文窗口的 2% 作为 Skill metadata 预算。
+    /// 按 Codex 同类策略使用模型上下文窗口的 2% 作为 Skill metadata 预算，
+    /// 但至少保留 `DEFAULT_SKILL_METADATA_CHAR_BUDGET`，避免缩窗时截断技能描述。
     #[must_use]
     pub fn for_context_window(context_window: u64) -> Self {
         if context_window == 0 {
@@ -28,9 +30,10 @@ impl SkillRenderBudget {
             .saturating_mul(SKILL_METADATA_CONTEXT_WINDOW_PERCENT)
             .saturating_div(100)
             .max(1);
+        let scaled = usize::try_from(token_budget.saturating_mul(APPROX_CHARS_PER_TOKEN))
+            .unwrap_or(usize::MAX);
         Self {
-            max_chars: usize::try_from(token_budget.saturating_mul(APPROX_CHARS_PER_TOKEN))
-                .unwrap_or(usize::MAX),
+            max_chars: scaled.max(DEFAULT_SKILL_METADATA_CHAR_BUDGET),
         }
     }
 }
@@ -69,7 +72,7 @@ impl SkillsRenderer {
     ) -> SkillRenderReport {
         // 预算耗尽时按字母序截断，技能名落在后半段的会被挤掉。
         // 先生口径：系统技能最优先，其次用户技能，工作区技能排在最后；
-        // 默认预算同时提到 16K 字符，正常规模的技能集不会触发截断。
+        // 默认预算同时提到 64K 字符，正常规模的技能集不会触发截断。
         let mut visible = outcome.skills.iter().collect::<Vec<_>>();
         visible.sort_by_key(|skill| match skill.metadata.scope {
             SkillScope::System => 0u8,
@@ -115,6 +118,7 @@ impl SkillsRenderer {
         if ranked.is_empty() {
             return empty_report(outcome.errors.len());
         }
+        ranked.truncate(RELEVANT_SKILLS_TOP_LIMIT);
 
         let skills = ranked.iter().map(|(_, skill)| *skill).collect::<Vec<_>>();
         render_skill_listing(
@@ -235,17 +239,14 @@ fn render_available_skill(skill: &Skill, description_chars: Option<usize>) -> St
     text
 }
 
-fn render_relevant_skill(skill: &Skill, description_chars: Option<usize>) -> String {
-    let mut text = format!(
-        "- name: {}\n  source: {}\n  context_scope: {}\n  source_scope: {}",
+fn render_relevant_skill(skill: &Skill, _description_chars: Option<usize>) -> String {
+    format!(
+        "- name: {} | source: {} | context_scope: {} | source_scope: {}\n",
         skill.metadata.name,
         skill.metadata.source_ref(),
         skill.metadata.scope.context_scope(),
         skill.metadata.scope,
-    );
-    append_skill_description(&mut text, &skill.metadata.description, description_chars);
-    text.push('\n');
-    text
+    )
 }
 
 fn append_skill_description(text: &mut String, description: &str, max_chars: Option<usize>) {

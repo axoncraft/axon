@@ -247,6 +247,7 @@ mod tests {
             channel_attempts: Vec::new(),
             reasoning_messages: Vec::new(),
             turn_events: Vec::new(),
+            folded_tool_call_ids: Vec::new(),
             max_tokens_truncated: false,
         }
     }

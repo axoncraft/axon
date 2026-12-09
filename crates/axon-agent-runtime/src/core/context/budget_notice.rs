@@ -20,6 +20,8 @@ use crate::{
 
 /// 收尾预警的稳定前缀。
 pub(crate) const WARN_NOTE_PREFIX: &str = "当前任务窗口距离自动换窗还剩 ";
+/// 窗口耗尽交接指令的稳定前缀。
+pub(crate) const FALLBACK_NOTE_PREFIX: &str = "当前任务窗口已耗尽。";
 /// 中段保值提示的稳定前缀。
 pub(crate) const MIDWAY_NOTE_PREFIX: &str = "本窗口预算仍充足，但现在是记录成本最低的时刻：";
 /// assistant 消息 role，用于统计距上一次便签写入的步数。
@@ -31,8 +33,6 @@ impl super::WindowRolloverPolicyRuntime {
     /// 只扫描运行态标记：一遍循环同时还原三档去重标记与步数，避免每轮 turn 顶部
     /// 复制完整历史或做第二次遍历。
     pub(crate) fn refresh_rollover_markers(&mut self, messages: &[AgentModelMessage]) {
-        let fallback_note =
-            crate::runtime_note_content(AgentRuntimeNoteKind::PayloadBudgetGate, &fallback_note());
         let mut warn_emitted = false;
         let mut midway_emitted = false;
         let mut fallback_emitted = false;
@@ -42,7 +42,7 @@ impl super::WindowRolloverPolicyRuntime {
             match &message.kind {
                 AgentModelMessageKind::RuntimeNote(AgentRuntimeNoteKind::PayloadBudgetGate) => {
                     let is_warn = message.content.contains(WARN_NOTE_PREFIX);
-                    let is_fallback = message.content == fallback_note;
+                    let is_fallback = message.content.contains(FALLBACK_NOTE_PREFIX);
                     warn_emitted |= is_warn || is_fallback;
                     fallback_emitted |= is_fallback;
                 }
@@ -190,7 +190,7 @@ fn is_notes_write_tool_name(name: &str) -> bool {
 #[must_use]
 pub(crate) fn midway_note() -> String {
     format!(
-        "{MIDWAY_NOTE_PREFIX}如果下面任一条现在只活在这段对话里，就用 builtin.notes_append_to_file 追加进 checkpoint.md：用户明确要求、不能违反的约束；已定下并知道理由的决策；已排除并知道为什么排除的方案。没有就不写，不要把整段对话搬进便签。换窗会把整个窗口丢掉再重建对代码的理解，追加一次便签只是一次很便宜的调用。"
+        "{MIDWAY_NOTE_PREFIX}如果下面任一条现在只活在这段对话里，就用 builtin.notes_append_to_file 追加进 checkpoint.md：用户明确要求、不能违反的约束；已定下并知道理由的决策；已排除并知道为什么排除的方案。没有就不写，不要把整段对话搬进便签；记录时严格区分已确认事实与未验证推测，原样保留路径、版本号、报错、参数、ID 等精确数据并附 `[id: <window_id>:<ordinal>]` 溯源锚点。换窗会把整个窗口丢掉再重建对代码的理解，追加一次便签只是一次很便宜的调用。"
     )
 }
 
@@ -213,7 +213,7 @@ pub(crate) fn warn_note(
         _ => "（步均样本不足，暂不折算步数）".to_owned(),
     };
     format!(
-        "{WARN_NOTE_PREFIX}{remaining_tokens} tokens{pace_clause}。判断：这个工作单元能在这些步内收口，就继续做完；不能就先落到可中断点，等正在进行的工具调用回执落地、检查跑完、结论确定，再用 builtin.notes_write_file 覆盖写入 checkpoint.md（上限 {max_tokens} tokens，超限会被拒绝），然后调用 builtin.new_context。便签按固定小节写：目标 / 已完成步骤（含文件路径、命令、关键 ID）/ 待办 / 已验证证据 / 下一步命令；旧窗口的原文与输出可用 history_list_windows、history_search_contents、history_read_item 回读。不要在工具调用中途换窗：窗口结束后才落地的回执没有调用可以挂靠。若要读大文件或跑长测试，按更坏的估计，一步就可能吃掉这几步的预算。注意：便签写完必须在本轮真的调用 builtin.new_context，只在答复里说一句要换窗不会切换窗口，本轮会正常结束，任务就此停在半途。",
+        "{WARN_NOTE_PREFIX}{remaining_tokens} tokens{pace_clause}。判断：这个工作单元能在这些步内收口，就继续做完；不能就先落到可中断点，等正在进行的工具调用回执落地、检查跑完、结论确定，再用 builtin.notes_write_file 覆盖写入 checkpoint.md（上限 {max_tokens} tokens，超限会被拒绝），然后调用 builtin.new_context。便签按 `# Task State` 固定 10 节写（当前目标 / 用户明确要求 / 已确认事实 / 关键决策 / 已完成工作 / 当前状态 / 未解决问题 / 关键细节 / 下一步 / 原始记录索引），暂无内容写「无」；必须严格区分事实与推测（未验证假设标注「推测/待验证」放入未解决问题）、禁止随意压缩精确数据（配置、路径、行号、版本号、错误信息、API 参数、数据库字段与关键 ID 原样保留）、必须保留可追溯性（附 `[id: <window_id>:<ordinal>]` 与关键定位于原始记录索引）；旧窗口的原文与输出可用 history_list_windows、history_search_contents、history_read_item 回读。不要在工具调用中途换窗：窗口结束后才落地的回执没有调用可以挂靠。若要读大文件或跑长测试，按更坏的估计，一步就可能吃掉这几步的预算。注意：便签写完必须在本轮真的调用 builtin.new_context，只在答复里说一句要换窗不会切换窗口，本轮会正常结束，任务就此停在半途。",
         max_tokens = crate::session_notes::SESSION_NOTES_CHECKPOINT_MAX_TOKENS,
     )
 }
@@ -221,24 +221,51 @@ pub(crate) fn warn_note(
 /// 窗口耗尽时下发的唯一交接指令。
 ///
 /// 预算数字从常量拼装而不是写死在字面量里：常量一调，提示语自动跟着走，
-/// 不会出现「代码改成 8K、提示语还写 4K」这种漂移。正文按整段相等参与历史去重，
-/// 因此不要为了措辞微调改动字面量。
+/// 不会出现「代码改成 8K、提示语还写 4K」这种漂移。历史去重依赖稳定前缀
+/// `FALLBACK_NOTE_PREFIX`，改文案时必须保持该前缀不变，使新旧窗口都能稳定识别。
 #[must_use]
 pub(crate) fn fallback_note() -> String {
     format!(
-        "当前任务窗口已耗尽。不要在本窗口继续任务或给出最终答复，新窗口不会自动包含本次对话。现在只允许一次便签写入：调用 builtin.notes_write_file 覆盖写入 checkpoint.md，这是全会话唯一的便签，既记录工作状态也承担这次交接。必须按固定小节写，缺一节新窗口就会失去对应事实：
-1. 目标：这次任务要交付什么；
-2. 已完成步骤：按顺序写，每步带文件路径、执行的命令、关键 ID（会话/作业/请求标识）；
-3. 待办：还没做的，按优先级列出；
-4. 已验证证据：跑过的检查与结果、读过的关键文件；
-5. 下一步命令：新窗口第一步该执行什么。
-示例：
-- 目标：修复窗口轮转失败；
-- 已完成步骤：1) 改 crates/axon-session/src/.../jsonl_store.rs 增加正文外置，cargo test -p axon-session --lib 通过；2) 改 crates/axon-cli/src/.../session_prune.rs 的归属判定，未跑全量；
-- 待办：跑全量门禁；
-- 已验证证据：单测 9 条通过；
-- 下一步命令：cargo test --workspace。
-上限 {max_tokens} tokens（按 UTF-8 字节数除以 4 估算，约 {max_token_kib} KiB 文本）：超限会被拒绝并要求重写。写完后立即调用 builtin.new_context，不要使用除便签与 new_context 之外的任何工具。旧窗口逐字稿不在新上下文里：需要命令原文、工具输出或旧结论时，用 history_list_windows 找到窗口、history_search_contents 检索、history_read_item 读取，不要凭印象补全。",
+        "{FALLBACK_NOTE_PREFIX}不要在本窗口继续任务或给出最终答复，新窗口不会自动包含本次对话。现在只允许一次便签写入：调用 builtin.notes_write_file 覆盖写入 checkpoint.md，这是全会话唯一的便签，既记录工作状态也承担这次交接。
+写作铁律：
+- 严格区分事实与推测：只把已验证结论写入「3. 已确认事实」；猜测与待核查假设标注「推测/待验证」写入「7. 未解决问题」，严禁混写。
+- 不能随意压缩精确数据：配置、路径、行号、版本号、错误信息、命令、API 参数、数据库字段、关键 ID 等精确值必须原样保留，不得模糊概括。
+- 必须保留可追溯性：重要事实、决策与报错都要标明 `[id: <window_id>:<ordinal>]`、文件路径与行号或归档输出位置，并在「10. 原始记录索引」集中列出；暂无内容的小节写「无」。
+
+必须按以下 `# Task State` 10 节结构编写：
+# Task State
+
+## 1. 当前目标
+正在完成什么任务，最终验收标准是什么。
+
+## 2. 用户明确要求
+不可违反的要求、限制和偏好。
+
+## 3. 已确认事实
+已经验证的事实，不包括猜测。
+
+## 4. 关键决策
+做过哪些决策，以及决策原因。
+
+## 5. 已完成工作
+完成了什么，涉及哪些文件、接口、模块、命令与验证结果。
+
+## 6. 当前状态
+现在处于什么阶段，正在处理什么问题。
+
+## 7. 未解决问题
+还存在什么问题，尝试过什么方法（未验证假设标注「推测/待验证」）。
+
+## 8. 关键细节
+原样保留配置、路径、行号、版本号、错误信息、API 参数、数据库字段、关键 ID 等精确数据。
+
+## 9. 下一步
+下一轮应该执行什么操作或首条命令。
+
+## 10. 原始记录索引
+重要对话、工具调用、日志、归档或文档的位置（含 `[id: <window_id>:<ordinal>]`、路径或输出定位）。
+
+上限 {max_tokens} tokens（按 UTF-8 字节数除以 4 估算，约 {max_token_kib} KiB 文本）：超限会被拒绝并要求重写（超限时仅精简叙述性文字，不得删除精确数据与原始记录索引）。写完后立即调用 builtin.new_context，不要使用除便签与 new_context 之外的任何工具。旧窗口逐字稿不在新上下文里：需要命令原文、工具输出或旧结论时，用 history_list_windows 找到窗口、history_search_contents 检索、history_read_item 读取，不要凭印象补全。",
         max_tokens = crate::session_notes::SESSION_NOTES_CHECKPOINT_MAX_TOKENS,
         max_token_kib = crate::session_notes::SESSION_NOTES_CHECKPOINT_MAX_TOKENS * 4 / 1024,
     )

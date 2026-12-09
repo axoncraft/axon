@@ -37,5 +37,6 @@ pub(crate) fn thread_detail_from_records(
         },
         turns,
         compacted_history: None,
+        folded_tool_call_ids: std::collections::BTreeSet::new(),
     })
 }

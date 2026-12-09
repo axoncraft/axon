@@ -67,6 +67,22 @@ fn replayed_injected_context_keeps_provider_messages_append_only() {
         second.injected_context_messages[..],
         "本轮注入块必须原序出现在用户输入之前"
     );
+    assert_eq!(
+        second
+            .messages
+            .iter()
+            .filter(|message| message.content.contains("# AGENTS.md instructions"))
+            .count(),
+        1,
+        "跨轮未变更的 AGENTS.md 不得在第二轮重复注入"
+    );
+    assert!(
+        second
+            .injected_context_messages
+            .iter()
+            .all(|message| !message.content.contains("# AGENTS.md instructions")),
+        "第二轮注入清单不应重复携带未变的 AGENTS.md"
+    );
 
     let _ = fs::remove_dir_all(root);
 }

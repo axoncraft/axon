@@ -165,3 +165,44 @@ fn renderer_surfaces_skill_load_error_without_any_listed_skill() {
     assert_eq!(report.listed, 0);
     assert_eq!(report.text, "load_errors=1\n");
 }
+
+#[test]
+fn skill_budget_floor_protects_descriptions_on_smaller_windows() {
+    let budget = SkillRenderBudget::for_context_window(64_000);
+    assert!(
+        budget.max_chars >= 64_000,
+        "缩窗时技能目录预算不得低于 64K 字符"
+    );
+
+    let temp = axon_test_support::test_temp_dir();
+    let long_description = "详细描述".repeat(1_000);
+    write_skill(temp.path(), "alpha", &long_description, "Alpha body");
+    let outcome = SkillLoader::load_roots(&[SkillRoot::new(temp.path(), SkillScope::User, 1)]);
+
+    let report = SkillsRenderer::render_available(&outcome, budget);
+    assert!(report.text.contains(&long_description));
+}
+
+#[test]
+fn render_relevant_caps_top_five_without_repeating_descriptions() {
+    let temp = axon_test_support::test_temp_dir();
+    for index in 0..7 {
+        let name = format!("deploy-skill-{index}");
+        write_skill(
+            temp.path(),
+            &name,
+            "unique_deploy_marker_desc 完整描述不应重复粘贴",
+            "Body",
+        );
+    }
+    let outcome = SkillLoader::load_roots(&[SkillRoot::new(temp.path(), SkillScope::User, 1)]);
+
+    let report = SkillsRenderer::render_relevant(
+        &outcome,
+        "unique_deploy_marker_desc",
+        SkillRenderBudget::for_context_window(128_000),
+    );
+    assert_eq!(report.listed, 5);
+    assert!(!report.text.contains("unique_deploy_marker_desc"));
+    assert!(!report.text.contains("description:"));
+}

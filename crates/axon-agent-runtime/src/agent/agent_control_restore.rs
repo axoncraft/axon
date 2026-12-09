@@ -102,7 +102,7 @@ impl AgentControlRuntime {
             thread_id: node.id,
             path: path.clone(),
             nickname: Some(node.nickname),
-            role: None,
+            role: node.role,
             status,
             last_task_message: Some(
                 node.last_task_message
@@ -259,6 +259,7 @@ mod tests {
                 .with_agent_path("/root"),
             ThreadSpawnNode::new(2, "review".to_owned(), "E:/zbg".to_owned(), 1, Some(1), now)
                 .with_agent_path("/root/review")
+                .with_role(Some("read_only".to_owned()))
                 .with_status_snapshot(Some("completed:审查完成".to_owned()))
                 .with_last_task_message(Some("审查完成".to_owned())),
         ] {
@@ -278,5 +279,6 @@ mod tests {
             runtime.status(&AgentPath::parse("/root/review").unwrap()),
             AgentStatus::Completed(Some("审查完成".to_owned()))
         );
+        assert!(runtime.is_read_only_agent(&AgentPath::parse("/root/review").unwrap()));
     }
 }

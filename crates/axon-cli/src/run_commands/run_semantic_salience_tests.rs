@@ -5,7 +5,7 @@ use axon_agent_runtime::{
 
 use crate::run_commands::run_semantic_salience::{
     completed_semantic_assessment, parse_semantic_assessment, semantic_salience_output_schema,
-    skip_semantic_assessment,
+    should_skip_semantic_salience_locally, skip_semantic_assessment,
 };
 
 /// Provider 兼容层不接受数组 schema 上的 `uniqueItems`，去重约束由运行时校验承担。
@@ -269,4 +269,72 @@ fn envelope() -> TurnOutcomeEnvelope {
         selected_skill: None,
         final_status: TurnFinalStatus::Completed,
     }
+}
+
+#[test]
+fn local_pre_filter_skips_only_trivial_zero_tool_and_non_completed_turns() {
+    use axon_agent_runtime::{
+        ExecutionEvidenceKind, ExecutionEvidenceRecord, ExecutionEvidenceStatus,
+    };
+
+    let mut short_chat = envelope();
+    short_chat.user_intent_summary = "今天天气如何？".to_owned();
+    assert!(should_skip_semantic_salience_locally(&short_chat).is_some());
+
+    let mut preference_chat = envelope();
+    preference_chat.user_intent_summary = "以后回答简洁一点".to_owned();
+    assert_eq!(
+        should_skip_semantic_salience_locally(&preference_chat),
+        None
+    );
+
+    let mut distinction_chat = envelope();
+    distinction_chat.user_intent_summary = "这两者有什么区别？".to_owned();
+    assert!(should_skip_semantic_salience_locally(&distinction_chat).is_some());
+
+    let mut explicit_ban_chat = envelope();
+    explicit_ban_chat.user_intent_summary = "以后别再用旧写法了".to_owned();
+    assert_eq!(
+        should_skip_semantic_salience_locally(&explicit_ban_chat),
+        None
+    );
+
+    let mut fatigue_zh_chat = envelope();
+    fatigue_zh_chat.user_intent_summary = "今天好累".to_owned();
+    assert_eq!(
+        should_skip_semantic_salience_locally(&fatigue_zh_chat),
+        None
+    );
+
+    let mut fatigue_en_chat = envelope();
+    fatigue_en_chat.user_intent_summary = "I'm exhausted".to_owned();
+    assert_eq!(
+        should_skip_semantic_salience_locally(&fatigue_en_chat),
+        None
+    );
+
+    let mut long_chat = envelope();
+    long_chat.user_intent_summary = "这是一段超过六十个字符的详细架构需求描述，".repeat(3);
+    assert_eq!(should_skip_semantic_salience_locally(&long_chat), None);
+
+    let mut with_verified_tool = envelope();
+    with_verified_tool.user_intent_summary = "修一下".to_owned();
+    with_verified_tool.execution_evidence = ExecutionEvidenceIndex {
+        records: vec![ExecutionEvidenceRecord {
+            evidence_ref: "receipt:1".to_owned(),
+            tool_name: "builtin.read_file".to_owned(),
+            status: ExecutionEvidenceStatus::Verified,
+            kind: ExecutionEvidenceKind::Validation,
+            runtime_verified: true,
+            verification_refs: Vec::new(),
+        }],
+    };
+    assert_eq!(
+        should_skip_semantic_salience_locally(&with_verified_tool),
+        None
+    );
+
+    let mut failed_turn = with_verified_tool;
+    failed_turn.final_status = TurnFinalStatus::Failed;
+    assert!(should_skip_semantic_salience_locally(&failed_turn).is_some());
 }

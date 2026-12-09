@@ -83,6 +83,18 @@ pub(super) fn optional_string(arguments: &serde_json::Value, field: &str) -> Opt
         .map(str::to_owned)
 }
 
+pub(super) fn optional_bool(
+    arguments: &serde_json::Value,
+    field: &str,
+) -> AxonResult<Option<bool>> {
+    let Some(raw) = arguments.get(field) else {
+        return Ok(None);
+    };
+    raw.as_bool()
+        .map(Some)
+        .ok_or_else(|| AxonError::tool_invalid_arguments(format!("子代理 {field} 必须是布尔值")))
+}
+
 /// `send_message` 的解析结果。
 pub(super) struct SendMessageArgs {
     /// 目标代理引用（相对或 canonical 路径）。

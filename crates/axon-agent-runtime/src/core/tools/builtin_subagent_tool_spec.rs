@@ -48,8 +48,10 @@ pub const SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD: &str = "run_in_background";
 pub const SUBAGENT_TOOL_MODEL_FIELD: &str = "model";
 /// 子代理思考强度覆盖字段。
 pub const SUBAGENT_TOOL_REASONING_EFFORT_FIELD: &str = "reasoning_effort";
+/// 子代理只读调研模式字段。
+pub const SUBAGENT_TOOL_READ_ONLY_FIELD: &str = "read_only";
 /// 创建子代理说明。
-const SPAWN_AGENT_TOOL_DESCRIPTION: &str = "创建可持续协作的通用子代理；把包含目标、范围、证据、交付与验证的完整首轮任务写入 task，task_name 只作为稳定任务名并仅使用小写字母、数字、'-' 或 '_'。子代理看不到本次对话，task 必须是一份完整独立的 prompt。默认后台执行：立即返回 jobId，跑完后结果会作为一条新消息送到你这里；需要查看进度或读取增量输出时可用 builtin.job_output 按 jobId 读取（不要空转轮询），用 builtin.job_kill 终止该子代理。需要让子代理跑在指定模型上时传 model，取值必须来自环境上下文的 available_models；需要单独设定它的思考强度时传 reasoning_effort；两者省略即继承当前主代理的模型与档位。";
+const SPAWN_AGENT_TOOL_DESCRIPTION: &str = "创建可持续协作的通用子代理；把包含目标、范围、证据、交付与验证的完整首轮任务写入 task，task_name 只作为稳定任务名并仅使用小写字母、数字、'-' 或 '_'。子代理看不到本次对话，task 必须是一份完整独立的 prompt。默认后台执行：立即返回 jobId，跑完后结果会作为一条新消息送到你这里；需要查看进度或读取增量输出时可用 builtin.job_output 按 jobId 读取（不要空转轮询），用 builtin.job_kill 终止该子代理。纯调研、审查或定位问题时应设 read_only: true，只下发只读文件、检索与轨迹/记忆读取工具以节省上下文并防止误改文件。需要让子代理跑在指定模型上时传 model，取值必须来自环境上下文的 available_models；需要单独设定它的思考强度时传 reasoning_effort；两者省略即继承当前主代理的模型与档位。";
 /// 模型名字段说明。
 const SPAWN_AGENT_MODEL_FIELD_DESCRIPTION: &str = "可选。子代理使用的模型名，取值必须来自环境上下文 available_models 列出的一项；省略则继承当前主代理的模型与渠道链。";
 /// 思考强度字段说明。
@@ -119,6 +121,10 @@ pub fn spawn_agent_tool_definition() -> ToolDefinition {
                             { "type": "string", "enum": ["none", "all"] },
                             { "type": "string", "pattern": "^[1-9][0-9]*$" }
                         ]
+                    },
+                    SUBAGENT_TOOL_READ_ONLY_FIELD: {
+                        "type": "boolean",
+                        "description": "可选。设为 true 时只授予子代理只读文件、搜索、便签/历史读取与记忆查询工具，屏蔽 edit、shell_command 与写入类工具；适合纯调研与代码审查。"
                     },
                     TOOL_INTENT_FIELD: {
                         "type": "string",

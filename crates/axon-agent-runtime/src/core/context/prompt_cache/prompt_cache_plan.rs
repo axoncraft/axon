@@ -8,7 +8,10 @@ use crate::{
     AgentModelHistorySnapshot, AgentModelMessage, ModelToolDefinition, PROMPT_CACHE_KEY_VERSION,
     PROMPT_CACHE_ROLLING_TAIL_BREAKPOINTS, PromptCacheHint, PromptCacheHintTarget,
     PromptCacheProviderWireFormat,
-    agent_session_stable_context::{SessionStableContextKind, session_stable_context_kind},
+    agent_session_stable_context::{
+        SessionStableContextKind, WorkspaceStableContextKind, session_stable_context_kind,
+        workspace_stable_context_kind,
+    },
 };
 use axon_config::ProviderCapabilities;
 
@@ -67,6 +70,8 @@ pub enum PromptCacheSegmentKind {
     Config,
     /// 大上下文稳定摘要。
     LargeContext,
+    /// 工作区级稳定前缀（项目 AGENTS.md 与全量可用 Skill 目录）。
+    WorkspaceStable,
     /// 模型画像。
     ModelProfile,
     /// 全局 User Agents revision reference.
@@ -237,6 +242,9 @@ fn stable_message_segment_kind(message: &AgentModelMessage) -> Option<PromptCach
             SessionStableContextKind::Soul => PromptCacheSegmentKind::Soul,
         });
     }
+    if workspace_stable_context_kind(message).is_some() {
+        return Some(PromptCacheSegmentKind::WorkspaceStable);
+    }
     if message.role == "user" && cacheable_large_context(&message.content) {
         return Some(PromptCacheSegmentKind::LargeContext);
     }
@@ -255,6 +263,13 @@ fn stable_message_segment_label(
         PromptCacheSegmentKind::UserAgents => "user_agents".to_owned(),
         PromptCacheSegmentKind::PersonalMemory => "personal_memory".to_owned(),
         PromptCacheSegmentKind::Soul => "soul".to_owned(),
+        PromptCacheSegmentKind::WorkspaceStable => match workspace_stable_context_kind(message) {
+            Some(WorkspaceStableContextKind::WorkspaceInstructions) => {
+                "workspace_instructions".to_owned()
+            }
+            Some(WorkspaceStableContextKind::AvailableSkills) => "available_skills".to_owned(),
+            None => "workspace_stable".to_owned(),
+        },
         PromptCacheSegmentKind::Config => "config".to_owned(),
         PromptCacheSegmentKind::LargeContext => "large_context".to_owned(),
         _ => message.role.clone(),

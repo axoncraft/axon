@@ -23,6 +23,56 @@ pub(super) const SEMANTIC_SALIENCE_LABEL: &str = "semantic_salience";
 /// `max_runtime_ms` 映射成 `RunRequest::timeout`）。反思不是任务正确性的一部分：
 /// 首字节都拿不到时继续等只会把治理进程拖长，必须明显小于主回合预算，超预算直接跳过。
 const SEMANTIC_SALIENCE_MAX_RUNTIME_MS: u64 = 8_000;
+/// 零工具且非偏好/纠正类的短消息门限（字符数），低于该长度的纯寒暄/短问答在本地直接跳过评估。
+const SEMANTIC_SALIENCE_SHORT_USER_MSG_CHARS: usize = 60;
+const LONG_TERM_SIGNAL_CUES: &[&str] = &[
+    "记住",
+    "以后",
+    "不要",
+    "别再",
+    "别用",
+    "别写",
+    "别改",
+    "别把",
+    "偏好",
+    "习惯",
+    "喜欢",
+    "讨厌",
+    "风格",
+    "语气",
+    "简洁",
+    "详细",
+    "不对",
+    "错了",
+    "搞错",
+    "应该",
+    "必须",
+    "总是",
+    "永远",
+    "我是",
+    "我叫",
+    "我的",
+    "好累",
+    "太累",
+    "累了",
+    "困了",
+    "头疼",
+    "烦死了",
+    "崩溃",
+    "算了",
+    "prefer",
+    "remember",
+    "always",
+    "never",
+    "don't",
+    "wrong",
+    "instead",
+    "style",
+    "concise",
+    "exhausted",
+    "tired",
+    "frustrated",
+];
 const SEMANTIC_SALIENCE_SYSTEM_PROMPT: &str = "你是 AXON 的轻量语义显著性评估器。只判断随附 turn outcome 是否包含值得跨会话复用的长期信息，不执行工具、不延续任务、不依据关键词或正则做判断。执行事实只能来自 runtimeVerified=true 的 evidence；assistantOutcomeSummary 不能单独证明执行。用户明确、稳定、可复用的画像或偏好可引用 userMessageRef；experience、knowledge、procedure 必须同时有运行时执行证据。普通任务、临时状态和一次性事实必须 shouldReflect=false，此时 candidateTypes 与 evidenceRefs 必须为空。specificity 判断本轮结论是否指向具体对象（文件、命令、符号、字段）：泛泛而谈写低分，能说出确切对象才写高分。userAffect 判断用户在本轮表达出的状态，证据不足写 unknown。personaDrift 判断助手回复偏离人格底色的程度（0 至 10000 基点），正常遵循基线时写 0。用户疲劳度写进 userFatigue（low / normal / high）：从措辞、时段与连轴转迹象判断，拿不准填 normal。用户明确表达对说话方式、措辞、语气或详略的偏好时，candidateTypes 使用 style，并把这条偏好本身写进 styleCandidate（不超过 120 字），不要把判断理由写进去。personaDrift 达到 7000 时必须同时给出 driftReason（不超过 80 字），说明偏在哪。只输出符合 schema 的 JSON。";
 
 /// 语义评估的最大尝试次数：格式类失败重试一次，仍不合法才整轮丢弃。
@@ -46,6 +96,10 @@ pub(super) fn assess_semantic_salience(
 ) -> SemanticAssessmentOutcome {
     // 只有 root 才评估：子代理的轮次不是用户的轮次，评出来的信号只会污染人格线。
     if !request.current_agent_path.is_root() {
+        return SemanticAssessmentOutcome::default();
+    }
+    if let Some(reason) = should_skip_semantic_salience_locally(envelope) {
+        axon_logger::debug(&format!("语义显著性评估本地快筛跳过：{reason}"));
         return SemanticAssessmentOutcome::default();
     }
     let Ok(envelope_json) = serde_json::to_string(envelope) else {
@@ -85,6 +139,34 @@ pub(super) fn assess_semantic_salience(
         ));
     }
     outcome
+}
+
+/// 本地零 Token 前置快筛：判断本轮是否有必要调用快速模型做语义显著度评估。
+pub(super) fn should_skip_semantic_salience_locally(
+    envelope: &TurnOutcomeEnvelope,
+) -> Option<&'static str> {
+    if envelope.final_status != axon_agent_runtime::TurnFinalStatus::Completed {
+        return Some("非完成态回合，本地快筛跳过语义评估");
+    }
+    let verified_tools = envelope
+        .execution_evidence
+        .records
+        .iter()
+        .filter(|record| record.runtime_verified)
+        .count();
+    let has_user_signal = user_message_may_carry_long_term_signal(&envelope.user_intent_summary);
+    if verified_tools == 0 && !has_user_signal {
+        return Some("无运行时验证工具回执且为短常规消息，本地快筛跳过语义评估");
+    }
+    None
+}
+
+fn user_message_may_carry_long_term_signal(user_intent_summary: &str) -> bool {
+    if user_intent_summary.chars().count() >= SEMANTIC_SALIENCE_SHORT_USER_MSG_CHARS {
+        return true;
+    }
+    let lower = user_intent_summary.to_ascii_lowercase();
+    LONG_TERM_SIGNAL_CUES.iter().any(|cue| lower.contains(*cue))
 }
 
 /// 记录一次「反思跳过」降级事件。

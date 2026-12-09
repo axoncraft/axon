@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 
 use axon_agent_runtime::ContentArchiveRuntime;
 
-use super::{RunRequest, derive_thread_title, mirror_session_terminal};
+use super::{
+    RunRequest, RunSubagentExecutionOutput, RunSubagentExecutionStatus, derive_thread_title,
+    mirror_session_terminal,
+};
+use crate::run_commands::run_execution::RunResponse;
 use crate::run_commands::run_self_iteration_subagent::is_internal_agent_path;
 use crate::run_commands::run_thread_children::{
     CHILD_SESSION_ORIGIN_DELEGATED, CHILD_SESSION_ORIGIN_INTERNAL, record_child_origin,
@@ -187,6 +191,11 @@ fn mark_child_origin(request: &RunRequest) {
 }
 
 pub(super) fn persist_child_turn_started(request: &mut RunRequest, spec: &TurnSpec) {
+    if is_internal_agent_path(&request.current_agent_path) {
+        mark_child_origin(request);
+        mark_child_session_running(request);
+        return;
+    }
     // 输入事实先落：即使这一轮随后就失败，子会话也已经有了「谁让它做什么」的记录。
     crate::run_commands::run_turn_start::record_turn_input(spec, request);
     // 起始态与主 turn 走同一条记录、同一处投影；子代理把失败降级为告警，不阻断起跑。
@@ -212,6 +221,62 @@ pub(super) fn persist_child_turn_started(request: &mut RunRequest, spec: &TurnSp
     // 名册登记与状态推进是子代理专属：父轮要能发现这一条，并看到它真的在跑。
     mark_child_origin(request);
     mark_child_session_running(request);
+}
+
+/// 完成子代理 turn 的终态记账：内务无状态子代理跳过逐字稿落盘，避免长会话持续膨胀。
+pub(super) fn complete_child_turn(
+    spec: &TurnSpec,
+    request: &RunRequest,
+    response: RunResponse,
+    model: String,
+) -> RunSubagentExecutionOutput {
+    if is_internal_agent_path(&request.current_agent_path) {
+        let response = complete_internal_child_turn(request, response);
+        return RunSubagentExecutionOutput {
+            status: RunSubagentExecutionStatus::Completed,
+            summary: response.content,
+            memory_write_count: 0,
+            token_usage: response.token_usage,
+            model: Some(model),
+            budget_exhausted: response.max_tokens_truncated,
+        };
+    }
+    // 与主 turn 同一条终态记账：差异只在规格里的完成去向与收口口径。
+    let completed = crate::run_commands::run_turn_terminal::complete_turn(spec, request, response);
+    // 子会话没有对用户展示的表面，投影失败因此落到运行日志的 error 级：
+    // 「这一轮没有正文」必须可查，不能安静地少一轮。
+    if let Some(error) = completed.projection_error.as_deref() {
+        axon_logger::error(&format!(
+            "子代理本轮逐字稿投影失败: session_id={}, thread={}, error={error}",
+            request.session_id, request.run_session_id
+        ));
+    }
+    mark_child_session_idle(request);
+    let memory_write_count = super::helpers::persisted_memory_write_count(&completed.response);
+    RunSubagentExecutionOutput {
+        status: RunSubagentExecutionStatus::Completed,
+        summary: completed.response.content,
+        memory_write_count,
+        token_usage: completed.response.token_usage,
+        model: Some(model),
+        budget_exhausted: completed.response.max_tokens_truncated,
+    }
+}
+
+/// 内务子代理收口：保留 token 计费/观测指标与会话空闲推进，跳过逐字稿 JSONL 落盘。
+pub(super) fn complete_internal_child_turn(
+    request: &RunRequest,
+    response: RunResponse,
+) -> RunResponse {
+    let record = crate::run_commands::run_session_store::RunSessionRecord::from_completed(
+        request,
+        &response,
+        None,
+        &request.startup.workspace_instructions,
+    );
+    crate::run_commands::publish_turn_metrics(&request.config_path, &record);
+    mark_child_session_idle(request);
+    response
 }
 
 /// 子会话的失败终态落账：中断不是失败，只有真正的失败才落失败事实。

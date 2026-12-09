@@ -68,6 +68,7 @@ fn apply_record(details: &mut BTreeMap<String, ThreadDetail>, record: &ThreadEve
                 },
                 turns: Vec::new(),
                 compacted_history: None,
+                folded_tool_call_ids: std::collections::BTreeSet::new(),
             },
         ),
         ThreadEvent::TurnStarted { turn } => apply_turn_started(details, record, turn.clone()),
@@ -95,6 +96,9 @@ fn apply_record(details: &mut BTreeMap<String, ThreadDetail>, record: &ThreadEve
             notice.as_deref(),
             affect_sequence,
         ),
+        ThreadEvent::ToolResultsFolded { call_ids } => {
+            apply_tool_results_folded(details, record, call_ids);
+        }
         ThreadEvent::ThreadResumed | ThreadEvent::ThreadUnarchived => {
             update_status(details, record, ThreadStatus::Idle);
         }
@@ -252,6 +256,23 @@ fn apply_thread_compacted(
 ) {
     if let Some(detail) = details.get_mut(&record.thread_id) {
         detail.compacted_history = Some(compaction);
+        detail.folded_tool_call_ids.clear();
+        detail.thread.updated_at_ms = record.recorded_at_ms;
+    }
+}
+
+fn apply_tool_results_folded(
+    details: &mut BTreeMap<String, ThreadDetail>,
+    record: &ThreadEventRecord,
+    call_ids: &[String],
+) {
+    if let Some(detail) = details.get_mut(&record.thread_id) {
+        for call_id in call_ids {
+            let trimmed = call_id.trim();
+            if !trimmed.is_empty() {
+                detail.folded_tool_call_ids.insert(trimmed.to_owned());
+            }
+        }
         detail.thread.updated_at_ms = record.recorded_at_ms;
     }
 }

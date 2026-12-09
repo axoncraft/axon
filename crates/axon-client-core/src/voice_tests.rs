@@ -21,6 +21,7 @@ fn start_frame_carries_the_frozen_protocol_fields() {
         submit: false,
         model: None,
         reasoning_effort: None,
+        client_location: None,
     }))
     .expect("首帧应为合法 JSON");
     assert_eq!(value["type"], "start");
@@ -45,6 +46,7 @@ fn start_frame_carries_the_frozen_protocol_fields() {
         submit: true,
         model: Some("gpt-5.4"),
         reasoning_effort: Some("low"),
+        client_location: None,
     }))
     .expect("对话模式首帧");
     assert_eq!(dialogue["sessionId"], "01J8Z0000000000000000000AB");

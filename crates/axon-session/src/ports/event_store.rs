@@ -88,6 +88,7 @@ fn apply_activation_event(
         | ThreadEvent::ThreadNamed { .. }
         | ThreadEvent::ThreadAnnotated { .. }
         | ThreadEvent::TurnMetadataPatched { .. }
+        | ThreadEvent::ToolResultsFolded { .. }
         | ThreadEvent::ThreadArchived
         | ThreadEvent::ThreadUnarchived
         | ThreadEvent::ThreadClosed => {}

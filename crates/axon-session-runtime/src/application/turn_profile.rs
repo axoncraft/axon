@@ -18,6 +18,10 @@ pub const PRIMARY_TURN_ACTION_KIND: &str = "user_input";
 pub const ORIGIN_CHANNEL_KEY: &str = "originChannel";
 /// 目标执行的来源标记。
 pub const ORIGIN_CHANNEL_GOAL: &str = "goal";
+/// 定时任务的来源标记。
+pub const ORIGIN_CHANNEL_CRON: &str = "cron";
+/// 会话标题生成任务的来源标记。
+pub const ORIGIN_CHANNEL_SESSION_TITLE: &str = "axon-title";
 
 /// 本轮 turn 的来源。
 ///
@@ -47,6 +51,12 @@ impl TurnOrigin {
             .and_then(serde_json::Value::as_str);
         if origin_channel == Some(ORIGIN_CHANNEL_GOAL) {
             return Self::GoalExecution;
+        }
+        if matches!(
+            origin_channel,
+            Some(ORIGIN_CHANNEL_CRON | ORIGIN_CHANNEL_SESSION_TITLE)
+        ) {
+            return Self::Background;
         }
         if action_kind == PRIMARY_TURN_ACTION_KIND {
             return Self::Primary;
@@ -306,5 +316,17 @@ mod tests {
             TurnOrigin::from_action("turn", None),
             TurnOrigin::Background
         );
+    }
+
+    #[test]
+    fn cron_and_session_title_origins_are_background_even_with_primary_action_kind() {
+        for channel in [ORIGIN_CHANNEL_CRON, ORIGIN_CHANNEL_SESSION_TITLE] {
+            let transport = serde_json::json!({ ORIGIN_CHANNEL_KEY: channel });
+            let profile = TurnProfile::for_request(&request("user_input", Some(transport)));
+            assert_eq!(profile.origin, TurnOrigin::Background);
+            assert!(profile.accounting.metrics);
+            assert!(!profile.accounting.title);
+            assert!(!profile.accounting.governance);
+        }
     }
 }

@@ -365,7 +365,12 @@ async fn serve_route(
             return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
         }
     };
+    let socket_is_loopback = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|axum::extract::ConnectInfo(address)| address.ip().is_loopback());
     let (parts, body) = request.into_parts();
+    let is_local_loopback = socket_is_loopback && peer_address(&parts.headers).is_none();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
         return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
@@ -402,7 +407,7 @@ async fn serve_route(
         let _permit = permit;
         match route {
             GatewayRoute::Interaction(id) => interaction_response(&job_state, &id),
-            other => submit_event(&job_state, &other, &body),
+            other => submit_event(&job_state, &other, &body, is_local_loopback),
         }
     })
     .await
@@ -544,12 +549,20 @@ fn interaction_response(state: &GatewayHttpState, interaction_id: &str) -> Respo
 ///
 /// 被入口策略拒绝时，回执带 `reason` 与 `message`，同时留一条带原因的审计日志：
 /// 只有一行 403 的访问日志无法区分附件过多、已过期与时钟偏差。
-fn submit_event(state: &GatewayHttpState, route: &GatewayRoute, body: &[u8]) -> Response {
+fn submit_event(
+    state: &GatewayHttpState,
+    route: &GatewayRoute,
+    body: &[u8],
+    is_local_loopback: bool,
+) -> Response {
     let audit = |level: &str, message: &str| state.log(level, message);
-    let event = match normalized_event(route, body, &state.providers, &audit) {
+    let mut event = match normalized_event(route, body, &state.providers, &audit) {
         Ok(event) => event,
         Err(response) => return response,
     };
+    if let Some(location) = event.client_location.as_mut() {
+        location.local_loopback = is_local_loopback.then_some(true);
+    }
     // 审计要用到事件身份，但它随后会被 move 进 ingress。
     let identity = event.audit_identity();
     match state.context.submit_external_event(event) {

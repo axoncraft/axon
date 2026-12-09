@@ -440,3 +440,160 @@ fn l2_single_flight_deduplicates_concurrent_same_key() {
     drop(leader);
     assert!(handle.join().expect("waiter thread"));
 }
+
+#[test]
+fn local_loopback_desktop_reuses_coords_for_daemon_without_native_capture() {
+    let _serial = lock_test_serial();
+    let temp = axon_test_support::test_temp_dir();
+    let runtime_root = temp.path().join("runtime");
+    let config_path = temp.path().join("config.toml");
+    fs::create_dir_all(&runtime_root).expect("mkdir runtime");
+
+    let env_key = "AXON_TEST_TENCENT_LOCATION_KEY_LOOPBACK";
+    set_provider_credential(env_key, "dummy-test-key-value");
+    let mut cfg = AxonConfig::default();
+    cfg.location.enabled = true;
+    cfg.location.provider = "tencent".to_owned();
+    cfg.location.tencent_api_key_env = env_key.to_owned();
+    ConfigLoader::save_to_path(&config_path, &cfg).expect("save config");
+
+    let now = now_unix_ms();
+    let transport = json!({
+        "clientLocation": {
+            "latitude": 31.2397,
+            "longitude": 121.4998,
+            "accuracyMeters": 18.0,
+            "source": "wifi",
+            "capturedAtMs": now,
+            "cachedAddress": "上海市浦东新区陆家嘴环路1号",
+            "cachedProvider": "tencent",
+            "clientKind": "desktop",
+            "localLoopback": true
+        }
+    });
+
+    let resolved =
+        resolve_turn_locations(&runtime_root, &cfg, &config_path, Some(&transport), true);
+    assert_eq!(
+        resolved.client_location.as_deref(),
+        Some("上海市浦东新区陆家嘴环路1号")
+    );
+    assert_eq!(
+        resolved.daemon_location.as_deref(),
+        Some("上海市浦东新区陆家嘴环路1号")
+    );
+    let (daemon_addr, _, _, _) = snapshot_daemon_status(&runtime_root, GeocodeProvider::Tencent);
+    assert_eq!(daemon_addr.as_deref(), Some("上海市浦东新区陆家嘴环路1号"));
+}
+
+#[test]
+fn remote_desktop_without_loopback_does_not_overwrite_daemon_l1() {
+    let _serial = lock_test_serial();
+    let temp = axon_test_support::test_temp_dir();
+    let runtime_root = temp.path().join("runtime");
+    let config_path = temp.path().join("config.toml");
+    fs::create_dir_all(&runtime_root).expect("mkdir runtime");
+
+    let env_key = "AXON_TEST_TENCENT_LOCATION_KEY_REMOTE_DESKTOP";
+    set_provider_credential(env_key, "dummy-test-key-value");
+    let mut cfg = AxonConfig::default();
+    cfg.location.enabled = true;
+    cfg.location.provider = "tencent".to_owned();
+    cfg.location.tencent_api_key_env = env_key.to_owned();
+    ConfigLoader::save_to_path(&config_path, &cfg).expect("save config");
+
+    let transport = json!({
+        "clientLocation": {
+            "latitude": 31.2397,
+            "longitude": 121.4998,
+            "accuracyMeters": 18.0,
+            "source": "wifi",
+            "capturedAtMs": now_unix_ms(),
+            "cachedAddress": "远端桌面街道地址",
+            "cachedProvider": "tencent",
+            "clientKind": "desktop"
+        }
+    });
+
+    let resolved =
+        resolve_turn_locations(&runtime_root, &cfg, &config_path, Some(&transport), false);
+    assert_eq!(
+        resolved.client_location.as_deref(),
+        Some("远端桌面街道地址")
+    );
+    assert_eq!(resolved.daemon_location, None);
+    let (daemon_addr, _, _, _) = snapshot_daemon_status(&runtime_root, GeocodeProvider::Tencent);
+    assert_eq!(daemon_addr, None);
+}
+
+#[test]
+fn provider_switch_reuses_fresh_daemon_coords_with_l2_cache() {
+    let _serial = lock_test_serial();
+    let temp = axon_test_support::test_temp_dir();
+    let runtime_root = temp.path().join("runtime");
+    let config_path = temp.path().join("config.toml");
+    fs::create_dir_all(&runtime_root).expect("mkdir runtime");
+
+    let amap_key = "AXON_TEST_AMAP_SWITCH_KEY";
+    set_provider_credential(amap_key, "dummy-amap-key");
+    let mut cfg = AxonConfig::default();
+    cfg.location.enabled = true;
+    cfg.location.provider = "amap".to_owned();
+    cfg.location.amap_api_key_env = amap_key.to_owned();
+    ConfigLoader::save_to_path(&config_path, &cfg).expect("save config");
+
+    let now = now_unix_ms();
+    let mut entries = HashMap::new();
+    entries.insert(
+        make_l2_key(GeocodeProvider::Amap, 31.2397, 121.4998),
+        L2CacheEntry {
+            address: "上海市浦东新区高德街道".to_owned(),
+            provider: "amap".to_owned(),
+            resolved_at_ms: now,
+        },
+    );
+    persist_l2_cache(&runtime_root, &entries);
+
+    store_daemon_l1(
+        &runtime_root,
+        DaemonLocationCache {
+            coords: GeoCoordinates {
+                latitude: 31.2397,
+                longitude: 121.4998,
+                accuracy_meters: 20.0,
+                source: GeoPositionSource::Wifi,
+                captured_at_ms: now,
+            },
+            address: "腾讯旧地址".to_owned(),
+            provider: "tencent".to_owned(),
+            captured_at_ms: now,
+            resolved_at_ms: now,
+        },
+    );
+
+    let resolved = resolve_turn_locations(&runtime_root, &cfg, &config_path, None, false);
+    assert_eq!(
+        resolved.daemon_location.as_deref(),
+        Some("上海市浦东新区高德街道")
+    );
+}
+
+#[test]
+fn missing_key_uses_env_fingerprint_without_reloading_unchanged_file() {
+    use crate::location_cache::{record_env_file_loaded, should_reload_env_file};
+
+    let _serial = lock_test_serial();
+    let temp = axon_test_support::test_temp_dir();
+    let env_path = temp.path().join(".env");
+    invalidate_daemon_backoff_and_capability();
+
+    assert!(should_reload_env_file(&env_path, false));
+    record_env_file_loaded(&env_path);
+    assert!(!should_reload_env_file(&env_path, false));
+
+    fs::write(&env_path, "TENCENT_MAP_API_KEY=abc\n").expect("write .env");
+    assert!(should_reload_env_file(&env_path, false));
+    record_env_file_loaded(&env_path);
+    assert!(!should_reload_env_file(&env_path, false));
+    assert!(should_reload_env_file(&env_path, true));
+}

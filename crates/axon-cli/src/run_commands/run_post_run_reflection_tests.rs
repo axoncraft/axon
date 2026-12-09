@@ -406,6 +406,7 @@ fn response_with_receipts(receipts: &[RunToolReceipt]) -> RunResponse {
         tool_receipts,
         tool_calls,
         turn_events: started,
+        folded_tool_call_ids: Vec::new(),
         max_tokens_truncated: false,
     }
 }

@@ -41,6 +41,11 @@ pub async fn voice_start(
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<(), String> {
+    let client_location =
+        tauri::async_runtime::spawn_blocking(crate::location::capture_for_message_send)
+            .await
+            .ok()
+            .flatten();
     let sink: Arc<dyn VoiceEventSink> = Arc::new(TauriVoiceSink { app });
     voice::voice_start(
         sink,
@@ -52,6 +57,7 @@ pub async fn voice_start(
             submit,
             model,
             reasoning_effort,
+            client_location,
         },
     )
     .await

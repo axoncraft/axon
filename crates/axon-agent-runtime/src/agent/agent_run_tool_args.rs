@@ -111,6 +111,57 @@ pub fn agent_run_invoke_skill_tool_input_from_provider_args(
     .map_err(|error| format!("builtin.invoke_skill 参数无效: {error:?}"))
 }
 
+/// 解析 builtin.read_file provider arguments（同时兼容单文件 `path` 与批量 `files` 模式）。
+pub fn agent_run_read_file_tool_requests_from_provider_args(
+    cwd: &Path,
+    arguments_json: &str,
+) -> Result<Vec<ReadFileToolExecutionInput>, String> {
+    let value = parse_arguments(arguments_json, "builtin.read_file")?;
+    let Some(raw_files) = value.get(crate::READ_FILE_TOOL_FILES_FIELD) else {
+        return agent_run_read_file_tool_input_from_provider_args(cwd, arguments_json)
+            .map(|single| vec![single]);
+    };
+    if value.get("path").is_some() {
+        return Err("builtin.read_file 不能同时提供 path 与 files，请二选一".to_owned());
+    }
+    if value.get("offset").is_some() || value.get("limit").is_some() {
+        return Err("builtin.read_file files 批量模式请在每一项内指定 offset/limit".to_owned());
+    }
+    let default_filter = optional_filter_level(&value)?;
+    let items = raw_files
+        .as_array()
+        .ok_or_else(|| "builtin.read_file files 必须是对象数组".to_owned())?;
+    if items.is_empty() || items.len() > crate::READ_FILE_BATCH_MAX_FILES {
+        return Err(format!(
+            "builtin.read_file files 项数必须在 1 到 {} 之间",
+            crate::READ_FILE_BATCH_MAX_FILES
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let Some(obj) = item.as_object() else {
+                return Err("builtin.read_file files 每项都必须是 JSON 对象".to_owned());
+            };
+            if !obj
+                .keys()
+                .all(|k| matches!(k.as_str(), "path" | "offset" | "limit" | "filter_level"))
+            {
+                return Err("builtin.read_file files 项包含未知字段".to_owned());
+            }
+            Ok(ReadFileToolExecutionInput {
+                root: cwd.to_path_buf(),
+                path: required_tool_path(item, "path", "builtin.read_file")?,
+                snapshot_session: None,
+                offset: optional_positive_usize(item, "offset", "builtin.read_file")?,
+                limit: optional_positive_usize(item, "limit", "builtin.read_file")?,
+                remote_requested: false,
+                filter_level: optional_filter_level(item)?.or(default_filter),
+            })
+        })
+        .collect()
+}
+
 /// 解析 builtin.read_file provider arguments。
 pub fn agent_run_read_file_tool_input_from_provider_args(
     cwd: &Path,

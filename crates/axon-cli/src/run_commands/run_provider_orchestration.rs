@@ -77,13 +77,19 @@ pub(crate) fn run_run_with_progress(
         Ok(path) => path,
         Err(error) => return cli_error(error),
     };
-    let workspace_snapshot_prewarm = cwd.map(|cwd| {
-        RunWorkspaceSnapshotPrewarm::spawn(
-            path.clone(),
-            cwd.to_path_buf(),
-            options.performance.clone(),
-        )
-    });
+    let session_title_turn =
+        super::run_session_title::is_session_title_transport(options.transport_context.as_ref());
+    let workspace_snapshot_prewarm = if session_title_turn {
+        None
+    } else {
+        cwd.map(|cwd| {
+            RunWorkspaceSnapshotPrewarm::spawn(
+                path.clone(),
+                cwd.to_path_buf(),
+                options.performance.clone(),
+            )
+        })
+    };
     /*
      * 启动快照（Principal、Memory、Skills、MCP registry）是首字之前最重的一次构建，
      * 而它与随后的配置装载、会话恢复互不依赖：这里先在后台起一份，等真正需要它时再取。
@@ -107,9 +113,13 @@ pub(crate) fn run_run_with_progress(
         Ok(identities) => identities,
         Err(error) => return cli_error(error),
     };
-    let previous_session = match prepare_run_session(&path, &identities) {
-        Ok(session) => session,
-        Err(error) => return cli_error(error),
+    let previous_session = if session_title_turn {
+        None
+    } else {
+        match prepare_run_session(&path, &identities) {
+            Ok(session) => session,
+            Err(error) => return cli_error(error),
+        }
     };
     if let Some(performance) = &options.performance {
         performance.record(TurnPerformanceStage::HistoryReady);

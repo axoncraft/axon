@@ -191,11 +191,34 @@ fn warn_takes_priority_when_both_tiers_are_due_in_one_turn() {
 #[test]
 fn handoff_prompt_requires_the_checklist_and_names_the_history_tools() {
     let note = super::notice::fallback_note();
-    for section in ["目标", "已完成步骤", "待办", "已验证证据", "下一步命令"] {
+    assert!(
+        note.contains("# Task State"),
+        "交接提示必须包含 # Task State 标题：{note}"
+    );
+    for section in [
+        "## 1. 当前目标",
+        "## 2. 用户明确要求",
+        "## 3. 已确认事实",
+        "## 4. 关键决策",
+        "## 5. 已完成工作",
+        "## 6. 当前状态",
+        "## 7. 未解决问题",
+        "## 8. 关键细节",
+        "## 9. 下一步",
+        "## 10. 原始记录索引",
+    ] {
         assert!(
             note.contains(section),
             "交接提示必须要求小节 {section}：{note}"
         );
+    }
+    for rule in [
+        "区分事实与推测",
+        "精确数据",
+        "可追溯性",
+        "[id: <window_id>:<ordinal>]",
+    ] {
+        assert!(note.contains(rule), "交接提示必须强调 {rule}：{note}");
     }
     for tool in [
         "history_list_windows",
@@ -263,12 +286,46 @@ fn step_pace_matches_the_tool_snapshot_rule_for_the_same_sequence() {
 #[test]
 fn warn_note_also_asks_for_the_checklist() {
     let note = super::notice::warn_note(12_000, Some(4), Some(6), Some(3_000), 5);
-    assert!(
-        note.contains("已完成步骤"),
-        "预警阶段就要提示按小节写便签：{note}"
-    );
-    assert!(
-        note.contains("history_list_windows"),
-        "预警阶段给出回读入口：{note}"
-    );
+    for required in [
+        "# Task State",
+        "当前目标",
+        "已确认事实",
+        "关键细节",
+        "原始记录索引",
+        "精确数据",
+        "可追溯性",
+        "history_list_windows",
+    ] {
+        assert!(
+            note.contains(required),
+            "预警阶段就要提示按 # Task State 写便签并保留 {required}：{note}"
+        );
+    }
+}
+
+#[test]
+fn fallback_marker_is_restored_by_stable_prefix() {
+    let mut current_runtime = runtime(1_000_000);
+    current_runtime.refresh_rollover_markers(&[AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::PayloadBudgetGate,
+        super::notice::fallback_note(),
+    )]);
+    assert!(current_runtime.fallback_emitted);
+    assert!(current_runtime.warn_emitted);
+
+    let mut legacy_runtime = runtime(1_000_000);
+    legacy_runtime.refresh_rollover_markers(&[AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::PayloadBudgetGate,
+        "当前任务窗口已耗尽。旧版交接指引",
+    )]);
+    assert!(legacy_runtime.fallback_emitted);
+    assert!(legacy_runtime.warn_emitted);
+
+    let mut warn_only_runtime = runtime(1_000_000);
+    warn_only_runtime.refresh_rollover_markers(&[AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::PayloadBudgetGate,
+        super::notice::warn_note(12_000, Some(4), Some(6), Some(3_000), 5),
+    )]);
+    assert!(!warn_only_runtime.fallback_emitted);
+    assert!(warn_only_runtime.warn_emitted);
 }

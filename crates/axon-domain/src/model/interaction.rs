@@ -227,6 +227,9 @@ pub struct ClientLocationPayload {
     /// 发起方客户端类型（`desktop` / `app`），用于审计与防跨端位置串味。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_kind: Option<String>,
+    /// 是否由本机回环直连桌面端上报（仅由网关入站层根据连接来源覆写，不信任客户端自报）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_loopback: Option<bool>,
 }
 
 impl PartialEq for ClientLocationPayload {
@@ -239,6 +242,7 @@ impl PartialEq for ClientLocationPayload {
             && self.cached_address == other.cached_address
             && self.cached_provider == other.cached_provider
             && self.client_kind == other.client_kind
+            && self.local_loopback == other.local_loopback
     }
 }
 
@@ -518,9 +522,11 @@ mod tests {
             cached_address: Some("上海市浦东新区陆家嘴街道".to_owned()),
             cached_provider: Some("tencent".to_owned()),
             client_kind: Some("desktop".to_owned()),
+            local_loopback: Some(true),
         });
         let encoded = serde_json::to_value(&record).expect("Interaction 应可序列化");
         assert_eq!(encoded["client_location"]["source"], "wifi");
+        assert_eq!(encoded["client_location"]["localLoopback"], true);
         let decoded: InteractionRecord =
             serde_json::from_value(encoded).expect("Interaction 应可反序列化");
         assert_eq!(decoded.client_location, record.client_location);
@@ -535,6 +541,7 @@ mod tests {
         .expect("缺失 accuracyMeters 的移动端上报应可反序列化");
         assert_eq!(mobile_no_accuracy.accuracy_meters, None);
         assert_eq!(mobile_no_accuracy.client_kind.as_deref(), Some("app"));
+        assert_eq!(mobile_no_accuracy.local_loopback, None);
 
         let bare = serde_json::to_value(sample()).expect("Interaction 应可序列化");
         assert!(bare.get("client_location").is_none());

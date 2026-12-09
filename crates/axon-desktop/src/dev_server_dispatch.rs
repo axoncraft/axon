@@ -499,22 +499,21 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         "pricing_set_auto_sync" => Ok(crate::pricing::pricing_set_auto_sync(as_bool("enabled")?)?),
         "conversation_submit" => {
             let client_location = crate::location::capture_for_message_send();
-            Ok(
-                serde_json::to_value(conversation::submit::submit_message_with_location(
-                    &as_str("workspaceId")?,
-                    args.get("sessionId").and_then(Value::as_str),
-                    &as_str("destination")?,
-                    &as_str("content")?,
-                    &args
-                        .get("attachments")
-                        .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
-                        .unwrap_or_default(),
-                    args.get("model").and_then(Value::as_str),
-                    args.get("reasoningEffort").and_then(Value::as_str),
-                    client_location,
-                )?)
-                .map_err(stringify)?,
-            )
+            let receipt = conversation::submit::submit_message_with_location(
+                &as_str("workspaceId")?,
+                args.get("sessionId").and_then(Value::as_str),
+                &as_str("destination")?,
+                &as_str("content")?,
+                &args
+                    .get("attachments")
+                    .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+                    .unwrap_or_default(),
+                args.get("model").and_then(Value::as_str),
+                args.get("reasoningEffort").and_then(Value::as_str),
+                client_location.clone(),
+            )?;
+            crate::location::schedule_backfill_after_submit(client_location.as_ref());
+            Ok(serde_json::to_value(receipt).map_err(stringify)?)
         }
         "conversation_answer_question" => {
             let answers = args

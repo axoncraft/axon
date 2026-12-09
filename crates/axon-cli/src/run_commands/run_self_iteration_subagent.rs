@@ -15,6 +15,9 @@ use super::{
     run_execution::{RunResponse, now_ms},
     run_reflection_apply::apply_reflection_report,
     run_reflection_batch::{BatchAdmission, admit_reflection_batch, reflection_cards},
+    run_reflection_stash::{
+        clear_reflection_report_stash, load_stashed_reflection_report, stash_reflection_report,
+    },
     run_semantic_salience::{
         SEMANTIC_SALIENCE_LABEL, assess_semantic_salience, semantic_salience_output_schema,
         semantic_salience_system_prompt,
@@ -33,12 +36,6 @@ const SELF_ITERATION_MEMORY_SUMMARY: &str = "自闭环记忆更新";
 const SELF_ITERATION_EXECUTOR_UNAVAILABLE: &str = "自我迭代子代理执行器不可用";
 const SELF_ITERATION_SESSION_SETUP_FAILED: &str = "自我迭代子代理会话初始化失败";
 const SEMANTIC_SALIENCE_SUMMARY: &str = "轻量语义显著性评估";
-/// 反思报告正文的暂存目录名（相对 `<axon-root>/data/runtime`）。
-///
-/// 反思结论一旦由子代理产出就已经付过 token，且候选去重靠「批次键 + 候选指纹」：
-/// 治理队列重试同一条 payload 时若重新调模型，措辞一变指纹就变，会绕过 written 台账
-/// 重复写记忆。这里把首次落盘的正文按「轮次 + 子任务」暂存，重试直接复用。
-const REFLECTION_REPORT_STASH_DIR: &str = "reflection_reports";
 
 #[derive(Debug, Default)]
 pub(super) struct PostRunSelfIterationReport {
@@ -260,6 +257,7 @@ pub(super) struct SelfIterationExecutionOptions {
     system_prompt_override: Option<String>,
     tools_enabled: bool,
     model_intent: RunSubagentModelIntent,
+    reasoning_effort_override: Option<&'static str>,
     /// 是否为反思子代理：只有反思的报告正文需要按轮暂存、供重试复用。
     stashes_report: bool,
 }
@@ -271,6 +269,7 @@ impl SelfIterationExecutionOptions {
             system_prompt_override: None,
             tools_enabled: true,
             model_intent: RunSubagentModelIntent::Inherit,
+            reasoning_effort_override: Some("low"),
             stashes_report: true,
         }
     }
@@ -287,6 +286,7 @@ impl SelfIterationExecutionOptions {
             system_prompt_override: Some(semantic_salience_system_prompt()),
             tools_enabled: false,
             model_intent: RunSubagentModelIntent::FastDelegate,
+            reasoning_effort_override: None,
             stashes_report: false,
         }
     }
@@ -329,10 +329,16 @@ pub(super) fn execute_self_iteration_subagent(
         .parent_path
         .join(&spawn_request.task_name)
         .ok()?;
+    let fork = fork_turns(entry.inheritance);
+    let parent_messages = if fork == SubagentForkTurns::None {
+        Vec::new()
+    } else {
+        request.model_payload.messages.clone()
+    };
     let fork_context = SubagentForkContextRuntime
         .plan(SubagentForkContextInput {
-            parent_messages: request.model_payload.messages.clone(),
-            fork_turns: fork_turns(entry.inheritance),
+            parent_messages,
+            fork_turns: fork,
             parent_usage_hint_texts: Vec::new(),
             child_usage_hint_text: Some(child_usage_hint(
                 &request.current_agent_path,
@@ -355,7 +361,8 @@ pub(super) fn execute_self_iteration_subagent(
         model_intent: options.model_intent,
         // 自迭代子任务不接受调用方选型：始终按 options 的意图继承或走快速槽位。
         model_override: None,
-        reasoning_effort_override: None,
+        reasoning_effort_override: options.reasoning_effort_override.map(str::to_owned),
+        read_only: false,
     };
     let completion = RunSubagentCompletionSink::new(
         request.agent_control.clone(),
@@ -390,122 +397,6 @@ pub(super) fn execute_self_iteration_subagent(
         log_completion_failure(&input.task_path, &error);
     }
     output
-}
-
-/// 首份反思报告正文的暂存格式。
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StashedReflectionReport {
-    summary: String,
-    stashed_at_ms: u64,
-}
-
-/// 暂存路径：按「轮次 + 子任务标签」定名，跨治理重试稳定。
-///
-/// 键不能用 `session_id`：同一会话有多轮；也不能用 run 窗口：它跨轮不变。轮次的稳定
-/// 身份是持久化用的 assistant part id（由 invocation id 派生），同一轮重试时不变。
-fn reflection_report_stash_path(
-    request: &RunRequest,
-    entry: &axon_agent_runtime::SubagentDelegationEntry,
-) -> Option<std::path::PathBuf> {
-    let root = super::run_session_store::resolved_axon_root(&request.config_path).ok()?;
-    let part = super::run_session_store::run_persistence_assistant_part_id(request);
-    Some(
-        root.join("data")
-            .join("runtime")
-            .join(REFLECTION_REPORT_STASH_DIR)
-            .join(format!(
-                "{part}-{}.json",
-                sanitize_stash_label(&entry.label)
-            )),
-    )
-}
-
-fn sanitize_stash_label(label: &str) -> String {
-    label
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
-fn load_stashed_reflection_report(
-    request: &RunRequest,
-    entry: &axon_agent_runtime::SubagentDelegationEntry,
-) -> Option<RunSubagentExecutionOutput> {
-    let path = reflection_report_stash_path(request, entry)?;
-    let body = std::fs::read_to_string(path).ok()?;
-    let stash = serde_json::from_str::<StashedReflectionReport>(&body).ok()?;
-    if stash.summary.trim().is_empty() {
-        return None;
-    }
-    Some(RunSubagentExecutionOutput {
-        status: RunSubagentExecutionStatus::Completed,
-        summary: stash.summary,
-        // 真正的写入由 `apply_reflection_report` 统一执行，子代理本身不落库。
-        memory_write_count: 0,
-        token_usage: None,
-        model: None,
-        budget_exhausted: false,
-    })
-}
-
-fn stash_reflection_report(
-    request: &RunRequest,
-    entry: &axon_agent_runtime::SubagentDelegationEntry,
-    output: &RunSubagentExecutionOutput,
-) {
-    if output.status != RunSubagentExecutionStatus::Completed || output.summary.trim().is_empty() {
-        return;
-    }
-    let Some(path) = reflection_report_stash_path(request, entry) else {
-        return;
-    };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if let Err(error) = std::fs::create_dir_all(parent) {
-        axon_logger::warning(&format!("反思报告暂存目录创建失败: {error}"));
-        return;
-    }
-    let stash = StashedReflectionReport {
-        summary: output.summary.clone(),
-        stashed_at_ms: now_ms(),
-    };
-    let Ok(body) = serde_json::to_string(&stash) else {
-        return;
-    };
-    if let Err(error) = std::fs::write(&path, body) {
-        axon_logger::warning(&format!("反思报告暂存失败: {error}"));
-    }
-}
-
-/// 清掉本轮的全部报告暂存：反思阶段已经收口，重试不会再走到这里。
-fn clear_reflection_report_stash(request: &RunRequest) {
-    let Ok(root) = super::run_session_store::resolved_axon_root(&request.config_path) else {
-        return;
-    };
-    let directory = root
-        .join("data")
-        .join("runtime")
-        .join(REFLECTION_REPORT_STASH_DIR);
-    let Ok(entries) = std::fs::read_dir(&directory) else {
-        return;
-    };
-    let prefix = format!(
-        "{}-",
-        super::run_session_store::run_persistence_assistant_part_id(request)
-    );
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 fn start_self_iteration_session(

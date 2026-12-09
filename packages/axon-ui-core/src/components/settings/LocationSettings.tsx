@@ -57,7 +57,8 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingDaemon, setRefreshingDaemon] = useState(false);
+  const [refreshingClient, setRefreshingClient] = useState(false);
   const [secretOpen, setSecretOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<LocationTestResult | null>(null);
@@ -146,6 +147,14 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
     setError(null);
     setTestResult(null);
     try {
+      const trimmed = envDraft.trim();
+      if (trimmed.length === 0) {
+        setEnvDraft(persistedEnvName);
+      } else if (trimmed !== persistedEnvName) {
+        await ipc.applyConfigValues({ [envConfigKey]: trimmed });
+        await loadAll();
+        onChanged?.();
+      }
       const result = await ipc.locationTestProvider(provider);
       setTestResult(result);
     } catch (failure) {
@@ -155,36 +164,33 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
     }
   };
 
-  const refreshLocations = async () => {
-    setRefreshing(true);
+  const refreshDaemon = async () => {
+    setRefreshingDaemon(true);
     setError(null);
     try {
-      const [daemonRes, clientRes] = await Promise.allSettled([
-        ipc.locationRefreshDaemon(),
-        ipc.clientRefreshLocation(),
-      ]);
-      const errors: string[] = [];
-      if (daemonRes.status === 'fulfilled') {
-        setStatus(daemonRes.value);
-      } else {
-        errors.push(
-          `网关刷新失败：${
-            daemonRes.reason instanceof Error ? daemonRes.reason.message : String(daemonRes.reason)
-          }`,
-        );
-      }
-      if (clientRes.status === 'fulfilled') {
-        setClientState(clientRes.value);
-      } else {
-        const msg =
-          clientRes.reason instanceof Error ? clientRes.reason.message : String(clientRes.reason);
-        errors.push(`本机刷新失败：${msg}`);
-      }
-      if (errors.length > 0) {
-        setError(errors.join('；'));
-      }
+      const daemonRes = await ipc.locationRefreshDaemon();
+      setStatus(daemonRes);
+    } catch (failure) {
+      setError(
+        `网关刷新失败：${failure instanceof Error ? failure.message : String(failure)}`,
+      );
     } finally {
-      setRefreshing(false);
+      setRefreshingDaemon(false);
+    }
+  };
+
+  const refreshClient = async () => {
+    setRefreshingClient(true);
+    setError(null);
+    try {
+      const clientRes = await ipc.clientRefreshLocation();
+      setClientState(clientRes);
+    } catch (failure) {
+      setError(
+        `本机刷新失败：${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+    } finally {
+      setRefreshingClient(false);
     }
   };
 
@@ -272,17 +278,23 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
               </div>
             </div>
 
-            <div className={compact ? 'w-full' : 'w-64'}>
-              <Input
-                aria-label="密钥变量"
-                value={envDraft}
-                disabled={busy}
-                onChange={(event) => setEnvDraft(event.target.value)}
-                onBlur={commitEnvName}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur();
-                }}
-              />
+            <div className="space-y-1.5">
+              <div className={compact ? 'w-full' : 'w-64'}>
+                <Input
+                  aria-label="密钥变量"
+                  value={envDraft}
+                  disabled={busy}
+                  onChange={(event) => setEnvDraft(event.target.value)}
+                  onBlur={commitEnvName}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                  }}
+                />
+              </div>
+              <Text tone="tertiary" size="xs" className="block">
+                仅使用操作系统硬件定位（GPS / Wi-Fi / 基站），不走公网 IP 以防代理误判；相同坐标按 500
+                米网格长期缓存以节省逆地理额度，本机桌面端与网关同机时直接复用网关硬件采样。
+              </Text>
             </div>
 
             {testResult !== null && (
@@ -300,21 +312,7 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
       </Panel>
 
       <Panel clip className="p-4 space-y-3">
-        <SectionHeading
-          title="当前位置"
-          description="网关与本机最近缓存的地址"
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={refreshing || !status?.apiKeyConfigured}
-              onClick={() => void refreshLocations()}
-            >
-              <RefreshIcon size={13} />
-              {refreshing ? '刷新中' : '刷新'}
-            </Button>
-          }
-        />
+        <SectionHeading title="当前位置" description="网关与本机最近缓存的地址" />
 
         {!enabled && (
           <Text tone="tertiary" size="xs" className="block">
@@ -330,9 +328,21 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
                 {status?.daemonAddress ?? status?.daemonStatus ?? '未获取'}
               </Text>
             </div>
-            <Text tone="tertiary" size="xs" mono>
-              {formatLocationTime(status?.daemonUpdatedAtMs)}
-            </Text>
+            <div className="flex items-center gap-2">
+              <Text tone="tertiary" size="xs" mono>
+                {formatLocationTime(status?.daemonUpdatedAtMs)}
+              </Text>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="刷新网关位置"
+                disabled={refreshingDaemon || !status?.apiKeyConfigured}
+                onClick={() => void refreshDaemon()}
+              >
+                <RefreshIcon size={13} />
+                {refreshingDaemon ? '刷新中' : '刷新'}
+              </Button>
+            </div>
           </div>
 
           <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -345,9 +355,21 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
                   : ''}
               </Text>
             </div>
-            <Text tone="tertiary" size="xs" mono>
-              {formatLocationTime(visibleClientUpdatedAt)}
-            </Text>
+            <div className="flex items-center gap-2">
+              <Text tone="tertiary" size="xs" mono>
+                {formatLocationTime(visibleClientUpdatedAt)}
+              </Text>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="刷新本机位置"
+                disabled={refreshingClient || !status?.apiKeyConfigured}
+                onClick={() => void refreshClient()}
+              >
+                <RefreshIcon size={13} />
+                {refreshingClient ? '刷新中' : '刷新'}
+              </Button>
+            </div>
           </div>
         </HairlineStack>
       </Panel>

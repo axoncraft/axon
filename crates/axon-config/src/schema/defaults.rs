@@ -27,7 +27,7 @@ pub const REASONING_EFFORT_ARGUMENT_HINT: &str = "none|minimal|low|medium|high|x
 /// 非 embedding 模型的运行时默认上下文窗口。
 pub const DEFAULT_MODEL_CONTEXT_WINDOW: u64 = 128_000;
 /// 模型默认最大输出 token。
-pub const DEFAULT_MODEL_MAX_OUTPUT_TOKENS: u64 = 128_000;
+pub const DEFAULT_MODEL_MAX_OUTPUT_TOKENS: u64 = 32_768;
 
 /// 规范化 reasoning effort；只接受官方原始值，不保留旧前缀兼容。
 #[must_use]

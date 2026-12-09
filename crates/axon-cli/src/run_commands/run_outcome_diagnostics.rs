@@ -118,6 +118,7 @@ mod tests {
             reasoning_messages: Vec::new(),
             turn_events: Vec::new(),
             max_tokens_truncated: false,
+            folded_tool_call_ids: Vec::new(),
         }
     }
 

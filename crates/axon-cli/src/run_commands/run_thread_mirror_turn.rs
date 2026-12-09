@@ -81,20 +81,20 @@ pub(crate) fn mirror_existing_turn(
             next_sequence(detail, Some(active.turn_id.as_str()))
         };
         // detail 已确认过这一轮：追加不再把整条 thread 读第二遍。
-        return service
-            .append_turn_at_tail(
-                root,
-                AppendTurnCommand {
-                    thread_id: thread_id.to_owned(),
-                    recorded_at_ms: record.created_at_ms,
-                    turn: Turn {
-                        turn_id: active.turn_id.clone(),
-                        sequence,
-                        ..turn
-                    },
+        service.append_turn_at_tail(
+            root,
+            AppendTurnCommand {
+                thread_id: thread_id.to_owned(),
+                recorded_at_ms: record.created_at_ms,
+                turn: Turn {
+                    turn_id: active.turn_id.clone(),
+                    sequence,
+                    ..turn
                 },
-            )
-            .map(|()| Some(sequence));
+            },
+        )?;
+        record_folded_tool_calls_if_present(service, root, thread_id, record)?;
+        return Ok(Some(sequence));
     }
     /*
      * 下一轮的序号取「当前最大序号 + 1」，不是「轮数」。
@@ -105,16 +105,60 @@ pub(crate) fn mirror_existing_turn(
      * 全部指向错的轮次。
      */
     let sequence = next_sequence(detail, None);
-    service
-        .append_turn_at_tail(
-            root,
-            AppendTurnCommand {
-                thread_id: thread_id.to_owned(),
-                recorded_at_ms: record.created_at_ms,
-                turn: Turn { sequence, ..turn },
-            },
-        )
-        .map(|()| Some(sequence))
+    service.append_turn_at_tail(
+        root,
+        AppendTurnCommand {
+            thread_id: thread_id.to_owned(),
+            recorded_at_ms: record.created_at_ms,
+            turn: Turn { sequence, ..turn },
+        },
+    )?;
+    record_folded_tool_calls_if_present(service, root, thread_id, record)?;
+    Ok(Some(sequence))
+}
+
+/// 若本轮在内存上下文发生过工具结果折叠，将其 `call_id` 增量落进 thread 供跨轮一致重放。
+pub(crate) fn record_folded_tool_calls_if_present(
+    service: &ThreadService<JsonlThreadEventStore>,
+    root: &Path,
+    thread_id: &str,
+    record: &RunSessionRecord,
+) -> Result<(), String> {
+    if record.folded_tool_call_ids.is_empty() {
+        return Ok(());
+    }
+    service.record_folded_tool_calls(
+        root,
+        thread_id,
+        record.folded_tool_call_ids.clone(),
+        record.created_at_ms,
+    )
+}
+
+/// 首次起跑即收口的全新 thread：写入起点与首个终态 turn，并同步持久化折叠集合。
+pub(crate) fn mirror_new_thread_completed_turn(
+    service: &ThreadService<JsonlThreadEventStore>,
+    root: &Path,
+    record: &RunSessionRecord,
+    turn: Turn,
+    settings: ThreadSettings,
+) -> Result<Option<u64>, String> {
+    service.start_thread(
+        root,
+        StartThreadCommand {
+            thread_id: record.thread_id.clone(),
+            session_root_id: record.thread_id.clone(),
+            parent_thread_id: record.parent_thread_id.clone(),
+            forked_from_thread_id: None,
+            source: ThreadSource::CliRun,
+            ephemeral: false,
+            settings,
+            created_at_ms: record.created_at_ms,
+            turn,
+        },
+    )?;
+    record_folded_tool_calls_if_present(service, root, &record.thread_id, record)?;
+    Ok(None)
 }
 
 /// 下一轮的轮序：除占位轮次之外的最大序号 + 1。

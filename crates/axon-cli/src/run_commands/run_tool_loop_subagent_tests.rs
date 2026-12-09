@@ -457,6 +457,66 @@ fn subagent_completion_is_visible_through_the_job_channel() {
     );
 }
 
+#[test]
+fn read_only_subagent_preserves_read_only_mode_on_send_message_wakeup() {
+    let recorded_read_only = Arc::new(Mutex::new(Vec::new()));
+    let mut request = fixture_request();
+    request.subagent_executor = Arc::new(RecordingSubagentExecutor {
+        recorded_read_only: Arc::clone(&recorded_read_only),
+    });
+    let spawn = provider_tool_call_with_args(
+        "builtin.spawn_agent",
+        &serde_json::json!({
+            "task_name": "review",
+            "task": "只读审查当前改动",
+            "read_only": true,
+            "intent": "创建只读审查子代理"
+        }),
+    );
+    let spawn_receipts = super::execute_supported_tool_calls(&request, &[spawn], None);
+    assert_eq!(spawn_receipts[0].status, "completed");
+
+    let wakeup = provider_tool_call_with_args(
+        "builtin.send_message",
+        &serde_json::json!({
+            "target": "/root/review",
+            "message": "再复核一遍权限边界",
+            "intent": "唤醒只读审查子代理继续检查"
+        }),
+    );
+    let wakeup_receipts = super::execute_supported_tool_calls(&request, &[wakeup], None);
+    assert_eq!(wakeup_receipts[0].status, "completed");
+
+    let recorded = recorded_read_only.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![true, true],
+        "只读子代理在首次启动与 send_message 唤醒续跑时都必须保持 read_only=true"
+    );
+}
+
+#[derive(Debug)]
+struct RecordingSubagentExecutor {
+    recorded_read_only: Arc<Mutex<Vec<bool>>>,
+}
+
+impl RunSubagentExecutor for RecordingSubagentExecutor {
+    fn execute(&self, input: RunSubagentExecutionInput) -> Option<RunSubagentExecutionOutput> {
+        self.recorded_read_only
+            .lock()
+            .unwrap()
+            .push(input.read_only);
+        Some(RunSubagentExecutionOutput {
+            status: RunSubagentExecutionStatus::Completed,
+            summary: format!("{} => {}", input.task_path, input.message),
+            memory_write_count: 0,
+            token_usage: None,
+            model: None,
+            budget_exhausted: false,
+        })
+    }
+}
+
 /// 保持运行的后台执行器：不写回完成，用于观察运行中状态。
 #[derive(Debug)]
 struct RunningSubagentExecutor;

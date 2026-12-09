@@ -149,6 +149,8 @@ pub struct VoiceStartParams {
     pub model: Option<String>,
     /// 显式选定思考强度。
     pub reasoning_effort: Option<String>,
+    /// 本轮附带的客户端地理位置采样（可选）。
+    pub client_location: Option<crate::location::ClientLocationSubmission>,
 }
 
 /// 开始一轮语音会话：建连、发送 `start` 并等首个 `ready`。
@@ -185,6 +187,7 @@ pub async fn voice_start(
         submit: params.submit.unwrap_or(false),
         model: params.model.as_deref(),
         reasoning_effort: params.reasoning_effort.as_deref(),
+        client_location: params.client_location.as_ref(),
     });
     let runtime = voice_runtime()?;
     let generation = NEXT_SESSION_GEN.fetch_add(1, Ordering::Relaxed);

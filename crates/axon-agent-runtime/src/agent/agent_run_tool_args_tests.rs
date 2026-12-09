@@ -468,5 +468,35 @@ fn assert_same_path(actual: &Path, expected: &Path) {
     );
 }
 
+#[test]
+fn parses_batch_read_file_requests_and_rejects_conflicting_modes() {
+    let workspace = temp_workspace("read-file-batch-args");
+    let requests = agent_run_read_file_tool_requests_from_provider_args(
+        &workspace,
+        r#"{"files":[{"path":"src/a.rs","offset":1,"limit":10},{"path":"src\\b.rs","filter_level":"minimal"}]}"#,
+    )
+    .expect("批量 read_file 参数应可解析");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, PathBuf::from("src/a.rs"));
+    assert_eq!((requests[0].offset, requests[0].limit), (Some(1), Some(10)));
+    assert_eq!(requests[1].path, PathBuf::from("src/b.rs"));
+    assert_eq!(requests[1].filter_level, Some(LspFilterLevel::Minimal));
+
+    assert!(
+        agent_run_read_file_tool_requests_from_provider_args(
+            &workspace,
+            r#"{"path":"src/a.rs","files":[{"path":"src/b.rs"}]}"#,
+        )
+        .is_err(),
+        "path 与 files 不得同时提供"
+    );
+    assert!(
+        agent_run_read_file_tool_requests_from_provider_args(&workspace, r#"{"files":[]}"#)
+            .is_err(),
+        "空 files 数组必须被拒绝"
+    );
+    let _ = fs::remove_dir_all(workspace);
+}
+
 #[path = "agent_run_patch_args_tests.rs"]
 mod agent_run_patch_args_tests;

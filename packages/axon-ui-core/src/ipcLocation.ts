@@ -1,11 +1,13 @@
 import { call, isDesktopHost } from './backend';
 
 const UI_STATUS_CACHE_TTL_MS = 5 * 60 * 1_000;
+const UI_STATUS_DISABLED_TTL_MS = 15 * 60 * 1_000;
 const MOBILE_WEB_L1_TTL_MS = 10 * 60 * 1_000;
 const MOBILE_WEB_RETRY_INTERVAL_MS = 5 * 60 * 1_000;
+const MOBILE_WEB_SUBMIT_BOUND_MS = 1_800;
 
 let cachedDaemonStatus: { value: DaemonLocationStatus; fetchedAtMs: number } | null = null;
-let webLocationRefreshInFlight = false;
+let webLocationCapturePromise: Promise<void> | null = null;
 let lastWebLocationAttemptMs = 0;
 
 /** 网关地理位置总状态与当前服务商配置。 */
@@ -40,6 +42,19 @@ export interface LocationTestResult {
   latencyMs: number;
 }
 
+/** 使前端网关位置开关软缓存失效（切换配置、厂商、档案或密钥后调用）。 */
+export function invalidateLocationStatusCache(): void {
+  cachedDaemonStatus = null;
+  lastWebLocationAttemptMs = 0;
+}
+
+/** 在异步写配置/密钥操作成功后自动失效前端位置软缓存。 */
+export async function withLocationCacheInvalidation<T>(task: Promise<T>): Promise<T> {
+  const result = await task;
+  invalidateLocationStatusCache();
+  return result;
+}
+
 /** 读取网关地理位置总开关、厂商与网关当前街道位置。 */
 export const locationStatus = async (): Promise<DaemonLocationStatus> => {
   const status = await call<DaemonLocationStatus>('location_status');
@@ -65,13 +80,22 @@ export const mobileSetClientLocationSample = (
   longitude: number,
   accuracyMeters?: number,
   source = 'unknown',
+  resolveNow = true,
 ): Promise<ClientLocationStateView> =>
   call('mobile_set_client_location_sample', {
     latitude,
     longitude,
     accuracyMeters,
     source,
+    resolveNow,
   });
+
+function isMobileWebGeolocationHost(): boolean {
+  if (isDesktopHost() || typeof navigator === 'undefined') {
+    return false;
+  }
+  return !/Android/i.test(navigator.userAgent) && navigator.geolocation !== undefined;
+}
 
 function readWebGeolocation(): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
@@ -89,64 +113,85 @@ function readWebGeolocation(): Promise<GeolocationPosition> {
 
 async function readCachedLocationStatus(): Promise<DaemonLocationStatus | null> {
   const now = Date.now();
-  if (
-    cachedDaemonStatus !== null &&
-    now - cachedDaemonStatus.fetchedAtMs <= UI_STATUS_CACHE_TTL_MS
-  ) {
+  if (cachedDaemonStatus !== null) {
+    const ttl = cachedDaemonStatus.value.enabled
+      ? UI_STATUS_CACHE_TTL_MS
+      : UI_STATUS_DISABLED_TTL_MS;
+    if (now - cachedDaemonStatus.fetchedAtMs > ttl) {
+      void locationStatus().catch(() => {});
+    }
     return cachedDaemonStatus.value;
   }
   try {
     return await locationStatus();
   } catch {
-    return cachedDaemonStatus?.value ?? null;
+    return null;
   }
 }
 
+/** 网关健康探测后预热移动端网页宿主的位置开关软缓存，减少首条消息等待。 */
+export function prewarmMobileWebLocationStatus(): void {
+  if (!isMobileWebGeolocationHost() || cachedDaemonStatus !== null) {
+    return;
+  }
+  void readCachedLocationStatus();
+}
+
 /**
- * 移动端非 Android 宿主（如 iOS WKWebView）发消息前触发异步位置刷新（不阻塞消息发送）。
+ * 移动端非 Android 宿主（如 iOS WKWebView）发消息前有界等待位置写入 L1 缓存。
  *
- * 桌面端与 Android 均由 Rust 原生通道完成采集，此处直接零开销返回。
+ * 桌面端与 Android 均由 Rust 原生通道完成采集，此处零开销返回；超时（1.8s）或失败均放行提交。
  */
-export function triggerMobileWebLocationRefreshIfStale(): void {
-  if (isDesktopHost() || typeof navigator === 'undefined') {
-    return;
-  }
-  if (/Android/i.test(navigator.userAgent) || navigator.geolocation === undefined) {
-    return;
-  }
-  const now = Date.now();
-  if (webLocationRefreshInFlight || now - lastWebLocationAttemptMs < MOBILE_WEB_RETRY_INTERVAL_MS) {
+export async function ensureMobileWebLocationFreshBeforeSubmit(): Promise<void> {
+  if (!isMobileWebGeolocationHost()) {
     return;
   }
   if (cachedDaemonStatus !== null && !cachedDaemonStatus.value.enabled) {
     return;
   }
-  webLocationRefreshInFlight = true;
-  lastWebLocationAttemptMs = now;
-  void (async () => {
-    try {
-      const status = await readCachedLocationStatus();
-      if (status === null || !status.enabled || !status.apiKeyConfigured) {
-        return;
+  if (webLocationCapturePromise === null) {
+    webLocationCapturePromise = (async () => {
+      try {
+        const status = await readCachedLocationStatus();
+        if (status === null || !status.enabled || !status.apiKeyConfigured) {
+          return;
+        }
+        const current = await clientLocationState();
+        const updatedAt = current.updatedAtMs ?? 0;
+        const providerMatches = !current.provider || current.provider === status.provider;
+        if (
+          updatedAt > 0 &&
+          Date.now() - updatedAt <= MOBILE_WEB_L1_TTL_MS &&
+          providerMatches
+        ) {
+          return;
+        }
+        const now = Date.now();
+        if (now - lastWebLocationAttemptMs < MOBILE_WEB_RETRY_INTERVAL_MS) {
+          return;
+        }
+        lastWebLocationAttemptMs = now;
+        const position = await readWebGeolocation();
+        await mobileSetClientLocationSample(
+          position.coords.latitude,
+          position.coords.longitude,
+          Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : undefined,
+          'unknown',
+          false,
+        );
+      } catch {
+        // 发消息旁路静默采集，失败不影响消息提交，也不重复打扰用户。
+      } finally {
+        webLocationCapturePromise = null;
       }
-      const current = await clientLocationState();
-      const updatedAt = current.updatedAtMs ?? 0;
-      if (current.address && Date.now() - updatedAt <= MOBILE_WEB_L1_TTL_MS) {
-        return;
-      }
-      const position = await readWebGeolocation();
-      await mobileSetClientLocationSample(
-        position.coords.latitude,
-        position.coords.longitude,
-        Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : undefined,
-        'unknown',
-      );
-    } catch {
-      // 发消息旁路静默刷新，失败不影响消息提交，也不重复打扰用户。
-    } finally {
-      webLocationRefreshInFlight = false;
-    }
-  })();
+    })();
+  }
+  await Promise.race([
+    webLocationCapturePromise,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, MOBILE_WEB_SUBMIT_BOUND_MS);
+    }),
+  ]);
 }
 
 /** 立即刷新本机客户端位置；若在 iOS WebView 环境则自动回退浏览器定位 API。 */

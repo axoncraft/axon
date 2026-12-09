@@ -302,6 +302,71 @@ fn provider_cache_shape_stays_append_only_when_injected_context_is_replayed() {
     }
 }
 
+#[test]
+fn anthropic_cross_turn_injected_context_does_not_mutate_system_prefix() {
+    let head = [
+        AgentModelMessage::context("system", "SYSTEM"),
+        AgentModelMessage::context(
+            "developer",
+            "<user-agents-context>USER_AGENTS</user-agents-context>",
+        ),
+        AgentModelMessage::injected_context(
+            "developer",
+            "# AGENTS.md instructions\n\n<INSTRUCTIONS>WORKSPACE</INSTRUCTIONS>",
+        ),
+    ];
+    let turn1_clock =
+        AgentModelMessage::injected_context("developer", "<clock-context>t1</clock-context>");
+    let turn2_clock =
+        AgentModelMessage::injected_context("developer", "<clock-context>t2</clock-context>");
+
+    let mut first = request_input(Vec::new());
+    first.protocol = ProviderStreamProtocol::AnthropicMessages;
+    first.messages = head
+        .iter()
+        .cloned()
+        .chain([
+            turn1_clock.clone(),
+            AgentModelMessage::text("user", "PROMPT_1"),
+        ])
+        .collect::<Vec<_>>()
+        .into();
+    refresh_prompt_cache_plan(&mut first);
+    let first_plan = ProviderStreamingHttpRequestRuntime.plan(first).unwrap();
+    let first_body: serde_json::Value = serde_json::from_str(&first_plan.body_text).unwrap();
+
+    let mut second = request_input(Vec::new());
+    second.protocol = ProviderStreamProtocol::AnthropicMessages;
+    second.messages = head
+        .iter()
+        .cloned()
+        .chain([
+            turn1_clock,
+            AgentModelMessage::text("user", "PROMPT_1"),
+            AgentModelMessage::text("assistant", "ANSWER_1"),
+            turn2_clock,
+            AgentModelMessage::text("user", "PROMPT_2"),
+        ])
+        .collect::<Vec<_>>()
+        .into();
+    refresh_prompt_cache_plan(&mut second);
+    let second_plan = ProviderStreamingHttpRequestRuntime.plan(second).unwrap();
+    let second_body: serde_json::Value = serde_json::from_str(&second_plan.body_text).unwrap();
+
+    assert_eq!(
+        second_body["system"], first_body["system"],
+        "第二轮新增 InjectedContext 不得漂移进 Anthropic system 前缀"
+    );
+    let second_msg_texts = second_body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>();
+    assert!(second_msg_texts.contains(&"<clock-context>t2</clock-context>"));
+}
+
 fn provider_visible_texts(protocol: ProviderStreamProtocol, body: &serde_json::Value) -> Vec<&str> {
     match protocol {
         ProviderStreamProtocol::OpenAiResponses => {

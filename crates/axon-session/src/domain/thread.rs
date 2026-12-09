@@ -141,6 +141,9 @@ pub struct ThreadDetail {
     pub turns: Vec<Turn>,
     /// 最新压缩后的模型历史。
     pub compacted_history: Option<ThreadCompaction>,
+    /// 当前活跃窗口中已折叠为单行定位符的工具回执 `provider_call_id` 集合。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub folded_tool_call_ids: std::collections::BTreeSet<String>,
 }
 
 /// Thread 窗口轮转投影。

@@ -43,6 +43,7 @@ fn ok_response(provider_name: &str, model_id: &str) -> AgentRunResponse<String> 
         reasoning_messages: Vec::new(),
         turn_events: Vec::new(),
         max_tokens_truncated: false,
+        folded_tool_call_ids: Vec::new(),
     }
 }
 
@@ -313,6 +314,7 @@ fn run_response_from_turn_report_preserves_runtime_fields() {
             }],
             turn_events: Vec::new(),
             max_tokens_truncated: false,
+            folded_tool_call_ids: Vec::new(),
         },
         provider: "provider-a".to_owned(),
         model: "model-a".to_owned(),
@@ -409,6 +411,21 @@ fn anthropic_transport_uses_model_output_capability() {
     assert_eq!(input.anthropic_max_tokens, 16_384);
 
     model.max_output_tokens = None;
+    let capped_input =
+        agent_run_provider_streaming_transport_input::<String>(AgentRunProviderTransportInput {
+            client_channel: ClientChannel::Cli,
+            model: &model,
+            provider: &provider,
+            reasoning_effort: None,
+            messages: vec![AgentModelMessage::text("user", "hello")],
+            model_tools: Vec::new(),
+            context_section_count: 0,
+            structured_output: None,
+        })
+        .expect("128k 窗口缺省输出上限应与 context_window / 4 对齐");
+    assert_eq!(capped_input.anthropic_max_tokens, model.context_window / 4);
+
+    model.context_window = 200_000;
     let input =
         agent_run_provider_streaming_transport_input::<String>(AgentRunProviderTransportInput {
             client_channel: ClientChannel::Cli,
@@ -420,7 +437,7 @@ fn anthropic_transport_uses_model_output_capability() {
             context_section_count: 0,
             structured_output: None,
         })
-        .expect("缺少 Anthropic 输出能力时应使用统一默认值");
+        .expect("大窗口缺少 Anthropic 输出能力时应使用统一默认值");
     assert_eq!(
         input.anthropic_max_tokens,
         axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
@@ -548,5 +565,19 @@ fn visible_request_body_invalid_switches_to_next_channel() {
             AgentRunChannelEventKind::Failover,
             AgentRunChannelEventKind::AttemptStarted,
         ]
+    );
+}
+
+#[test]
+fn effective_model_max_output_tokens_caps_by_quarter_window() {
+    assert_eq!(effective_model_max_output_tokens(8_192, None), 2_048);
+    assert_eq!(effective_model_max_output_tokens(8_192, Some(1_024)), 1_024);
+    assert_eq!(
+        effective_model_max_output_tokens(8_192, Some(16_384)),
+        2_048
+    );
+    assert_eq!(
+        effective_model_max_output_tokens(0, None),
+        axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
     );
 }

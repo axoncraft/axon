@@ -139,6 +139,7 @@ fn mock_provider_turn(
         channel_attempts: Vec::new(),
         reasoning_messages: Vec::new(),
         turn_events: Vec::new(),
+        folded_tool_call_ids: Vec::new(),
         max_tokens_truncated: false,
     })
 }
@@ -184,6 +185,7 @@ fn fixture_execution_input(task_path: &str) -> RunSubagentExecutionInput {
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: true,
+        read_only: false,
     }
 }
 
@@ -249,6 +251,7 @@ fn inherit_intent_applies_explicit_model_and_effort_override() {
             structured_output: None,
             system_prompt_override: None,
             tools_enabled: true,
+            read_only: false,
         })
         .expect("provider executor 应返回子代理执行结果");
 
@@ -291,6 +294,7 @@ fn unknown_model_override_fails_with_available_catalog() {
             structured_output: None,
             system_prompt_override: None,
             tools_enabled: true,
+            read_only: false,
         })
         .expect("provider executor 应返回子代理执行结果");
 
@@ -342,6 +346,7 @@ fn provider_executor_runs_child_provider_turn() {
             structured_output: None,
             system_prompt_override: None,
             tools_enabled: true,
+            read_only: false,
         })
         .expect("provider executor 应返回子代理执行结果");
 
@@ -403,6 +408,7 @@ fn provider_executor_start_emits_running_lifecycle_before_completion() {
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: false,
+        read_only: false,
     };
     let lease = {
         let mut control = environment.agent_control.lock().unwrap();
@@ -548,6 +554,7 @@ fn provider_executor_persists_continuation_and_assembles_cleanly() {
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: true,
+        read_only: false,
     };
     let lease = {
         let mut control = environment.agent_control.lock().unwrap();

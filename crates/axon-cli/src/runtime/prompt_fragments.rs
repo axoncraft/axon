@@ -234,12 +234,15 @@ mod tests {
             available_skills_context: "name: review",
             selected_skill_prompt: Some("Review body".to_owned()),
         }));
+        let messages = pipeline.into_messages();
+        assert_eq!(messages.len(), 3);
         assert!(
-            pipeline
-                .into_messages()
+            messages[..2]
                 .iter()
-                .all(|message| message.role == "developer" && message.cache_excluded)
+                .all(|message| message.role == "developer" && !message.cache_excluded)
         );
+        assert_eq!(messages[2].role, "developer");
+        assert!(messages[2].cache_excluded);
     }
 
     #[test]

@@ -19,6 +19,7 @@ fn lifecycle_input() -> RunSubagentExecutionInput {
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: true,
+        read_only: false,
     }
 }
 
@@ -183,6 +184,7 @@ fn provider_executor_interrupt_then_new_execution_uses_new_stream_and_terminal()
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: true,
+        read_only: false,
     };
     let first = executor.lifecycle_registry.begin_execution(&task_path);
     let first_run_id = first.run_id().to_owned();

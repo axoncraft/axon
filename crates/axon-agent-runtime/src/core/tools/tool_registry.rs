@@ -223,12 +223,23 @@ impl ToolRegistry {
                 summary = cut.summary;
                 output_ref = cut.output_ref;
             }
+        } else if output.text.chars().count()
+            > crate::content_archive::tool_result_inline_budget::TOOL_RESULT_ARCHIVE_THRESHOLD_CHARS
+            && let Some(archive_root) = archive_root
+            && let Ok(archived) = crate::ContentArchiveRuntime::default().archive_text_shadow(
+                archive_root,
+                crate::CONTENT_ARCHIVE_RESULT_STREAM,
+                &output.text,
+                &crate::tool_output_source_trace(namespace, name),
+            )
+        {
+            output_ref = archived.output_ref;
         }
 
         Ok(ToolResult {
             title: qualified_tool_name(&tool),
             summary: summary.clone(),
-            inline_output: output_ref.is_none().then_some(summary),
+            inline_output: (!byte_overflow && !inline_overflow).then_some(summary),
             output_ref,
             metadata: ToolResultMetadata {
                 truncated: byte_overflow || inline_overflow,

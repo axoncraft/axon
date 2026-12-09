@@ -41,6 +41,7 @@
 | `ws://<http 监听地址>/api/v1/voice` | 语音上行与朗读下行：鉴权后发 `start`（必带目标会话 `sessionId`，另有 `mode`、`tts`、`submit` 及可选 `model`、`reasoningEffort`），推 `0x01` 音频帧收 `partial` / `final` / `turn`（含 `background: true` 委派执行挂载帧）与 `0x02` 下行朗读音频；同一工作区并发第二路语音返回 `voice_busy`；输入坞连续对话传 `mode="full_duplex"`、`submit=true`、`tts=true`，服务端对停滞 `partial` 自动触发收口，客户端亦可在聆听期主动发 `stop` 立即结束当前句 |
 | `POST /api/v1/voice/tts`、`POST /api/v1/voice/cue`、`GET /api/v1/voice/status` | 单条语音合成、短提示音合成与语音运行时状态读数（音色由 `[voice.models[].voice]` 直填官方标识，不设 `/presets` 与 `/preview`） |
 | `GET /api/v1/goals`、`/goals/<goalId>` | 目标看板的列表与详情；目标执行会话的逐字稿与侧栏会话同链路：`GET /api/v1/sessions/<id>/interactions` 取索引、`/interactions/<id>/events` 取逐轮帧、WS `interaction:<id>` 订阅实时尾 |
+| `GET /api/v1/location/status`、`POST /api/v1/location/refresh`、`POST /api/v1/location/test`、`POST /api/v1/location/resolve` | 设置 › 位置与客户端坐标逆地理：读取总状态与网关当前位置、强刷网关硬件定位、测试厂商密钥连通性、经服务端 L2 网格解析硬件坐标 |
 
 工作台打开的会话订阅会计入 `axon daemon health` 的 `streamSubscribers`：切换会话与关闭窗口后该数应回落到 0，不回落说明订阅未释放。
 
@@ -95,6 +96,7 @@
 | `logs/desktop-ui-failure.jsonl` | 界面接管日志，一行分项读数 |
 | `draft-history/<档案 id>.jsonl` | 云档案的输入历史（本机档案不用这里） |
 | `relaunch-failed.json` | 切档后拉起失败的一次性记录，启动时消费即改名为 `relaunch-failed.handled.json` |
+| `desktop-location-cache.json` | 桌面端本机 L1 硬件定位与街道文本缓存 |
 
 后端运行时根下仍有两份属于后端的数据：`data/runtime/draft_history.jsonl`（本机档案的输入历史，与 TUI 同名同格式，落盘保留 1000 条）与配置相邻的 `.env`（本机档案的凭据）。桌面端的输入坞与终端共用这一份历史，不分会话：所有会话的输入进同一个列表，重复输入的条目回到最新位置，超过 1000 条时最早的条目被淘汰；翻历史期间方向键固定在条目之间走，退出历史之后才回到「首行按上、末行按下」的判定。状态文件损坏时会另存 `<原文件名>.corrupt` 并回落默认值，不再静默清空。
 
@@ -127,6 +129,7 @@
 | 凭据 | `secret_status_of`、`secret_set`、`secret_clear` |
 | 系统与偏好 | `system_info`、`check_update`、`desktop_update_state`、`desktop_update_check`、`desktop_update_download`、`desktop_update_cancel`、`desktop_update_inspect_restart`、`desktop_update_install`、`gateway_health`、`gateway_start_service`、`desktop_preferences`、`desktop_set_notifications`、`desktop_set_sidebar_collapsed`、`desktop_set_theme`、`desktop_set_composer_model`、`desktop_set_composer_reasoning_effort`、`pick_directory`、`attachment_stage` |
 | 目标看板 | `goal_list`（`limit`、`workspaceId`）、`goal_get`（`goalId`）；两条都只读，参数非法在本地直接返回中文错误，不发请求 |
+| 地理位置 | `location_status`、`location_refresh_daemon`、`location_test_provider`、`client_location_state`、`client_refresh_location` |
 
 - 读类命令可直接用于排障（`system_info`、`gateway_health`、`conversation_history`、`cron_history`）。
 - **数据通路按生效档案分流**：本机档案下文件列表、文件读取、目录探测、附件暂存与预览走本机原生路径，不经网关（同一台机器上再绕一次 HTTP 只是白付一跳）；云档案下同一批命令改走 `/api/v1/files`、`/files/content`、`/fs/dirs` 与 `POST /api/v1/attachments`，预览改由服务端取字节。命令名、参数与返回值在两种档案下完全一致，分流只发生在数据访问层。

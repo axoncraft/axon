@@ -39,6 +39,8 @@ pub(crate) enum ClientFrame {
         model: Option<String>,
         /// 客户端显式选定的推理强度（可选）。
         reasoning_effort: Option<String>,
+        /// 客户端随会话按需上报的地理位置采样（可选）。
+        client_location: Option<axon_domain::ClientLocationPayload>,
     },
     /// 结束当前句。
     Stop {
@@ -82,6 +84,8 @@ struct StartWire {
     model: Option<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    client_location: Option<axon_domain::ClientLocationPayload>,
 }
 
 /// `submit` 的缺省值。
@@ -145,6 +149,8 @@ pub(super) struct StartRequest {
     pub(super) model: Option<String>,
     /// 客户端显式选定的推理强度。
     pub(super) reasoning_effort: Option<String>,
+    /// 客户端随语音会话上报的地理位置采样。
+    pub(super) client_location: Option<axon_domain::ClientLocationPayload>,
 }
 
 /// 按会话态分类：`start` 只能一次，`stop`/`cancel` 必须在 `start` 之后。
@@ -160,6 +166,7 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
             submit,
             model,
             reasoning_effort,
+            client_location,
         } => {
             if started {
                 Err(())
@@ -174,6 +181,7 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
                     submit,
                     model,
                     reasoning_effort,
+                    client_location,
                 }))
             }
         }
@@ -229,6 +237,10 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
                 return Err(());
             }
             let _ = wire.device_id;
+            let client_location = wire.client_location.map(|mut loc| {
+                loc.local_loopback = None;
+                loc
+            });
             Ok(ClientFrame::Start {
                 client_session_id: wire.client_session_id,
                 workspace_id,
@@ -239,6 +251,7 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
                 submit: wire.submit,
                 model: normalize_optional_field(wire.model),
                 reasoning_effort: normalize_optional_field(wire.reasoning_effort),
+                client_location,
             })
         }
         "stop" => {

@@ -97,6 +97,11 @@ pub async fn voice_start(
     reasoning_effort: Option<String>,
 ) -> Result<(), String> {
     crate::android_tls::wait_ready();
+    let client_location =
+        tauri::async_runtime::spawn_blocking(crate::commands::location::capture_for_message_send)
+            .await
+            .ok()
+            .flatten();
     let sink: Arc<dyn VoiceEventSink> = Arc::new(TauriVoiceSink { app });
     voice::voice_start(
         sink,
@@ -108,6 +113,7 @@ pub async fn voice_start(
             submit,
             model,
             reasoning_effort,
+            client_location,
         },
     )
     .await

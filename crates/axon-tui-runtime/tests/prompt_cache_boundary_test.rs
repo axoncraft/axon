@@ -109,6 +109,7 @@ fn prompt_cache_probe(user_prompt: &str, ui_facts: TuiRenderFacts) -> PromptCach
             user_prompt: user_prompt.to_owned(),
             stable_prefix: AgentModelPayloadRuntime.compile_stable_prefix(),
             stable_context_messages: Vec::new(),
+            workspace_stable_messages: Vec::new(),
             dynamic_context_messages: Vec::new(),
             history_messages: Vec::new(),
             prompt_context: AgentPromptContext::default(),

@@ -261,22 +261,20 @@ pub(super) fn initialize_schema(
         });
     }
     if existing_tables > 0 && version < kind.version() {
-        /*
-         * 只走**已登记的单步迁移**：登记的版本号必须正好等于库头版本。
-         *
-         * 这样「15 升 16」这类只加表的升级可以自动完成，而任何没登记过的旧库（例如
-         * 版本 1 的陌生库）仍然按原策略拒绝打开，不会被「补表」猜过去。每条语句都
-         * 幂等，整段在调用方的事务里，失败时连版本号一起回滚。
-         */
-        let Some((_, statements)) = kind.migrations().iter().find(|(from, _)| *from == version)
-        else {
-            return Err(SchemaPrepareError::VersionMismatch {
-                expected: kind.version(),
-                found: version,
-            });
-        };
-        for statement in *statements {
-            connection.execute_batch(statement)?;
+        // 按版本号升序逐级执行已登记迁移，使任意受支持旧库都能跨多版本平滑升级到当前版本。
+        let mut current = version;
+        while current < kind.version() {
+            let Some((_, statements)) = kind.migrations().iter().find(|(from, _)| *from == current)
+            else {
+                return Err(SchemaPrepareError::VersionMismatch {
+                    expected: kind.version(),
+                    found: version,
+                });
+            };
+            for statement in *statements {
+                connection.execute_batch(statement)?;
+            }
+            current += 1;
         }
     }
     // 只给空库建表：既有库不跑 DDL。`CREATE ... IF NOT EXISTS` 在版本一致时执行等于

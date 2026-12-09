@@ -25,9 +25,9 @@ use crate::location_cache::{
     DAEMON_HARD_FAILURE_BACKOFF_MS, DAEMON_SOFT_FAILURE_BACKOFF_MS, DaemonLocationCache,
     L2FlightAcquire, acquire_or_wait_l2_flight, insert_l2,
     invalidate_daemon_backoff_and_capability, is_daemon_in_failure_backoff, lookup_l2, make_l2_key,
-    probe_native_capability_cached, read_daemon_l1_if_fresh, record_daemon_failure,
-    reuse_daemon_l1_by_distance, snapshot_daemon_status, store_daemon_l1,
-    try_acquire_daemon_capture,
+    probe_native_capability_cached, read_daemon_l1_coords_if_fresh, read_daemon_l1_if_fresh,
+    record_daemon_failure, record_env_file_loaded, reuse_daemon_l1_by_distance,
+    should_reload_env_file, snapshot_daemon_status, store_daemon_l1, try_acquire_daemon_capture,
 };
 
 const ENV_FILE_NAME: &str = ".env";
@@ -81,6 +81,7 @@ struct ClientTransportSample {
     coords: GeoCoordinates,
     cached_address: Option<String>,
     cached_provider: Option<String>,
+    is_local_desktop: bool,
 }
 
 fn read_non_empty_credential(env_name: &str) -> Option<String> {
@@ -107,8 +108,9 @@ fn resolve_provider_and_key(
     }
     if let Some(parent) = config_path.parent() {
         let env_path = parent.join(ENV_FILE_NAME);
-        if env_path.exists() {
+        if should_reload_env_file(&env_path, force_reload_env) {
             let _ = load_provider_credentials_from_env_file(&env_path);
+            record_env_file_loaded(&env_path);
         }
     }
     let key = read_non_empty_credential(&env_name);
@@ -211,6 +213,15 @@ fn parse_client_sample(transport_context: Option<&Value>) -> Option<ClientTransp
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
+    let client_kind = payload
+        .get("clientKind")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let local_loopback = payload
+        .get("localLoopback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_local_desktop = local_loopback && client_kind == Some("desktop");
     Some(ClientTransportSample {
         coords: GeoCoordinates {
             latitude,
@@ -221,6 +232,7 @@ fn parse_client_sample(transport_context: Option<&Value>) -> Option<ClientTransp
         },
         cached_address,
         cached_provider,
+        is_local_desktop,
     })
 }
 
@@ -284,6 +296,29 @@ fn resolve_daemon_for_turn(
     let now = now_unix_ms();
     if let Some(hit) = read_daemon_l1_if_fresh(runtime_root, provider, now) {
         return Some(hit);
+    }
+    // 切换服务商时，若 24h 内已有有效硬件坐标，直接按新厂商走 L2/逆地理，免去重采硬件定位。
+    if let Some(fresh_coords) = read_daemon_l1_coords_if_fresh(runtime_root, now)
+        && let Ok((address, _, resolved_at_ms)) = resolve_coords_with_l2(
+            runtime_root,
+            provider,
+            api_key,
+            fresh_coords.latitude,
+            fresh_coords.longitude,
+            allow_live_capture,
+        )
+    {
+        store_daemon_l1(
+            runtime_root,
+            DaemonLocationCache {
+                coords: fresh_coords,
+                address: address.clone(),
+                provider: provider.as_str().to_owned(),
+                captured_at_ms: fresh_coords.captured_at_ms,
+                resolved_at_ms,
+            },
+        );
+        return Some(address);
     }
     if !allow_live_capture || is_daemon_in_failure_backoff(runtime_root, now) {
         return None;
@@ -361,23 +396,59 @@ pub(crate) fn resolve_turn_locations(
         return ResolvedTurnLocations::default();
     };
 
-    let client_location = parse_client_sample(transport_context).and_then(|sample| {
-        resolve_client_for_turn(
-            runtime_root,
-            provider,
-            &api_key,
-            &sample,
-            allow_live_capture,
-        )
-    });
-
-    let daemon_location =
-        resolve_daemon_for_turn(runtime_root, provider, &api_key, allow_live_capture);
-
-    ResolvedTurnLocations {
-        client_location,
-        daemon_location,
+    let client_sample = parse_client_sample(transport_context);
+    if let Some(sample) = client_sample.as_ref()
+        && sample.is_local_desktop
+        && let Ok(filtered_coords) = filter_coordinates(sample.coords)
+    {
+        let client_location =
+            resolve_client_for_turn(runtime_root, provider, &api_key, sample, allow_live_capture);
+        let now = now_unix_ms();
+        let daemon_location =
+            if let Some(cached) = read_daemon_l1_if_fresh(runtime_root, provider, now) {
+                Some(cached)
+            } else if let Some(addr) = client_location.clone() {
+                // 同机桌面回环优化：复用本轮刚过过滤的桌面硬件坐标与街道文本，避免同机连续两次 OS 定位。
+                store_daemon_l1(
+                    runtime_root,
+                    DaemonLocationCache {
+                        coords: filtered_coords,
+                        address: addr.clone(),
+                        provider: provider.as_str().to_owned(),
+                        captured_at_ms: filtered_coords.captured_at_ms.min(now),
+                        resolved_at_ms: now,
+                    },
+                );
+                Some(addr)
+            } else {
+                None
+            };
+        return ResolvedTurnLocations {
+            client_location,
+            daemon_location,
+        };
     }
+
+    std::thread::scope(|scope| {
+        let client_task = scope.spawn(|| {
+            client_sample.as_ref().and_then(|sample| {
+                resolve_client_for_turn(
+                    runtime_root,
+                    provider,
+                    &api_key,
+                    sample,
+                    allow_live_capture,
+                )
+            })
+        });
+        let daemon_location =
+            resolve_daemon_for_turn(runtime_root, provider, &api_key, allow_live_capture);
+        let client_location = client_task.join().ok().flatten();
+        ResolvedTurnLocations {
+            client_location,
+            daemon_location,
+        }
+    })
 }
 
 /// 读取地理位置状态与网关当前位置。
@@ -388,7 +459,7 @@ pub(crate) fn location_status(
     let loaded = ConfigLoader::load_from_path(config_path)
         .map_err(|error| format!("读取配置失败：{error:?}"))?;
     let (provider, env_name, key) =
-        resolve_provider_and_key(&loaded.config, config_path, None, true)?;
+        resolve_provider_and_key(&loaded.config, config_path, None, false)?;
     let api_key_configured = key.is_some();
     let (daemon_address, daemon_updated_at_ms, last_daemon_note, l2_cache_entries) =
         snapshot_daemon_status(runtime_root, provider);

@@ -27,13 +27,50 @@ pub(super) const MAIN_TURN_ONLY_TOOL_QUALIFIED_NAMES: &[&str] = &[
     "builtin.delegate_to_fast",
 ];
 
+/// 运行侧内务子代理（`self_iteration_*`）允许的最小只读工具集合。
+pub(super) const INTERNAL_SELF_ITERATION_ALLOWED_TOOLS: &[&str] =
+    &["builtin.turn_trace", "builtin.memory_search"];
+
+/// 只读调研子代理（`spawn_agent(..., read_only: true)`）允许的内置只读工具白名单。
+pub(super) const READ_ONLY_SUBAGENT_ALLOWED_TOOLS: &[&str] = &[
+    "builtin.read_file",
+    "builtin.glob",
+    "builtin.search",
+    "builtin.memory_search",
+    "builtin.turn_trace",
+    "builtin.notes_read_file",
+    "builtin.notes_list_files_by_prefix",
+    "builtin.notes_search_contents",
+    "builtin.history_list_windows",
+    "builtin.history_list_items",
+    "builtin.history_read_item",
+    "builtin.history_search_contents",
+    "builtin.invoke_skill",
+    "builtin.get_context_remaining",
+];
+
 /// 子代理是否仍可派发下一级：只有 root 路径的子代理可以。
 fn may_spawn_children(task_path: &AgentPath) -> bool {
     task_path.is_root()
 }
 
-/// 该工具是否允许出现在子代理面上。
+/// 该工具是否允许出现在子代理面上（默认读写模式）。
 pub(super) fn subagent_tool_visible(qualified_name: &str, task_path: &AgentPath) -> bool {
+    subagent_tool_visible_with_mode(qualified_name, task_path, false)
+}
+
+/// 按是否只读模式裁决该工具是否允许出现在子代理面上。
+pub(super) fn subagent_tool_visible_with_mode(
+    qualified_name: &str,
+    task_path: &AgentPath,
+    read_only: bool,
+) -> bool {
+    if super::run_self_iteration_subagent::is_internal_agent_path(task_path) {
+        return INTERNAL_SELF_ITERATION_ALLOWED_TOOLS.contains(&qualified_name);
+    }
+    if read_only {
+        return READ_ONLY_SUBAGENT_ALLOWED_TOOLS.contains(&qualified_name);
+    }
     if MAIN_TURN_ONLY_TOOL_QUALIFIED_NAMES.contains(&qualified_name)
         || axon_agent_runtime::GoalToolRuntime::is_goal_tool(qualified_name)
     {
@@ -61,6 +98,25 @@ pub(super) fn restrict_subagent_execution_tools(
     registry: Arc<RwLock<ToolRegistry>>,
     task_path: &AgentPath,
 ) -> Result<Arc<RwLock<ToolRegistry>>, String> {
+    restrict_subagent_execution_tools_with_mode(registry, task_path, false)
+}
+
+pub(super) fn restrict_subagent_tool_surface(
+    model_tools: &mut Vec<axon_agent_runtime::ModelToolDefinition>,
+    registry: Arc<RwLock<ToolRegistry>>,
+    task_path: &AgentPath,
+    read_only: bool,
+) -> Result<Arc<RwLock<ToolRegistry>>, String> {
+    model_tools
+        .retain(|tool| subagent_tool_visible_with_mode(&tool.qualified_name, task_path, read_only));
+    restrict_subagent_execution_tools_with_mode(registry, task_path, read_only)
+}
+
+pub(super) fn restrict_subagent_execution_tools_with_mode(
+    registry: Arc<RwLock<ToolRegistry>>,
+    task_path: &AgentPath,
+    read_only: bool,
+) -> Result<Arc<RwLock<ToolRegistry>>, String> {
     let restricted = {
         let guard = registry
             .read()
@@ -68,7 +124,7 @@ pub(super) fn restrict_subagent_execution_tools(
         let mut restricted = ToolRegistry::new();
         for tool in guard.tools() {
             let qualified_name = format!("{}.{}", tool.namespace, tool.name);
-            if !subagent_tool_visible(&qualified_name, task_path) {
+            if !subagent_tool_visible_with_mode(&qualified_name, task_path, read_only) {
                 continue;
             }
             restricted
@@ -160,5 +216,52 @@ mod tests {
             nested.iter().all(|name| root.contains(name)),
             "嵌套子代理的工具面必须是 root 的子集"
         );
+    }
+
+    /// 内务反思子代理只允许读取轨迹与搜索记忆，屏蔽写工具、Shell 与 MCP。
+    #[test]
+    fn internal_self_iteration_subagent_only_sees_trace_and_memory_search() {
+        let internal_path = AgentPath::parse("/root/self_iteration_memory_update").unwrap();
+        assert!(subagent_tool_visible("builtin.turn_trace", &internal_path));
+        assert!(subagent_tool_visible(
+            "builtin.memory_search",
+            &internal_path
+        ));
+        for blocked in [
+            "builtin.read_file",
+            "builtin.edit",
+            "builtin.shell_command",
+            "builtin.memory_write",
+            "builtin.notes_read_file",
+            "builtin.history_read_item",
+            "builtin.spawn_agent",
+            "mcp.demo.tool",
+        ] {
+            assert!(
+                !subagent_tool_visible(blocked, &internal_path),
+                "内务子代理不得暴露 {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_subagent_only_sees_read_only_exploration_tools() {
+        let review_path = AgentPath::parse("/root/review").unwrap();
+        for allowed in ["builtin.read_file", "builtin.glob", "builtin.search"] {
+            assert!(subagent_tool_visible_with_mode(allowed, &review_path, true));
+        }
+        for blocked in [
+            "builtin.edit",
+            "builtin.shell_command",
+            "builtin.memory_write",
+            "builtin.spawn_agent",
+            "mcp.demo.tool",
+        ] {
+            assert!(!subagent_tool_visible_with_mode(
+                blocked,
+                &review_path,
+                true
+            ));
+        }
     }
 }

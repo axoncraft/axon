@@ -102,6 +102,7 @@ fn subagent_terminal_lifecycle_carries_runtime_metrics() {
         model_intent: RunSubagentModelIntent::Inherit,
         model_override: None,
         reasoning_effort_override: None,
+        read_only: false,
     };
 
     completion

@@ -132,6 +132,7 @@ fn provider_child_request_inherits_parent_runtime_context() {
         structured_output: None,
         system_prompt_override: None,
         tools_enabled: true,
+        read_only: false,
     };
 
     let child_request = executor
@@ -279,21 +280,21 @@ fn provider_child_request_inherits_parent_runtime_context() {
         .messages
         .iter()
         .position(|message| message.content.contains("# AGENTS.md instructions"))
-        .expect("子代理应复用 Workspace 动态上下文");
+        .expect("子代理应复用 Workspace 稳定上下文");
     let skills_index = child_request
         .model_payload
         .messages
         .iter()
         .position(|message| message.content.contains("<available-skills-context>"))
-        .expect("子代理应复用 available Skills 动态上下文");
+        .expect("子代理应复用 available Skills 稳定上下文");
     let parent_history_index = child_request
         .model_payload
         .messages
         .iter()
         .position(|message| message.content == "父级历史问题")
         .expect("子代理应保留父级历史");
-    assert!(parent_history_index < workspace_index);
     assert!(workspace_index < skills_index);
+    assert!(skills_index < parent_history_index);
     let child_prompt = child_request.model_payload.messages.last().unwrap();
     assert_eq!(child_prompt.role, "user");
     assert_eq!(child_prompt.content, "审查当前改动",);
@@ -359,5 +360,185 @@ fn default_child_starts_with_empty_history_and_filtered_tools() {
             "子代理工具面必须过滤 {hidden}"
         );
     }
+    let _ = fs::remove_dir_all(config_path.parent().unwrap());
+}
+
+/// 反思内务子代理复用同一子会话路径时：不重放旧轮历史、只挂两个只读工具、遵守低思考覆盖。
+#[test]
+fn internal_reflection_child_stays_stateless_narrow_tools_and_low_effort() {
+    let config_path = temp_config_path("internal-reflection");
+    let executor = ProviderRunSubagentExecutor::with_provider_turn_runner(
+        fixture_environment(config_path.clone()),
+        mock_provider_turn,
+    );
+    let mut first_input = fixture_execution_input("/root/self_iteration_memory_update");
+    first_input.message = "审查当前改动".to_owned();
+    first_input.reasoning_effort_override = Some("low".to_owned());
+    let first_output = executor.execute_sync(&first_input);
+    assert_eq!(first_output.status, RunSubagentExecutionStatus::Completed);
+
+    let mut second_input = fixture_execution_input("/root/self_iteration_memory_update");
+    second_input.message = "第二轮反思卡片".to_owned();
+    second_input.reasoning_effort_override = Some("low".to_owned());
+    let child_request = executor
+        .child_request(&second_input, None)
+        .expect("第二轮反思请求应构造成功");
+
+    assert_eq!(child_request.reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(child_request.model_payload.messages.len(), 2);
+    assert_eq!(child_request.model_payload.messages[0].role, "system");
+    assert_eq!(child_request.model_payload.messages[1].role, "user");
+    assert!(
+        child_request
+            .model_payload
+            .messages
+            .iter()
+            .all(|message| !message.content.contains("审查当前改动")
+                && !message.content.contains(MOCK_RESPONSE_CONTENT)
+                && !message.content.contains("# AGENTS.md instructions")
+                && !message.content.contains("<available-skills-context>")
+                && !message.content.contains("<delegation-policy>")
+                && !message
+                    .content
+                    .contains("<tool_execution_and_receipt_protocol>")),
+        "内务反思子代理不得跨轮重放历史或携带编码上下文"
+    );
+    let mut payload_tools = child_request
+        .model_payload
+        .model_tools
+        .iter()
+        .map(|tool| tool.qualified_name.as_str())
+        .collect::<Vec<_>>();
+    payload_tools.sort_unstable();
+    assert_eq!(
+        payload_tools,
+        vec!["builtin.memory_search", "builtin.turn_trace"]
+    );
+    let mut exec_tools = child_request
+        .execution_tools
+        .read()
+        .unwrap()
+        .model_tools()
+        .into_iter()
+        .map(|tool| tool.qualified_name)
+        .collect::<Vec<_>>();
+    exec_tools.sort_unstable();
+    assert_eq!(
+        exec_tools,
+        vec![
+            "builtin.memory_search".to_owned(),
+            "builtin.turn_trace".to_owned()
+        ]
+    );
+    let runtime_root = crate::run_commands::run_session_store::resolved_axon_root(&config_path)
+        .expect("运行时根目录应可解析");
+    let detail = axon_session::ThreadService::new(axon_session::JsonlThreadEventStore)
+        .read_thread_optional(&runtime_root, &child_request.run_session_id)
+        .expect("读取线程快照不应失败");
+    assert!(
+        detail.as_ref().is_none_or(|thread| thread.turns.is_empty()),
+        "内务反思子代理不得向 thread 持续写入逐字稿"
+    );
+    let _ = fs::remove_dir_all(config_path.parent().unwrap());
+}
+
+/// 语义显著度评估子代理在存在工作区规则与 Skill 时也只发 2 条极简消息。
+#[test]
+fn structured_semantic_salience_child_uses_minimal_two_message_payload() {
+    let root = temp_config_path("semantic-salience-minimal")
+        .parent()
+        .expect("临时配置路径应有父目录")
+        .to_path_buf();
+    let config_path = root.join("home").join("config.toml");
+    let workspace = root.join("workspace");
+    let skill_dir = workspace.join(".axon").join("skills").join("review");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(workspace.join("AGENTS.md"), "编码规则").unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: review\ndescription: 审查代码\n---\n审查实现",
+    )
+    .unwrap();
+    let mut environment = fixture_environment(config_path.clone());
+    environment.cwd = workspace;
+    environment.startup = Arc::new(
+        crate::run_commands::RunStartupSnapshot::build(&config_path, &environment.cwd).unwrap(),
+    );
+    let executor = ProviderRunSubagentExecutor::new(environment);
+    let mut input = fixture_execution_input("/root/self_iteration_semantic_salience");
+    input.message = "评估本轮事实包".to_owned();
+    input.system_prompt_override = Some("仅输出语义显著度 JSON".to_owned());
+    input.structured_output = Some(ProviderStructuredOutputContract {
+        schema: serde_json::json!({
+            "type": "object",
+            "required": ["schemaVersion", "shouldReflect"]
+        }),
+        mode: ProviderStructuredOutputMode::JsonSchema,
+    });
+    input.tools_enabled = false;
+
+    let child_request = executor
+        .child_request(&input, None)
+        .expect("语义显著度请求应构造成功");
+
+    assert_eq!(child_request.model_payload.messages.len(), 2);
+    assert_eq!(child_request.model_payload.messages[0].role, "system");
+    assert_eq!(
+        child_request.model_payload.messages[0].content,
+        "仅输出语义显著度 JSON"
+    );
+    assert_eq!(child_request.model_payload.messages[1].role, "user");
+    assert_eq!(
+        child_request.model_payload.messages[1].content,
+        "评估本轮事实包"
+    );
+    assert!(child_request.model_payload.model_tools.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn read_only_spawn_agent_child_strips_write_and_shell_tools() {
+    let config_path = temp_config_path("read-only-subagent");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let mut environment = fixture_environment(config_path.clone());
+    environment.cwd = config_path.parent().unwrap().to_path_buf();
+    environment.startup = Arc::new(
+        crate::run_commands::RunStartupSnapshot::build(&config_path, &environment.cwd).unwrap(),
+    );
+    let executor = ProviderRunSubagentExecutor::new(environment);
+    let mut input = fixture_execution_input("/root/review");
+    input.read_only = true;
+
+    let child_request = executor
+        .child_request(&input, None)
+        .expect("只读子代理请求应构造成功");
+    let visible_names = child_request
+        .model_payload
+        .model_tools
+        .iter()
+        .map(|tool| tool.qualified_name.as_str())
+        .collect::<Vec<_>>();
+    assert!(visible_names.contains(&"builtin.read_file"));
+    assert!(visible_names.contains(&"builtin.glob"));
+    assert!(visible_names.contains(&"builtin.search"));
+    for blocked in [
+        "builtin.edit",
+        "builtin.shell_command",
+        "builtin.memory_write",
+        "builtin.spawn_agent",
+    ] {
+        assert!(
+            !visible_names.contains(&blocked),
+            "只读子代理不得暴露 {blocked}"
+        );
+    }
+    assert!(
+        child_request
+            .execution_tools
+            .read()
+            .unwrap()
+            .tool_by_qualified_name("builtin.edit")
+            .is_none()
+    );
     let _ = fs::remove_dir_all(config_path.parent().unwrap());
 }

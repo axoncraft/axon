@@ -49,6 +49,8 @@ pub struct ChildExecutionInput {
     pub model_override: Option<String>,
     /// 显式指定的子代理思考强度档位；`None` 表示沿用当前档位。
     pub reasoning_effort_override: Option<String>,
+    /// 是否将该子代理限制为只读调研工具集。
+    pub read_only: bool,
 }
 
 impl ChildExecutionInput {
@@ -175,6 +177,7 @@ mod tests {
             model_intent: ChildExecutionModelIntent::Inherit,
             model_override: None,
             reasoning_effort_override: None,
+            read_only: false,
         };
 
         assert_eq!(

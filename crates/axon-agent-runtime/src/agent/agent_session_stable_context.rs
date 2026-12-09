@@ -143,6 +143,57 @@ const fn context_kind_role(kind: SessionStableContextKind) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceStableContextKind {
+    WorkspaceInstructions,
+    AvailableSkills,
+}
+
+pub(crate) fn workspace_stable_context_kind(
+    message: &AgentModelMessage,
+) -> Option<WorkspaceStableContextKind> {
+    if !is_context_state_message(message) || message.role != DEVELOPER_ROLE {
+        return None;
+    }
+    if has_markers(
+        &message.content,
+        WORKSPACE_INSTRUCTIONS_START_MARKER,
+        WORKSPACE_INSTRUCTIONS_END_MARKER,
+    ) {
+        return Some(WorkspaceStableContextKind::WorkspaceInstructions);
+    }
+    if has_markers(
+        &message.content,
+        AVAILABLE_SKILLS_START_MARKER,
+        AVAILABLE_SKILLS_END_MARKER,
+    ) {
+        return Some(WorkspaceStableContextKind::AvailableSkills);
+    }
+    None
+}
+
+pub(crate) fn is_workspace_stable_message(message: &AgentModelMessage) -> bool {
+    workspace_stable_context_kind(message).is_some()
+}
+
+/// 判断消息是否属于稳定前缀上下文（跨工作区稳定前缀或工作区级稳定前缀）。
+#[must_use]
+pub fn is_stable_prefix_context_message(message: &AgentModelMessage) -> bool {
+    is_cross_workspace_stable_message(message) || is_workspace_stable_message(message)
+}
+
+pub(crate) fn validate_workspace_stable_messages(messages: &[AgentModelMessage]) -> AxonResult<()> {
+    if messages
+        .iter()
+        .all(|message| workspace_stable_context_kind(message).is_some())
+    {
+        return Ok(());
+    }
+    Err(AxonError::runtime_failure(
+        "workspace-stable context 只允许可缓存的 AGENTS.md 与 available-skills-context；所有消息必须 role=developer、cache_excluded=false 且 marker 完整",
+    ))
+}
+
 pub(crate) fn validate_session_stable_context_messages(
     messages: &[AgentModelMessage],
 ) -> AxonResult<()> {
@@ -244,5 +295,33 @@ mod tests {
         assert!(!contains_dynamic_workspace_marker(
             "用户要求检查文本中的 cwd=E:/workspace"
         ));
+    }
+
+    #[test]
+    fn workspace_stable_context_accepts_agents_and_skills_only() {
+        let agents = AgentModelMessage::context(
+            "developer",
+            "# AGENTS.md instructions for /ws\n\n<INSTRUCTIONS>\n规则\n</INSTRUCTIONS>",
+        );
+        let skills = AgentModelMessage::context(
+            "developer",
+            "<available-skills-context>\n- name: review\n</available-skills-context>",
+        );
+        assert!(is_workspace_stable_message(&agents));
+        assert!(is_workspace_stable_message(&skills));
+        assert!(validate_workspace_stable_messages(&[agents, skills]).is_ok());
+
+        let excluded = AgentModelMessage::cache_excluded(
+            "developer",
+            "<available-skills-context>\n- name: review\n</available-skills-context>",
+        );
+        assert!(!is_workspace_stable_message(&excluded));
+        assert!(validate_workspace_stable_messages(&[excluded]).is_err());
+
+        let dynamic = AgentModelMessage::context(
+            "developer",
+            "<environment-context>local</environment-context>",
+        );
+        assert!(validate_workspace_stable_messages(&[dynamic]).is_err());
     }
 }

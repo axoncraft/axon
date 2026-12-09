@@ -543,6 +543,15 @@ impl AgentControlRuntime {
         self.agents.contains_key(path)
     }
 
+    /// 该子代理是否以只读调研模式创建。
+    #[must_use]
+    pub fn is_read_only_agent(&self, path: &AgentPath) -> bool {
+        self.agents
+            .get(path)
+            .and_then(|agent| agent.role.as_deref())
+            == Some(crate::SUBAGENT_ROLE_READ_ONLY)
+    }
+
     pub(crate) fn controlled_agent(&self, path: &AgentPath) -> AxonResult<&ControlledAgent> {
         self.agents
             .get(path)

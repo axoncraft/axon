@@ -14,8 +14,19 @@ use super::run_agent_store;
 const SESSION_TITLE_TURN_INTERVAL: u64 = 3;
 /// 标题轮所在内部会话的绑定键前缀：键是 `<前缀><目标会话标识>`，会话按此稳定复用。
 const SESSION_TITLE_SESSION_KEY_PREFIX: &str = "session-title:";
-/// 标题轮的来源客户端标识：与 cron 的 `axon-cron` 并列，便于按来源区分后台轮次。
-const SESSION_TITLE_CLIENT_ID: &str = "axon-title";
+/// 标题轮的来源客户端标识：与 cron 的 `cron` 并列，便于按来源区分后台轮次。
+pub(super) const SESSION_TITLE_CLIENT_ID: &str = axon_session_runtime::ORIGIN_CHANNEL_SESSION_TITLE;
+/// 标题轮的极简系统提示：只输出单个标题，不挂载编码提示或工具清单。
+pub(super) const SESSION_TITLE_SYSTEM_PROMPT: &str =
+    "你是 AXON 的会话标题生成器。只按用户消息里的要求输出单个简洁标题，不调用工具、不解释。";
+
+/// 判断当前请求是否来自会话标题生成器的内部后台轮次。
+pub(super) fn is_session_title_transport(transport_context: Option<&serde_json::Value>) -> bool {
+    transport_context
+        .and_then(|context| context.get(axon_session_runtime::ORIGIN_CHANNEL_KEY))
+        .and_then(serde_json::Value::as_str)
+        == Some(SESSION_TITLE_CLIENT_ID)
+}
 /// 送给模型的用户消息上限；超过时取最新这些条。
 const SESSION_TITLE_MAX_MESSAGES: usize = 10;
 /// 单条消息进入提示词的截断长度，避免一次超长粘贴把提示词撑爆。

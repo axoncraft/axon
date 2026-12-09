@@ -107,6 +107,9 @@ pub(crate) struct RunSessionRecord {
     /// 本轮证据轨迹；只在 post-run 采集成功后写入，缺省表示未采集。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) turn_trace: Option<axon_agent_runtime::TurnTrace>,
+    /// 本轮在模型上下文中已被折叠为单行定位符的工具回执 `call_id` 列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) folded_tool_call_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +247,7 @@ impl RunSessionRecord {
             origin_channel: Some(request.client_channel.as_str().to_owned()),
             reflection_notice: None,
             turn_trace: None,
+            folded_tool_call_ids: response.folded_tool_call_ids.clone(),
         }
     }
 
@@ -292,6 +296,7 @@ impl RunSessionRecord {
             origin_channel: Some(request.client_channel.as_str().to_owned()),
             reflection_notice: None,
             turn_trace: None,
+            folded_tool_call_ids: Vec::new(),
         }
     }
 

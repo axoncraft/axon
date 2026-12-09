@@ -248,3 +248,195 @@ fn fresh_window_points_to_long_note_and_decision_stays_readable() {
         "换窗后必须能按路径读到决策原文"
     );
 }
+
+#[test]
+fn fresh_window_carries_latest_workspace_and_skills_when_deduped_in_turn() {
+    let mut runtime = WindowRolloverPolicyRuntime::new(policy(8_000));
+    let messages = vec![
+        AgentModelMessage::context("system", "稳定系统"),
+        AgentModelMessage::injected_context(
+            "developer",
+            "# AGENTS.md instructions for /ws\n<INSTRUCTIONS>规则</INSTRUCTIONS>",
+        ),
+        AgentModelMessage::injected_context(
+            "developer",
+            "<available-skills-context>\n- name: review\n</available-skills-context>",
+        ),
+        AgentModelMessage::injected_context(
+            "developer",
+            "<environment-context>旧轮环境</environment-context>",
+        ),
+        AgentModelMessage::text("user", "第一轮问题"),
+        AgentModelMessage::text("assistant", "第一轮回答"),
+        AgentModelMessage::injected_context(
+            "developer",
+            "<clock-context>\nnow: 2\n</clock-context>",
+        ),
+        AgentModelMessage::text("user", "第二轮问题"),
+    ];
+    runtime.refresh_fresh_window_context(&messages);
+
+    let rebuilt =
+        runtime.rebuild_with_compression(&messages, &canonical_checkpoint(&messages, "轮转摘要"));
+    let contents = rebuilt
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>();
+
+    let agents_pos = contents
+        .iter()
+        .position(|content| content.contains("# AGENTS.md instructions"))
+        .expect("去重场景换窗后必须携带最新 AGENTS.md");
+    let skills_pos = contents
+        .iter()
+        .position(|content| content.contains("<available-skills-context>"))
+        .expect("去重场景换窗后必须携带最新 available-skills-context");
+    let clock_pos = contents
+        .iter()
+        .position(|content| content.contains("<clock-context>"))
+        .expect("本轮时钟块必须在");
+    assert!(agents_pos < skills_pos);
+    assert!(skills_pos < clock_pos);
+    assert!(
+        contents.iter().all(|content| !content.contains("旧轮环境")),
+        "不得把旧轮环境块一并带入新窗口：{contents:?}"
+    );
+}
+
+#[test]
+fn fresh_window_preserves_recent_tool_locators_without_leaking_prior_user_prompt() {
+    let mut runtime = WindowRolloverPolicyRuntime::new(policy(8_000));
+    let messages = vec![
+        AgentModelMessage::context("system", "稳定系统"),
+        AgentModelMessage::text("user", "上一轮排查任务"),
+        AgentModelMessage::text("assistant", "").with_tool_calls(vec![
+            crate::AgentModelToolCallMetadata {
+                id: "call-read".to_owned(),
+                name: "builtin.read_file".to_owned(),
+                input: axon_domain::ToolCallInput::Text(r#"{"path":"src/router.rs"}"#.to_owned()),
+            },
+            crate::AgentModelToolCallMetadata {
+                id: "call-notes".to_owned(),
+                name: "builtin.notes_write_file".to_owned(),
+                input: axon_domain::ToolCallInput::Text(r#"{"path":"checkpoint.md"}"#.to_owned()),
+            },
+        ]),
+        AgentModelMessage::tool_result(
+            "call-read",
+            serde_json::json!({
+                "tool": "builtin.read_file",
+                "status": "completed",
+                "metadata": {
+                    "kind": "read_file",
+                    "path": "src/router.rs",
+                    "page": { "lineStart": 10, "lineEnd": 85 }
+                }
+            })
+            .to_string(),
+            true,
+        ),
+        AgentModelMessage::tool_result(
+            "call-notes",
+            serde_json::json!({
+                "tool": "builtin.notes_write_file",
+                "status": "completed",
+                "metadata": { "path": "checkpoint.md" }
+            })
+            .to_string(),
+            true,
+        ),
+        AgentModelMessage::text("assistant", "已记录断点"),
+        AgentModelMessage::text("user", "继续修复"),
+    ];
+    runtime.refresh_fresh_window_context(&messages);
+
+    let rebuilt =
+        runtime.rebuild_with_compression(&messages, &canonical_checkpoint(&messages, "轮转摘要"));
+    let digest = rebuilt
+        .messages
+        .iter()
+        .find(|message| {
+            message.kind
+                == crate::AgentModelMessageKind::RuntimeNote(
+                    crate::AgentRuntimeNoteKind::RolloverDigest,
+                )
+        })
+        .expect("换窗说明必须存在");
+
+    assert!(digest.content.contains("src/router.rs"));
+    assert!(digest.content.contains("10-85"));
+    assert!(!digest.content.contains("builtin.notes_write_file"));
+    assert!(
+        rebuilt
+            .messages
+            .iter()
+            .all(|message| !message.content.contains("上一轮排查任务")),
+        "上一轮用户消息不得泄露进新窗口"
+    );
+}
+
+#[test]
+fn fresh_window_keeps_cacheable_workspace_prefix_before_checkpoint_without_duplicating() {
+    let mut runtime = WindowRolloverPolicyRuntime::new(policy(8_000));
+    let messages = vec![
+        AgentModelMessage::context("system", "稳定系统"),
+        AgentModelMessage::context(
+            "developer",
+            "# AGENTS.md instructions\n\n<INSTRUCTIONS>repo rules</INSTRUCTIONS>",
+        ),
+        AgentModelMessage::context(
+            "developer",
+            "<available-skills-context>\nskill-a\n</available-skills-context>",
+        ),
+        AgentModelMessage::text("user", "上一轮问题"),
+        AgentModelMessage::text("assistant", "上一轮回答"),
+        AgentModelMessage::injected_context(
+            "developer",
+            "<clock-context>\nnow: 2\n</clock-context>",
+        ),
+        AgentModelMessage::text("user", "本轮问题"),
+    ];
+    runtime.refresh_fresh_window_context(&messages);
+
+    let rebuilt =
+        runtime.rebuild_with_compression(&messages, &canonical_checkpoint(&messages, "轮转摘要"));
+    let agents_positions = rebuilt
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| {
+            msg.content
+                .contains("# AGENTS.md instructions")
+                .then_some((idx, msg))
+        })
+        .collect::<Vec<_>>();
+    let skills_positions = rebuilt
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| {
+            msg.content
+                .contains("<available-skills-context>")
+                .then_some((idx, msg))
+        })
+        .collect::<Vec<_>>();
+    let checkpoint_pos = rebuilt
+        .messages
+        .iter()
+        .position(|msg| msg.kind == crate::AgentModelMessageKind::ConversationCheckpoint)
+        .expect("checkpoint 必须存在");
+    let clock_pos = rebuilt
+        .messages
+        .iter()
+        .position(|msg| msg.content.contains("<clock-context>"))
+        .expect("clock 必须存在");
+
+    assert_eq!(agents_positions.len(), 1);
+    assert_eq!(skills_positions.len(), 1);
+    assert!(!agents_positions[0].1.cache_excluded);
+    assert!(!skills_positions[0].1.cache_excluded);
+    assert!(agents_positions[0].0 < skills_positions[0].0);
+    assert!(skills_positions[0].0 < checkpoint_pos);
+    assert!(checkpoint_pos < clock_pos);
+}

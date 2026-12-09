@@ -6,9 +6,7 @@ use axon_agent_runtime::{
 };
 
 use super::{SubagentToolExecutionPlan, ToolOrchestratorContext};
-use crate::run_commands::run_subagent_executor::{
-    RunSubagentContinuationSink, RunSubagentModelIntent,
-};
+use crate::run_commands::run_subagent_executor::RunSubagentContinuationSink;
 
 const WAIT_STATUS_RUNNING: &str = "running";
 const WAIT_STATUS_COMPLETED: &str = "completed";
@@ -16,6 +14,7 @@ const WAIT_STATUS_ERRORED: &str = "errored";
 
 pub(super) fn sync_messaged_subagent_session(
     context: &ToolOrchestratorContext,
+    control: &axon_agent_runtime::AgentControlRuntime,
     mut receipt: SubagentToolExecutionReceipt,
 ) -> axon_domain::AxonResult<SubagentToolExecutionPlan> {
     let Some(task_path) = receipt_agent_path(&receipt) else {
@@ -24,7 +23,7 @@ pub(super) fn sync_messaged_subagent_session(
     // 目标空闲但合法（已终态、尚未关闭）时，投递成功只是把消息放进了它的 mailbox：
     // 必须由宿主重挂会话、开启新轮次，否则消息会一直躺着（合同 §5.3.5 第二语义）。
     if wake_required(&receipt) {
-        return wake_recovered_subagent(context, receipt, &task_path);
+        return wake_recovered_subagent(context, control, receipt, &task_path);
     }
     let summary = format!("message queued for {task_path}");
     let mut sessions = context
@@ -73,6 +72,7 @@ fn wake_required(receipt: &SubagentToolExecutionReceipt) -> bool {
 /// 消息仍留在它的 mailbox 里且状态可查，不假装唤醒成功。
 fn wake_recovered_subagent(
     context: &ToolOrchestratorContext,
+    control: &axon_agent_runtime::AgentControlRuntime,
     receipt: SubagentToolExecutionReceipt,
     task_path: &str,
 ) -> axon_domain::AxonResult<SubagentToolExecutionPlan> {
@@ -103,7 +103,7 @@ fn wake_recovered_subagent(
     }
     // 唤醒是后台执行：父代理不该为了「叫醒一个空闲子代理」而阻塞，
     // 结果仍按统一的完成通知回流。
-    let execution = super::subagent_execution_input(
+    let mut execution = super::subagent_execution_input(
         task_path,
         message,
         // 唤醒不是新委派：不复制父代理的任何历史，续接的是**子代理自己的**会话。
@@ -115,11 +115,10 @@ fn wake_recovered_subagent(
             reasons: Vec::new(),
         },
         crate::tool_orchestrator::now_ms(),
-        RunSubagentModelIntent::Inherit,
         // 唤醒沿用该子代理既有会话的模型与档位，不带新的选型覆盖。
         None,
-        None,
     )?;
+    execution.read_only = control.is_read_only_agent(&path);
     Ok(SubagentToolExecutionPlan::Run {
         receipt,
         input: Box::new(execution),

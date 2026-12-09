@@ -559,3 +559,37 @@ fn spawn_rejects_unknown_reasoning_effort_at_argument_layer() {
         1
     );
 }
+
+#[test]
+fn spawn_reports_read_only_and_rejects_non_bool() {
+    let mut control = AgentControlRuntime::default();
+    let receipt = SubagentToolRuntime
+        .execute(
+            &mut control,
+            input(
+                SPAWN_AGENT_TOOL_NAME,
+                serde_json::json!({
+                    SUBAGENT_TOOL_TASK_NAME_FIELD: "ro_review",
+                    SUBAGENT_TOOL_TASK_FIELD: "只读审查架构",
+                    SUBAGENT_TOOL_READ_ONLY_FIELD: true,
+                }),
+            ),
+        )
+        .unwrap();
+    assert_eq!(receipt.payload[SUBAGENT_PAYLOAD_READ_ONLY], true);
+
+    let err = SubagentToolRuntime
+        .execute(
+            &mut control,
+            input(
+                SPAWN_AGENT_TOOL_NAME,
+                serde_json::json!({
+                    SUBAGENT_TOOL_TASK_NAME_FIELD: "ro_bad",
+                    SUBAGENT_TOOL_TASK_FIELD: "只读审查架构",
+                    SUBAGENT_TOOL_READ_ONLY_FIELD: "yes",
+                }),
+            ),
+        )
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("read_only"));
+}

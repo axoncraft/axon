@@ -75,6 +75,7 @@ mod run_provider_orchestration;
 mod run_question_projection;
 mod run_reflection_apply;
 mod run_reflection_batch;
+mod run_reflection_stash;
 mod run_request;
 mod run_request_build_options;
 mod run_request_builder;

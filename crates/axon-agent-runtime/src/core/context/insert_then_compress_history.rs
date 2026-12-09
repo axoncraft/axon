@@ -4,8 +4,12 @@ use super::WINDOW_ROLLOVER_CHECKPOINT_PREFIX;
 #[cfg(test)]
 use crate::agent_model_tool_history::normalize_provider_history;
 use crate::{
-    AgentModelMessage, AgentModelMessageKind, AgentRuntimeNoteKind, CanonicalCheckpoint,
-    agent_session_stable_context::is_cross_workspace_stable_message,
+    AVAILABLE_SKILLS_START_MARKER, AgentModelMessage, AgentModelMessageKind, AgentRuntimeNoteKind,
+    CanonicalCheckpoint, WORKSPACE_INSTRUCTIONS_START_MARKER,
+    agent_session_stable_context::{
+        is_cross_workspace_stable_message, is_stable_prefix_context_message,
+        is_workspace_stable_message,
+    },
 };
 
 /// FreshWindow replacement history。
@@ -29,12 +33,13 @@ impl FreshWindowContext {
     ///
     /// 调用方必须传入与归档、token 计量同源的规范化历史，本函数不再重复规范化。
     pub(super) fn capture_from_normalized(provider_messages: &[AgentModelMessage]) -> Self {
-        let stable_messages = dedup_stable_messages(
-            provider_messages
-                .iter()
-                .filter(|message| is_cross_workspace_stable_message(message)),
+        let stable_messages = collect_window_stable_messages(provider_messages);
+        let mut active_turn_tail = active_turn_tail(provider_messages);
+        prepend_carried_workspace_context(
+            provider_messages,
+            &stable_messages,
+            &mut active_turn_tail,
         );
-        let active_turn_tail = active_turn_tail(provider_messages);
         Self {
             stable_messages,
             active_turn_tail,
@@ -53,7 +58,11 @@ impl FreshWindowContext {
 ///
 /// 两段各答一件事，且都不与 checkpoint 正文重叠：路线说明「怎么把上下文接回来」，
 /// 动作段说明「换窗前刚做了什么」。动作段为空时路线照常下发。
-fn rollover_note_text(digest: Option<&str>, last_reply: Option<&str>) -> String {
+fn rollover_note_text(
+    digest: Option<&str>,
+    last_reply: Option<&str>,
+    recent_locators: &[String],
+) -> String {
     let mut text = String::from(
         "上一个窗口已归档。回读路线（按需要选一条，不要凭印象补全）：\n\
          - 交接摘要就是 checkpoint.md 原文时，正文已完整带入，不必再整份重读；\n\
@@ -77,7 +86,31 @@ fn rollover_note_text(digest: Option<&str>, last_reply: Option<&str>) -> String 
         text.push_str("\n换窗前最近的动作（运行时回执，按时间先后）：\n");
         text.push_str(digest);
     }
+    append_recent_locators(&mut text, recent_locators);
     text
+}
+
+/// 换窗说明中附带的最近工具定位符总字符上限，避免定位符本身膨胀新窗口基线。
+const ROLLOVER_RECENT_LOCATORS_MAX_CHARS: usize = 1_500;
+const ROLLOVER_RECENT_LOCATORS_LIMIT: usize = 8;
+
+fn append_recent_locators(text: &mut String, recent_locators: &[String]) {
+    if recent_locators.is_empty() {
+        return;
+    }
+    text.push_str("\n换窗前已访问的工具定位符（如需原文按路径或归档直接回读，避免重扫整仓）：");
+    let mut used_chars = 0usize;
+    for locator in recent_locators {
+        let line_chars = locator.chars().count().saturating_add(3);
+        if used_chars > 0
+            && used_chars.saturating_add(line_chars) > ROLLOVER_RECENT_LOCATORS_MAX_CHARS
+        {
+            break;
+        }
+        text.push_str("\n- ");
+        text.push_str(locator);
+        used_chars = used_chars.saturating_add(line_chars);
+    }
 }
 
 /// 换窗前最后一条回复的最大保留字符数。
@@ -132,6 +165,22 @@ fn dedup_stable_messages<'a>(
     unique
 }
 
+fn collect_window_stable_messages(
+    provider_messages: &[AgentModelMessage],
+) -> Vec<AgentModelMessage> {
+    let mut stable = dedup_stable_messages(
+        provider_messages
+            .iter()
+            .filter(|message| is_cross_workspace_stable_message(message)),
+    );
+    stable.extend(dedup_stable_messages(
+        provider_messages
+            .iter()
+            .filter(|message| is_workspace_stable_message(message)),
+    ));
+    stable
+}
+
 /// 换窗后从旧窗口带入的消息范围。
 ///
 /// 只保留本轮内容：紧邻用户请求之前的连续动态注入 + 当前用户请求 + 其后的全部交互。
@@ -150,7 +199,7 @@ fn active_turn_tail(messages: &[AgentModelMessage]) -> Vec<AgentModelMessage> {
         // 遇到任何非注入上下文（assistant 回复、工具结果、稳定前缀、交接摘要）立即停：
         // 中间夹 assistant 时也必须在这里截断，不能越过它继续向前捡内容。
         if candidate.kind != AgentModelMessageKind::InjectedContext
-            || is_cross_workspace_stable_message(candidate)
+            || is_stable_prefix_context_message(candidate)
         {
             break;
         }
@@ -160,9 +209,43 @@ fn active_turn_tail(messages: &[AgentModelMessage]) -> Vec<AgentModelMessage> {
     // 已归档进历史，不需要再整段搬进新窗口。
     messages[start..=user_index]
         .iter()
-        .filter(|message| !is_cross_workspace_stable_message(message))
+        .filter(|message| !is_stable_prefix_context_message(message))
         .cloned()
         .collect()
+}
+
+/// 当本轮因跨轮去重或旧格式注入未进入稳定前缀时，从旧窗口保留最新一份，
+/// 防止轮内换窗把上一轮落库的规则/技能目录一起归档而失忆。
+fn prepend_carried_workspace_context(
+    provider_messages: &[AgentModelMessage],
+    stable_messages: &[AgentModelMessage],
+    active_turn_tail: &mut Vec<AgentModelMessage>,
+) {
+    let mut carried = Vec::new();
+    for marker in [
+        WORKSPACE_INSTRUCTIONS_START_MARKER,
+        AVAILABLE_SKILLS_START_MARKER,
+    ] {
+        if stable_messages
+            .iter()
+            .any(|message| message.content.contains(marker))
+            || active_turn_tail
+                .iter()
+                .any(|message| message.content.contains(marker))
+        {
+            continue;
+        }
+        if let Some(latest) = provider_messages.iter().rev().find(|message| {
+            message.kind == AgentModelMessageKind::InjectedContext
+                && message.content.contains(marker)
+        }) {
+            carried.push(latest.clone());
+        }
+    }
+    if !carried.is_empty() {
+        carried.append(active_turn_tail);
+        *active_turn_tail = carried;
+    }
 }
 
 pub(super) fn build_fresh_window_history_from_normalized(
@@ -173,13 +256,7 @@ pub(super) fn build_fresh_window_history_from_normalized(
 ) -> CompactedHistory {
     let mut messages = captured_context
         .map(|context| context.stable_messages.clone())
-        .unwrap_or_else(|| {
-            dedup_stable_messages(
-                provider_messages
-                    .iter()
-                    .filter(|message| is_cross_workspace_stable_message(message)),
-            )
-        });
+        .unwrap_or_else(|| collect_window_stable_messages(provider_messages));
     messages.push(AgentModelMessage::conversation_checkpoint(format!(
         "{WINDOW_ROLLOVER_CHECKPOINT_PREFIX}\n{}",
         checkpoint.as_str()
@@ -195,9 +272,17 @@ pub(super) fn build_fresh_window_history_from_normalized(
      * 恒定下发而不是「有动作才发」：最后几步恰好都是便签写入与换窗请求时动作段为空，
      * 但路线仍是新窗口唯一拿得到的交接说明，不能跟着一起消失。
      */
+    let recent_locators = crate::tool_result_compactor::collect_recent_tool_locators(
+        provider_messages,
+        ROLLOVER_RECENT_LOCATORS_LIMIT,
+    );
     messages.push(AgentModelMessage::runtime_note(
         AgentRuntimeNoteKind::RolloverDigest,
-        rollover_note_text(rollover_digest, last_assistant_reply(provider_messages)),
+        rollover_note_text(
+            rollover_digest,
+            last_assistant_reply(provider_messages),
+            &recent_locators,
+        ),
     ));
     if let Some(context) = captured_context {
         messages.extend(context.active_turn_tail.clone());

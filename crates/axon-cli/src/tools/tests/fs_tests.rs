@@ -378,6 +378,120 @@ fn provider_absolute_path_is_not_rejected_by_tool_layer() {
     let _ = fs::remove_dir_all(outside);
 }
 
+#[test]
+fn execute_read_file_batch_reads_multiple_slices_and_records_hashlines() {
+    let workspace = temp_workspace("read-batch-files");
+    fs::write(workspace.join("a.txt"), "a1\na2\na3\n").unwrap();
+    fs::write(workspace.join("b.txt"), "b1\nb2\nb3\n").unwrap();
+    let ctx = context(&workspace);
+
+    let receipt = execute_read_file(
+        &tool_call(
+            "read-batch",
+            &serde_json::json!({
+                "files": [
+                    { "path": "a.txt", "offset": 2, "limit": 2 },
+                    { "path": "b.txt", "offset": 1, "limit": 1 }
+                ]
+            }),
+            "builtin.read_file",
+        ),
+        &ctx,
+    );
+
+    assert_eq!(receipt.status, "completed");
+    assert!(
+        receipt
+            .summary
+            .contains("read_file batch files=2 ok=2 failed=0")
+    );
+    assert!(receipt.summary.contains("2:a2"));
+    assert!(receipt.summary.contains("1:b1"));
+    let meta = receipt.metadata.expect("批量 read_file 应返回 metadata");
+    assert_eq!(meta["kind"], "read_file_batch");
+    assert_eq!(meta["files"].as_array().unwrap().len(), 2);
+    assert!(meta["files"][0]["hashline"]["header"].is_string());
+    assert!(meta["files"][1]["hashline"]["header"].is_string());
+
+    let err_receipt = execute_read_file(
+        &tool_call(
+            "read-batch-conflict",
+            &serde_json::json!({
+                "path": "a.txt",
+                "files": [{ "path": "b.txt" }]
+            }),
+            "builtin.read_file",
+        ),
+        &ctx,
+    );
+    assert_eq!(err_receipt.status, "failed");
+
+    let null_files_receipt = execute_read_file(
+        &tool_call(
+            "read-single-null-files",
+            &serde_json::json!({
+                "path": "a.txt",
+                "files": null
+            }),
+            "builtin.read_file",
+        ),
+        &ctx,
+    );
+    assert_eq!(null_files_receipt.status, "completed");
+    assert!(null_files_receipt.summary.contains("1:a1"));
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn execute_read_file_batch_preserves_order_and_enforces_shared_budget_for_mixed_files() {
+    let workspace = temp_workspace("read-batch-budget");
+    let big_content = (1..=350)
+        .map(|i| format!("line-{i:03}-{}", "a".repeat(80)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(workspace.join("small.txt"), "s1\ns2\n").unwrap();
+    fs::write(workspace.join("big1.txt"), &big_content).unwrap();
+    fs::write(workspace.join("big2.txt"), &big_content).unwrap();
+    let ctx = context(&workspace);
+
+    let receipt = execute_read_file(
+        &tool_call(
+            "read-batch-mixed",
+            &serde_json::json!({
+                "files": [
+                    { "path": "big1.txt" },
+                    { "path": "small.txt" },
+                    { "path": "missing.txt" },
+                    { "path": "big2.txt" }
+                ]
+            }),
+            "builtin.read_file",
+        ),
+        &ctx,
+    );
+
+    assert_eq!(receipt.status, "completed");
+    assert!(
+        receipt.summary.len() <= axon_agent_runtime::READ_FILE_BATCH_SHARED_SUMMARY_BYTES,
+        "总汇总字节 {} 超出共享上限",
+        receipt.summary.len()
+    );
+    assert!(receipt.summary.contains("1:s1\n2:s2"));
+    let meta = receipt.metadata.expect("应返回 batch metadata");
+    let files = meta["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    assert!(files[0]["path"].as_str().unwrap().ends_with("big1.txt"));
+    assert!(files[1]["path"].as_str().unwrap().ends_with("small.txt"));
+    assert!(files[2]["path"].as_str().unwrap().ends_with("missing.txt"));
+    assert!(files[3]["path"].as_str().unwrap().ends_with("big2.txt"));
+    assert_eq!(files[0]["truncated"], true);
+    assert_eq!(files[1]["truncated"], false);
+    assert_eq!(files[3]["truncated"], true);
+    assert!(files[0]["page"]["nextOffset"].as_u64().is_some());
+    assert!(files[2]["error"].is_string());
+    let _ = fs::remove_dir_all(workspace);
+}
+
 pub(crate) fn tool_call(
     id: &str,
     arguments: &Value,

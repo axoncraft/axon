@@ -238,7 +238,7 @@ fn attach_subagent_session(
             attach_spawned_subagent_session(context, control, receipt, completed_at_ms)
         }
         SEND_MESSAGE_TOOL_NAME | "builtin.send_message" => {
-            sync_messaged_subagent_session(context, receipt)
+            sync_messaged_subagent_session(context, control, receipt)
         }
         axon_agent_runtime::DELEGATE_TO_FAST_TOOL_NAME | "builtin.delegate_to_fast" => {
             attach_spawned_subagent_session(context, control, receipt, completed_at_ms)
@@ -288,20 +288,12 @@ fn attach_spawned_subagent_session(
     receipt.payload =
         merge_spawn_session_payload(&receipt.payload, &task_name, &handle, &fork_context);
     drop(sessions);
-    let model_intent = delegate_model_intent(&receipt);
-    let model_override = payload_text(&receipt, axon_agent_runtime::SUBAGENT_PAYLOAD_MODEL);
-    let reasoning_effort_override = payload_text(
-        &receipt,
-        axon_agent_runtime::SUBAGENT_PAYLOAD_REASONING_EFFORT,
-    );
     let execution = subagent_execution_input(
         &task_name,
         initial_task,
         &fork_context,
         completed_at_ms,
-        model_intent,
-        model_override,
-        reasoning_effort_override,
+        Some(&receipt),
     )?;
     let run_in_background = spawn_run_in_background(&receipt);
     Ok(SubagentToolExecutionPlan::Run {
@@ -361,15 +353,31 @@ fn child_usage_hint(parent_path: &AgentPath, task_path: &str) -> String {
     )
 }
 
-fn subagent_execution_input(
+pub(super) fn subagent_execution_input(
     task_path: &str,
     message: String,
     fork_context: &SubagentForkContextReport,
     started_at_ms: u64,
-    model_intent: RunSubagentModelIntent,
-    model_override: Option<String>,
-    reasoning_effort_override: Option<String>,
+    overrides_receipt: Option<&SubagentToolExecutionReceipt>,
 ) -> axon_domain::AxonResult<RunSubagentExecutionInput> {
+    let model_intent =
+        overrides_receipt.map_or(RunSubagentModelIntent::Inherit, delegate_model_intent);
+    let model_override = overrides_receipt
+        .and_then(|receipt| payload_text(receipt, axon_agent_runtime::SUBAGENT_PAYLOAD_MODEL));
+    let reasoning_effort_override = overrides_receipt.and_then(|receipt| {
+        payload_text(
+            receipt,
+            axon_agent_runtime::SUBAGENT_PAYLOAD_REASONING_EFFORT,
+        )
+    });
+    let read_only = overrides_receipt
+        .and_then(|receipt| {
+            receipt
+                .payload
+                .get(axon_agent_runtime::SUBAGENT_PAYLOAD_READ_ONLY)
+        })
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok(RunSubagentExecutionInput {
         task_path: AgentPath::parse(task_path)?,
         message,
@@ -382,6 +390,7 @@ fn subagent_execution_input(
         model_intent,
         model_override,
         reasoning_effort_override,
+        read_only,
     })
 }
 

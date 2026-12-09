@@ -35,10 +35,16 @@ fn memory_write_count_only_accepts_completed_receipts_with_persisted_ids() {
         channel_attempts: Vec::new(),
         reasoning_messages: Vec::new(),
         turn_events: Vec::new(),
+        folded_tool_call_ids: Vec::new(),
         max_tokens_truncated: false,
     };
 
-    assert_eq!(persisted_memory_write_count(&response), 1);
+    assert_eq!(
+        crate::run_commands::run_subagent_executor::helpers::persisted_memory_write_count(
+            &response
+        ),
+        1
+    );
 }
 
 #[test]
@@ -59,6 +65,7 @@ fn empty_result_child_turn_is_marked_errored() {
             channel_attempts: Vec::new(),
             reasoning_messages: Vec::new(),
             turn_events: Vec::new(),
+            folded_tool_call_ids: Vec::new(),
             max_tokens_truncated: false,
         })
     }

@@ -273,6 +273,8 @@ object AxonNativeUi {
   }
 
   const val LOCATION_PERMISSION_REQ_CODE = 4203
+  private const val PERMISSION_PREFS = "axon.permissions"
+  private const val KEY_LOCATION_ASKED = "location_asked"
 
   @Volatile
   private var activeActivityRef: WeakReference<Activity>? = null
@@ -357,11 +359,28 @@ object AxonNativeUi {
     return hasLocationPermission(context)
   }
 
+  /**
+   * 发消息路径专用一次性权限申请：仅在从未弹出过系统位置授权框时询问一次，
+   * 拒绝后不再每次发消息反复打扰，用户可在设置页点击刷新重新触发。
+   */
+  @JvmStatic
+  fun requestLocationPermissionOnceForSendBlocking(context: Context, timeoutMs: Long): Boolean {
+    if (hasLocationPermission(context)) {
+      return true
+    }
+    val prefs = context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+    if (prefs.getBoolean(KEY_LOCATION_ASKED, false)) {
+      return false
+    }
+    prefs.edit().putBoolean(KEY_LOCATION_ASKED, true).apply()
+    return requestLocationPermissionBlocking(context, timeoutMs)
+  }
+
   private fun locationSourceTag(provider: String?): String {
     return when (provider) {
       LocationManager.GPS_PROVIDER -> "satellite"
       LocationManager.NETWORK_PROVIDER -> "wifi"
-      "fused" -> "unknown"
+      "fused" -> "fused"
       else -> "unknown"
     }
   }
@@ -432,14 +451,7 @@ object AxonNativeUi {
       return locationToJson(bestCached)
     }
 
-    val targetProviders = if (
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-      enabledProviders.contains(LocationManager.FUSED_PROVIDER)
-    ) {
-      listOf(LocationManager.FUSED_PROVIDER)
-    } else {
-      enabledProviders
-    }
+    val targetProviders = enabledProviders
     val latch = CountDownLatch(1)
     val captured = AtomicReference<Location?>(null)
     val fallback = AtomicReference<Location?>(null)

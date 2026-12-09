@@ -49,7 +49,9 @@ pub struct ContextAssemblerInput {
     pub stable_prefix: AgentModelStablePrefix,
     /// 跨 Workspace 保持完整且顺序固定的稳定白名单上下文。
     pub stable_context_messages: Vec<crate::AgentModelMessage>,
-    /// Workspace 与运行环境相关、必须放在历史后的动态上下文消息。
+    /// 同一工作区内恒定可缓存的上下文（项目 AGENTS.md 与全量可用 Skill 目录）。
+    pub workspace_stable_messages: Vec<crate::AgentModelMessage>,
+    /// 必须放在历史后的动态上下文消息。
     pub dynamic_context_messages: Vec<crate::AgentModelMessage>,
     /// 当前 turn 的环境补充；不得重复 CWD、Workspace、Git 或运行约束。
     pub environment_context: Option<EnvironmentContext>,
@@ -136,6 +138,7 @@ impl ContextAssemblerRuntime {
             user_prompt: input.user_prompt,
             stable_prefix: input.stable_prefix,
             stable_context_messages: input.stable_context_messages,
+            workspace_stable_messages: input.workspace_stable_messages,
             dynamic_context_messages,
             history_messages: input.history_messages,
             prompt_context: AgentPromptContext {

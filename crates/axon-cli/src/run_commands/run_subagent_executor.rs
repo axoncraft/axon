@@ -37,7 +37,10 @@ use super::{
         BuildRunModelPayloadInput, RunWorkspaceSnapshotPrewarm, build_run_model_payload,
     },
     run_subagent_completion::log_completion_failure,
-    run_subagent_executor_support::resolve_child_session,
+    run_subagent_executor_support::{
+        build_stateless_evaluation_model_input, is_stateless_child_evaluation,
+        resolve_child_session,
+    },
     run_subagent_lifecycle::{
         SubagentLifecyclePublisher, SubagentLifecycleRegistry,
         subagent_explicit_terminal_lifecycle, subagent_started_lifecycle,
@@ -52,7 +55,7 @@ use super::{
     run_turn_execution::{TurnProviderRunner, TurnTeardownScope, execute_turn_with},
     run_turn_spec::TurnSpec,
     run_turn_start::start_turn_stop_control,
-    run_turn_terminal::{complete_turn, fail_turn},
+    run_turn_terminal::fail_turn,
 };
 #[path = "run_subagent_persistence.rs"]
 mod child_persistence;
@@ -70,13 +73,13 @@ pub(crate) use axon_agent_runtime::{
 #[cfg(test)]
 pub(super) use child_persistence::SUBAGENT_RESULT_MARKER_TEXT;
 use child_persistence::persist_child_turn_started;
+pub(super) use child_persistence::persist_child_turn_terminal;
 pub(super) use child_persistence::{
     append_result_path, extract_result_path, persist_subagent_result,
     should_persist_subagent_result, strip_result_path, subagent_archive_root,
     subagent_result_instruction,
 };
-pub(super) use child_persistence::{mark_child_session_idle, persist_child_turn_terminal};
-use helpers::{child_model_history_json, persisted_memory_write_count};
+use helpers::child_model_history_json;
 
 /// 子代理执行器。
 pub(crate) trait RunSubagentExecutor: Send + Sync {
@@ -134,7 +137,7 @@ pub(crate) struct ProviderRunSubagentEnvironment {
 
 // 只属于主 turn 的工具：计划与结构化决定是主 turn 的决策权。判据与执行侧同源，
 // 定义与收口实现见 `super::subagent_tool_scope`。
-use super::subagent_tool_scope::{restrict_subagent_execution_tools, subagent_tool_visible};
+use super::subagent_tool_scope::restrict_subagent_tool_surface;
 
 /// 默认 provider 子代理执行器。
 #[derive(Clone)]
@@ -173,11 +176,14 @@ impl ProviderRunSubagentExecutor {
         cancel_token: Option<RunCancelToken>,
     ) -> Result<RunRequest, String> {
         let performance = start_subagent_performance();
-        let workspace_snapshot_prewarm = RunWorkspaceSnapshotPrewarm::spawn(
-            self.environment.config_path.clone(),
-            self.environment.cwd.clone(),
-            performance.clone(),
-        );
+        let stateless_evaluation = is_stateless_child_evaluation(input);
+        let workspace_snapshot_prewarm = (!stateless_evaluation).then(|| {
+            RunWorkspaceSnapshotPrewarm::spawn(
+                self.environment.config_path.clone(),
+                self.environment.cwd.clone(),
+                performance.clone(),
+            )
+        });
         let child = resolve_child_session(
             &self.environment.config_path,
             &self.environment.parent_session_id,
@@ -199,90 +205,79 @@ impl ProviderRunSubagentExecutor {
             timeout: None,
             tool: Vec::new(),
         };
-        let previous_session = prepare_run_session(&self.environment.config_path, &child)?;
-        record_subagent_history_ready(performance.as_deref());
-        let fork_history = child_model_history_json(input)?;
-        // 固定角色子代理（system_prompt_override）按单次评估处理，不重放历史：
-        // 同一代理路径恒定复用同一条子会话，重放会让请求随轮次撞上下文上限。
-        let model_history_json = previous_session
-            .as_ref()
-            .filter(|_| input.system_prompt_override.is_none())
-            .map(|session| session.model_history_json.clone())
-            .or(fork_history);
-        let subagent_stable_prefix = &self
-            .environment
-            .startup
-            .prompt_context
-            .subagent_stable_prefix;
-        let runtime_input = BuildRunModelPayloadInput {
-            transport_context: None,
-            notification_chat_id: None,
-            config_path: &self.environment.config_path,
-            client_channel: axon_client_identity::ClientChannel::Cli,
-            config: &self.environment.config,
-            cwd: &self.environment.cwd,
-            command: &command,
-            startup: &self.environment.startup,
-            stable_prefix: subagent_stable_prefix,
-            prompt_for_model: &input.message,
-            session_id: &session_id,
-            model_history_json: model_history_json.as_deref(),
-            attached_files: &[],
-            supports_vision: model_selection.model.supports_vision,
-            context_window: model_selection.model.context_window,
-            include_user_soul: false,
-            include_personal_memory: false,
-            memory_disclosure_policy: input.memory_disclosure_policy(),
-            performance: performance.as_deref(),
-            workspace_snapshot_prewarm: Some(workspace_snapshot_prewarm),
-            // 子代理身份不能创建子代理，不需要选型事实。
-            include_delegation_catalog: false,
-        };
-        let (mut model_input, execution_tools) = if input.tools_enabled {
-            prepare_model_input_and_tools(&runtime_input)?
+        let previous_session = if stateless_evaluation {
+            None
         } else {
-            let registry = ToolRegistry::new();
-            let model_input = build_run_model_payload(&runtime_input, &registry)?;
-            (model_input, Arc::new(RwLock::new(registry)))
+            prepare_run_session(&self.environment.config_path, &child)?
         };
-        // 主 turn 专属能力绝不出现在子代理可见的工具表里。裁剪点只有这一处，且
-        // 与子代理路径无关（再派发能力除外）：同类子代理必须拿到逐字节相同的
-        // tools 字段，否则它们之间连彼此的前缀缓存都共享不了（tools 位于请求最前，
-        // 改一个条目就整段作废）。
-        model_input
-            .model_payload
-            .model_tools
-            .retain(|tool| subagent_tool_visible(&tool.qualified_name, &input.task_path));
-        // 执行面同步收口：被收回的能力在注册表里也不存在，越权调用会得到明确的
-        // 未知工具错误，而不是静默改坏主 turn 的计划、目标或委派状态。
-        let execution_tools = restrict_subagent_execution_tools(execution_tools, &input.task_path)?;
-        let result_instruction = input.structured_output.is_none().then(|| {
-            // 子代理的父代理就是它路径的上一级；root 之下没有父路径时退回自身，
-            // 保证指引里始终有一个可寻址的引用。
-            let parent = input
-                .task_path
-                .parent()
-                .unwrap_or_else(|| input.task_path.clone());
-            subagent_result_instruction(parent)
-        });
-        // 系统提示词必须与主代理逐字节一致，否则子代理请求无法复用主前缀缓存；
-        // 结果回传要求因此改由注入块承载（首次紧邻用户请求，之后随历史回放），
-        // 只在显式覆盖系统提示词时才与覆盖内容合并。
-        if let Some(system_prompt) = input.system_prompt_override.as_deref() {
-            let content = result_instruction.as_deref().map_or_else(
-                || system_prompt.to_owned(),
-                |instruction| format!("{system_prompt}\n\n{instruction}"),
-            );
-            let system_message = model_input
-                .model_payload
-                .messages
-                .iter_mut()
-                .find(|message| message.role == "system")
-                .ok_or_else(|| "普通 coding payload 缺少 system prompt".to_owned())?;
-            *system_message = AgentModelMessage::text("system", content);
-        } else if let Some(instruction) = result_instruction.as_deref() {
+        record_subagent_history_ready(performance.as_deref());
+        let (mut model_input, execution_tools) = if stateless_evaluation {
+            build_stateless_evaluation_model_input(
+                &self.environment.config_path,
+                &session_id,
+                &self.environment.startup,
+                input,
+            )
+        } else {
+            let fork_history = child_model_history_json(input)?;
+            let model_history_json = previous_session
+                .as_ref()
+                .map(|session| session.model_history_json.clone())
+                .or(fork_history);
+            let subagent_stable_prefix = &self
+                .environment
+                .startup
+                .prompt_context
+                .subagent_stable_prefix;
+            let runtime_input = BuildRunModelPayloadInput {
+                transport_context: None,
+                notification_chat_id: None,
+                config_path: &self.environment.config_path,
+                client_channel: axon_client_identity::ClientChannel::Cli,
+                config: &self.environment.config,
+                cwd: &self.environment.cwd,
+                command: &command,
+                startup: &self.environment.startup,
+                stable_prefix: subagent_stable_prefix,
+                prompt_for_model: &input.message,
+                session_id: &session_id,
+                model_history_json: model_history_json.as_deref(),
+                attached_files: &[],
+                supports_vision: model_selection.model.supports_vision,
+                context_window: model_selection.model.context_window,
+                include_user_soul: false,
+                include_personal_memory: false,
+                memory_disclosure_policy: input.memory_disclosure_policy(),
+                performance: performance.as_deref(),
+                workspace_snapshot_prewarm,
+                include_delegation_catalog: false,
+            };
+            if input.tools_enabled {
+                prepare_model_input_and_tools(&runtime_input)?
+            } else {
+                let registry = ToolRegistry::new();
+                let model_input = build_run_model_payload(&runtime_input, &registry)?;
+                (model_input, Arc::new(RwLock::new(registry)))
+            }
+        };
+        // 主 turn 专属能力绝不出现在子代理可见的工具表里。裁剪点只有这一处，且与执行注册表同步收口。
+        let execution_tools = restrict_subagent_tool_surface(
+            &mut model_input.model_payload.model_tools,
+            execution_tools,
+            &input.task_path,
+            input.read_only,
+        )?;
+        if !stateless_evaluation
+            && let Some(instruction) = input.structured_output.is_none().then(|| {
+                let parent = input
+                    .task_path
+                    .parent()
+                    .unwrap_or_else(|| input.task_path.clone());
+                subagent_result_instruction(parent)
+            })
+        {
             // 指令正文逐轮相同：历史里已有逐字节相同的一份就不再注入，否则每轮多一份。
-            let note = AgentModelMessage::injected_context("developer", instruction);
+            let note = AgentModelMessage::injected_context("developer", &instruction);
             if !super::run_model_payload::dedupe::context_message_already_replayed(
                 &model_input.model_payload.messages,
                 &note,
@@ -422,26 +417,7 @@ impl ProviderRunSubagentExecutor {
                 }
             }
             Ok(response) => {
-                // 与主 turn 同一条终态记账：差异只在规格里的完成去向与收口口径。
-                let completed = complete_turn(&spec, child_request, response);
-                // 子会话没有对用户展示的表面，投影失败因此落到运行日志的 error 级：
-                // 「这一轮没有正文」必须可查，不能安静地少一轮。
-                if let Some(error) = completed.projection_error.as_deref() {
-                    axon_logger::error(&format!(
-                        "子代理本轮逐字稿投影失败: session_id={}, thread={}, error={error}",
-                        child_request.session_id, child_request.run_session_id
-                    ));
-                }
-                mark_child_session_idle(child_request);
-                let memory_write_count = persisted_memory_write_count(&completed.response);
-                RunSubagentExecutionOutput {
-                    status: RunSubagentExecutionStatus::Completed,
-                    summary: completed.response.content,
-                    memory_write_count,
-                    token_usage: completed.response.token_usage,
-                    model: Some(model),
-                    budget_exhausted: completed.response.max_tokens_truncated,
-                }
+                child_persistence::complete_child_turn(&spec, child_request, response, model)
             }
             Err(error) => {
                 // 与主 turn 同一条失败落账：去向决定它写进子会话终态还是父轮轮次记录。

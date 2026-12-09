@@ -20,6 +20,7 @@ pub use session_attach_snapshot::SnapshotChunker;
 pub use session_checkpoint::SessionCheckpoint;
 pub use tool_environment::ProviderToolEnvironment;
 pub use turn_profile::{
-    ORIGIN_CHANNEL_GOAL, ORIGIN_CHANNEL_KEY, PRIMARY_TURN_ACTION_KIND, TerminalAccounting,
-    TerminalFailureOwner, TurnContextProfile, TurnOrigin, TurnProfile,
+    ORIGIN_CHANNEL_CRON, ORIGIN_CHANNEL_GOAL, ORIGIN_CHANNEL_KEY, ORIGIN_CHANNEL_SESSION_TITLE,
+    PRIMARY_TURN_ACTION_KIND, TerminalAccounting, TerminalFailureOwner, TurnContextProfile,
+    TurnOrigin, TurnProfile,
 };

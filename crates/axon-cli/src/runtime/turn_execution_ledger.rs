@@ -309,6 +309,7 @@ mod tests {
                 failure: None,
             }],
             compacted_history: None,
+            folded_tool_call_ids: std::collections::BTreeSet::new(),
         };
 
         restore_thread_history(running_session, &detail);

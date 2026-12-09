@@ -20,7 +20,7 @@ impl CapabilityRoutingFragment {
             "[Axon Capability Routing]",
             "scope=turn_ephemeral; method=5w1h_pdca",
             relevant_skills,
-            "只选择能直接推进当前完成判据的能力。",
+            "对照前文 [Available Skills] 完整描述，只选择能直接推进当前完成判据的能力并调用 builtin.invoke_skill。",
         ];
         Some(Self {
             content: lines.join("\n"),

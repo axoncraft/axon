@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -25,18 +25,17 @@ use axon_client_core::{
     },
 };
 
+use super::location_android::{PermissionPromptMode, capture_android_sample};
 use crate::android_tls;
 
 const MOBILE_CACHE_FILE: &str = "mobile-location-cache.json";
 const CLIENT_HARD_FAILURE_BACKOFF_MS: u64 = 10 * 60 * 1_000;
 const CLIENT_SOFT_FAILURE_BACKOFF_MS: u64 = 2 * 60 * 1_000;
 const BACKFILL_DELAY_MS: u64 = 1_200;
-#[cfg(target_os = "android")]
-const ANDROID_NATIVE_TIMEOUT_MS: i64 = 3_000;
-#[cfg(target_os = "android")]
-const ANDROID_PERMISSION_TIMEOUT_MS: i64 = 25_000;
 
 static MOBILE_LOCATION_RUNTIME: OnceLock<Mutex<MobileLocationRuntime>> = OnceLock::new();
+static MOBILE_CACHE_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
 static STATUS_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static BACKFILL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -87,6 +86,10 @@ fn ensure_l1_loaded(state: &mut MobileLocationRuntime) {
 }
 
 fn persist_l1_entry(entry: &ClientLocationCacheEntry) {
+    let _persist_guard = MOBILE_CACHE_PERSIST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = cache_file_path();
     let Some(parent) = path.parent() else {
         return;
@@ -97,9 +100,15 @@ fn persist_l1_entry(entry: &ClientLocationCacheEntry) {
     let Ok(serialized) = serde_json::to_string_pretty(entry) else {
         return;
     };
-    let tmp_path = parent.join(format!("{MOBILE_CACHE_FILE}.tmp"));
-    if fs::write(&tmp_path, serialized.as_bytes()).is_ok() {
-        let _ = fs::rename(tmp_path, path);
+    let seq = PERSIST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        "{MOBILE_CACHE_FILE}.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    if fs::write(&tmp_path, serialized.as_bytes()).is_ok() && fs::rename(&tmp_path, &path).is_err()
+    {
+        let _ = fs::remove_file(&tmp_path);
     }
 }
 
@@ -119,11 +128,27 @@ fn update_status_cache(status: &DaemonLocationStatus) -> SoftStatusCache {
 
 /// 使网关位置开关软缓存与失败退避失效（在设置页修改开关、厂商、切档或保存密钥后立即调用）。
 pub fn invalidate_status_cache() {
-    let mut guard = runtime_mutex()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.status_cache = None;
-    guard.capture_failure_until_ms = None;
+    {
+        let mut guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.status_cache = None;
+        guard.capture_failure_until_ms = None;
+    }
+    spawn_background_status_refresh();
+}
+
+/// 网关连通后异步预热位置开关状态，使默认关闭态首条消息达到 0ms 零阻塞。
+pub fn prewarm_status_async() {
+    let should_fetch = {
+        let guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.status_cache.is_none()
+    };
+    if should_fetch {
+        spawn_background_status_refresh();
+    }
 }
 
 fn spawn_background_status_refresh() {
@@ -212,114 +237,12 @@ fn read_soft_status() -> Option<SoftStatusCache> {
         if now.saturating_sub(entry.fetched_at_ms) <= ttl {
             return Some(entry);
         }
-        if !entry.enabled {
-            spawn_background_status_refresh();
-            return Some(entry);
-        }
+        spawn_background_status_refresh();
+        return Some(entry);
     }
 
     let fresh = core_location_status_fast().ok()?;
     Some(update_status_cache(&fresh))
-}
-
-#[cfg(target_os = "android")]
-fn invoke_android_capture_json() -> Result<String, String> {
-    use jni::objects::{JString, JValue};
-
-    android_tls::with_android_bridge(|env, handles| {
-        let value = env.call_static_method(
-            &handles.native_ui_class,
-            jni::jni_str!("captureLocationJson"),
-            jni::jni_sig!("(Landroid/content/Context;J)Ljava/lang/String;"),
-            &[
-                JValue::Object(handles.app_context.as_ref()),
-                JValue::Long(ANDROID_NATIVE_TIMEOUT_MS),
-            ],
-        )?;
-        let obj = value.l()?;
-        if obj.is_null() {
-            return Ok(None);
-        }
-        let j_str = env.cast_local::<JString>(obj)?;
-        j_str.try_to_string(env).map(Some)
-    })?
-    .ok_or_else(|| "Android 原生定位返回为空".to_owned())
-}
-
-#[cfg(target_os = "android")]
-fn request_android_location_permission() -> bool {
-    use jni::objects::JValue;
-
-    android_tls::with_android_bridge(|env, handles| {
-        let value = env.call_static_method(
-            &handles.native_ui_class,
-            jni::jni_str!("requestLocationPermissionBlocking"),
-            jni::jni_sig!("(Landroid/content/Context;J)Z"),
-            &[
-                JValue::Object(handles.app_context.as_ref()),
-                JValue::Long(ANDROID_PERMISSION_TIMEOUT_MS),
-            ],
-        )?;
-        value.z()
-    })
-    .unwrap_or(false)
-}
-
-#[cfg(target_os = "android")]
-fn capture_android_sample(
-    request_permission_if_missing: bool,
-) -> Result<(f64, f64, Option<f64>, String, u64), String> {
-    let mut raw_json = invoke_android_capture_json()?;
-    let mut parsed = serde_json::from_str::<serde_json::Value>(&raw_json)
-        .map_err(|error| format!("解析 Android 定位数据失败：{error}"))?;
-    if request_permission_if_missing
-        && parsed.get("error").and_then(serde_json::Value::as_str) == Some("permission_denied")
-        && request_android_location_permission()
-    {
-        raw_json = invoke_android_capture_json()?;
-        parsed = serde_json::from_str::<serde_json::Value>(&raw_json)
-            .map_err(|error| format!("解析 Android 定位数据失败：{error}"))?;
-    }
-    if let Some(code) = parsed.get("error").and_then(serde_json::Value::as_str) {
-        return Err(match code {
-            "permission_denied" => "系统未授予位置权限或定位服务未开启".to_owned(),
-            "timeout" => "获取移动端位置超时".to_owned(),
-            _ => "Android 原生定位服务不可用".to_owned(),
-        });
-    }
-
-    let latitude = parsed
-        .get("latitude")
-        .and_then(serde_json::Value::as_f64)
-        .ok_or_else(|| "Android 定位缺少纬度".to_owned())?;
-    let longitude = parsed
-        .get("longitude")
-        .and_then(serde_json::Value::as_f64)
-        .ok_or_else(|| "Android 定位缺少经度".to_owned())?;
-    let accuracy_meters = parsed
-        .get("accuracyMeters")
-        .and_then(serde_json::Value::as_f64);
-    let source = parsed
-        .get("source")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown")
-        .to_owned();
-    let captured_at_ms = parsed
-        .get("capturedAtMs")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_else(now_unix_ms);
-
-    if !is_hardware_sample_acceptable(latitude, longitude, accuracy_meters, &source) {
-        return Err("移动端定位结果未通过反代理精度校验，已忽略".to_owned());
-    }
-    Ok((latitude, longitude, accuracy_meters, source, captured_at_ms))
-}
-
-#[cfg(not(target_os = "android"))]
-fn capture_android_sample(
-    _request_permission_if_missing: bool,
-) -> Result<(f64, f64, Option<f64>, String, u64), String> {
-    Err("USE_WEB_GEOLOCATION".to_owned())
 }
 
 fn update_cache_from_sample(
@@ -364,17 +287,6 @@ fn update_cache_from_sample(
     }
     persist_l1_entry(&entry);
 
-    if cached_address.is_none() {
-        spawn_l1_address_backfill(
-            latitude,
-            longitude,
-            accuracy_meters,
-            source.to_owned(),
-            captured_at_ms,
-            provider.to_owned(),
-        );
-    }
-
     ClientLocationSubmission {
         latitude,
         longitude,
@@ -396,45 +308,59 @@ pub fn capture_for_message_send() -> Option<ClientLocationSubmission> {
     }
 
     let now = now_unix_ms();
-    {
+    let mut updated_entry_to_persist = None;
+    let cached_hit = {
         let mut guard = runtime_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure_l1_loaded(&mut guard);
-        if let Some(entry) = guard.l1_cache.as_ref()
+        if let Some(entry) = guard.l1_cache.as_mut()
             && is_l1_fresh(entry.captured_at_ms, now, MOBILE_L1_TTL_MS)
-            && entry.provider.as_deref() == Some(status.provider.as_str())
         {
-            if entry.address.is_none() {
-                spawn_l1_address_backfill(
-                    entry.latitude,
-                    entry.longitude,
-                    entry.accuracy_meters,
-                    entry.source.clone(),
-                    entry.captured_at_ms,
-                    status.provider.clone(),
-                );
+            if entry.provider.as_deref() == Some(status.provider.as_str()) {
+                Some(ClientLocationSubmission {
+                    latitude: entry.latitude,
+                    longitude: entry.longitude,
+                    accuracy_meters: entry.accuracy_meters,
+                    source: entry.source.clone(),
+                    captured_at_ms: entry.captured_at_ms,
+                    cached_address: entry.address.clone(),
+                    cached_provider: entry.provider.clone(),
+                    client_kind: "app".to_owned(),
+                })
+            } else {
+                // 切换服务商时复用 10 分钟新鲜坐标，不重采硬件定位，由网关按新厂商补齐街道。
+                entry.provider = Some(status.provider.clone());
+                entry.address = None;
+                updated_entry_to_persist = Some(entry.clone());
+                Some(ClientLocationSubmission {
+                    latitude: entry.latitude,
+                    longitude: entry.longitude,
+                    accuracy_meters: entry.accuracy_meters,
+                    source: entry.source.clone(),
+                    captured_at_ms: entry.captured_at_ms,
+                    cached_address: None,
+                    cached_provider: None,
+                    client_kind: "app".to_owned(),
+                })
             }
-            return Some(ClientLocationSubmission {
-                latitude: entry.latitude,
-                longitude: entry.longitude,
-                accuracy_meters: entry.accuracy_meters,
-                source: entry.source.clone(),
-                captured_at_ms: entry.captured_at_ms,
-                cached_address: entry.address.clone(),
-                cached_provider: entry.provider.clone(),
-                client_kind: "app".to_owned(),
-            });
-        }
-        if guard
+        } else if guard
             .capture_failure_until_ms
             .is_some_and(|until_ms| now < until_ms)
         {
             return None;
+        } else {
+            None
         }
+    };
+    if let Some(entry) = updated_entry_to_persist {
+        persist_l1_entry(&entry);
+    }
+    if let Some(hit) = cached_hit {
+        return Some(hit);
     }
 
-    match capture_android_sample(false) {
+    match capture_android_sample(PermissionPromptMode::OnceOnSend) {
         Ok((lat, lng, acc, source, captured_at_ms)) => Some(update_cache_from_sample(
             lat,
             lng,
@@ -459,6 +385,36 @@ pub fn capture_for_message_send() -> Option<ClientLocationSubmission> {
             None
         }
     }
+}
+
+/// 消息成功提交网关后，按需在后台回填移动端 L1 缓存中的街道地址，避免提交失败时白耗额度。
+pub fn schedule_backfill_after_submit(submission: Option<&ClientLocationSubmission>) {
+    let Some(sample) = submission else {
+        return;
+    };
+    if sample.cached_address.is_some() {
+        return;
+    }
+    let expected_provider = {
+        let guard = runtime_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .status_cache
+            .as_ref()
+            .map(|status| status.provider.clone())
+    };
+    let Some(provider) = expected_provider else {
+        return;
+    };
+    spawn_l1_address_backfill(
+        sample.latitude,
+        sample.longitude,
+        sample.accuracy_meters,
+        sample.source.clone(),
+        sample.captured_at_ms,
+        provider,
+    );
 }
 
 /// 读取网关侧地理位置状态与网关当前位置。
@@ -556,7 +512,7 @@ pub fn client_refresh_location() -> Result<ClientLocationStateView, String> {
         guard.capture_failure_until_ms = None;
     }
     let (latitude, longitude, accuracy_meters, source, captured_at_ms) =
-        capture_android_sample(true).map_err(|error| {
+        capture_android_sample(PermissionPromptMode::Always).map_err(|error| {
             let mut guard = runtime_mutex()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -571,6 +527,7 @@ pub fn client_refresh_location() -> Result<ClientLocationStateView, String> {
         accuracy_meters,
         Some(source),
         Some(captured_at_ms),
+        true,
     )
 }
 
@@ -580,21 +537,72 @@ fn mobile_set_client_location_sample_internal(
     accuracy_meters: Option<f64>,
     source: Option<String>,
     captured_at_ms: Option<u64>,
+    resolve_now: bool,
 ) -> Result<ClientLocationStateView, String> {
     let source = source.unwrap_or_else(|| "unknown".to_owned());
     if !is_hardware_sample_acceptable(latitude, longitude, accuracy_meters, &source) {
         return Err("定位采样精度超出 500 米上限、缺少精度或属于代理 IP 来源，已拒收".to_owned());
     }
     let captured_at_ms = captured_at_ms.unwrap_or_else(now_unix_ms);
-    let resolved = core_resolve_coords(latitude, longitude, accuracy_meters, &source)?;
-    let entry = ClientLocationCacheEntry {
-        latitude,
-        longitude,
-        accuracy_meters,
-        source: source.clone(),
-        captured_at_ms,
-        address: Some(resolved.address.clone()),
-        provider: Some(resolved.provider.clone()),
+    let (entry, status_label) = if resolve_now {
+        let resolved = core_resolve_coords(latitude, longitude, accuracy_meters, &source)?;
+        (
+            ClientLocationCacheEntry {
+                latitude,
+                longitude,
+                accuracy_meters,
+                source: source.clone(),
+                captured_at_ms,
+                address: Some(resolved.address),
+                provider: Some(resolved.provider),
+            },
+            "已刷新".to_owned(),
+        )
+    } else {
+        let active_provider = read_soft_status().map(|status| status.provider);
+        let mut cached_address = None;
+        let mut cached_provider = active_provider.clone();
+        {
+            let mut guard = runtime_mutex()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ensure_l1_loaded(&mut guard);
+            if let Some(prev) = guard.l1_cache.as_ref()
+                && active_provider
+                    .as_deref()
+                    .is_none_or(|active| prev.provider.as_deref() == Some(active))
+                && prev
+                    .address
+                    .as_ref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                && should_reuse_address_by_distance(
+                    prev.latitude,
+                    prev.longitude,
+                    latitude,
+                    longitude,
+                )
+            {
+                cached_address = prev.address.clone();
+                cached_provider = prev.provider.clone();
+            }
+        }
+        let status_label = if cached_address.is_some() {
+            "已获取".to_owned()
+        } else {
+            "待解析".to_owned()
+        };
+        (
+            ClientLocationCacheEntry {
+                latitude,
+                longitude,
+                accuracy_meters,
+                source: source.clone(),
+                captured_at_ms,
+                address: cached_address,
+                provider: cached_provider,
+            },
+            status_label,
+        )
     };
     {
         let mut guard = runtime_mutex()
@@ -607,11 +615,11 @@ fn mobile_set_client_location_sample_internal(
     }
     persist_l1_entry(&entry);
     Ok(ClientLocationStateView {
-        address: Some(resolved.address),
+        address: entry.address,
         source: Some(source),
         accuracy_meters,
         updated_at_ms: Some(captured_at_ms),
-        status: "已刷新".to_owned(),
+        status: status_label,
         available: true,
         provider: entry.provider,
     })
@@ -628,7 +636,15 @@ pub fn mobile_set_client_location_sample(
     longitude: f64,
     accuracy_meters: Option<f64>,
     source: Option<String>,
+    resolve_now: Option<bool>,
 ) -> Result<ClientLocationStateView, String> {
     android_tls::wait_ready();
-    mobile_set_client_location_sample_internal(latitude, longitude, accuracy_meters, source, None)
+    mobile_set_client_location_sample_internal(
+        latitude,
+        longitude,
+        accuracy_meters,
+        source,
+        None,
+        resolve_now.unwrap_or(true),
+    )
 }

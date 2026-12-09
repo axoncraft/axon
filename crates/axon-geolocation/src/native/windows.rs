@@ -1,7 +1,10 @@
 //! Windows WinRT `Windows.Devices.Geolocation` 原生定位适配器（100% 安全代码）。
 
 use std::{
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -12,6 +15,9 @@ use windows::Devices::Geolocation::{
 
 use super::NativeCapabilityStatus;
 use crate::{GeoCoordinates, GeoPositionSource, NativeLocationError, filter, now_unix_ms};
+
+/// 进程内缓存系统位置权限已放行标记：已授权后跳过重复 `RequestAccessAsync` 线程往返。
+static ACCESS_ALLOWED_CACHED: AtomicBool = AtomicBool::new(false);
 
 enum AsyncOutcome<T> {
     Completed(windows::core::Result<T>),
@@ -57,9 +63,11 @@ pub(super) fn probe_capability() -> NativeCapabilityStatus {
         },
     ) {
         AsyncOutcome::Completed(Ok(GeolocationAccessStatus::Allowed)) => {
+            ACCESS_ALLOWED_CACHED.store(true, Ordering::Release);
             NativeCapabilityStatus::Available
         }
         AsyncOutcome::Completed(Ok(GeolocationAccessStatus::Denied)) => {
+            ACCESS_ALLOWED_CACHED.store(false, Ordering::Release);
             NativeCapabilityStatus::PermissionDenied
         }
         AsyncOutcome::Completed(Ok(_)) => {
@@ -77,38 +85,44 @@ pub(super) fn probe_capability() -> NativeCapabilityStatus {
 pub(super) fn capture(timeout_ms: u64) -> Result<GeoCoordinates, NativeLocationError> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(500));
 
-    let access_op = Geolocator::RequestAccessAsync()
-        .map_err(|error| NativeLocationError::Unavailable(format!("位置服务不可用：{error}")))?;
-    let remaining_for_access = deadline.saturating_duration_since(Instant::now());
-    if remaining_for_access.is_zero() {
-        return Err(NativeLocationError::Timeout);
-    }
-    let access = match await_async_with_cancel(
-        access_op,
-        remaining_for_access,
-        |async_op| async_op.join(),
-        |async_op| {
-            let _ = async_op.Cancel();
-        },
-    ) {
-        AsyncOutcome::Completed(Ok(status)) => status,
-        AsyncOutcome::Completed(Err(error)) => {
-            return Err(NativeLocationError::Unavailable(format!(
-                "位置服务不可用：{error}"
-            )));
+    if !ACCESS_ALLOWED_CACHED.load(Ordering::Acquire) {
+        let access_op = Geolocator::RequestAccessAsync().map_err(|error| {
+            NativeLocationError::Unavailable(format!("位置服务不可用：{error}"))
+        })?;
+        let remaining_for_access = deadline.saturating_duration_since(Instant::now());
+        if remaining_for_access.is_zero() {
+            return Err(NativeLocationError::Timeout);
         }
-        AsyncOutcome::TimedOut => return Err(NativeLocationError::Timeout),
-    };
-    if access != GeolocationAccessStatus::Allowed {
-        return Err(NativeLocationError::PermissionDenied);
+        let access = match await_async_with_cancel(
+            access_op,
+            remaining_for_access,
+            |async_op| async_op.join(),
+            |async_op| {
+                let _ = async_op.Cancel();
+            },
+        ) {
+            AsyncOutcome::Completed(Ok(status)) => status,
+            AsyncOutcome::Completed(Err(error)) => {
+                return Err(NativeLocationError::Unavailable(format!(
+                    "位置服务不可用：{error}"
+                )));
+            }
+            AsyncOutcome::TimedOut => return Err(NativeLocationError::Timeout),
+        };
+        if access != GeolocationAccessStatus::Allowed {
+            ACCESS_ALLOWED_CACHED.store(false, Ordering::Release);
+            return Err(NativeLocationError::PermissionDenied);
+        }
+        ACCESS_ALLOWED_CACHED.store(true, Ordering::Release);
     }
 
     let geolocator = Geolocator::new()
         .map_err(|error| NativeLocationError::Unavailable(format!("初始化定位器失败：{error}")))?;
     let _ = geolocator.SetDesiredAccuracy(PositionAccuracy::High);
-    let pos_op = geolocator
-        .GetGeopositionAsync()
-        .map_err(|error| NativeLocationError::Unavailable(format!("采集系统位置失败：{error}")))?;
+    let pos_op = geolocator.GetGeopositionAsync().map_err(|error| {
+        ACCESS_ALLOWED_CACHED.store(false, Ordering::Release);
+        NativeLocationError::Unavailable(format!("采集系统位置失败：{error}"))
+    })?;
     let remaining_for_pos = deadline.saturating_duration_since(Instant::now());
     if remaining_for_pos.is_zero() {
         return Err(NativeLocationError::Timeout);
@@ -123,6 +137,7 @@ pub(super) fn capture(timeout_ms: u64) -> Result<GeoCoordinates, NativeLocationE
     ) {
         AsyncOutcome::Completed(Ok(pos)) => pos,
         AsyncOutcome::Completed(Err(error)) => {
+            ACCESS_ALLOWED_CACHED.store(false, Ordering::Release);
             return Err(NativeLocationError::Unavailable(format!(
                 "采集系统位置失败：{error}"
             )));

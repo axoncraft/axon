@@ -31,7 +31,7 @@ pub(crate) struct WorkspaceInstructionsDeveloperFragment {
 
 impl PromptFragment for WorkspaceInstructionsDeveloperFragment {
     fn metadata(&self) -> PromptFragmentMetadata {
-        PromptFragmentMetadata::dynamic_developer()
+        PromptFragmentMetadata::stable_developer()
     }
 
     fn markers(&self) -> (&'static str, &'static str) {

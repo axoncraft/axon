@@ -424,6 +424,7 @@ mod tests {
                 failure: None,
             }],
             compacted_history: None,
+            folded_tool_call_ids: std::collections::BTreeSet::new(),
         };
 
         let view = export_session_view(detail);

@@ -1,9 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axon_agent_runtime::{
-    GlobToolRuntime, LspBackgroundRuntime, ReadOnlyFsToolRuntime,
-    agent_run_glob_tool_input_from_provider_args, agent_run_glob_tool_receipt,
+    GlobToolRuntime, LspBackgroundRuntime, ReadFileBatchItemOutcome, ReadFileToolExecutionInput,
+    ReadOnlyFsToolRuntime, WorkspaceFileSession, agent_run_glob_tool_input_from_provider_args,
+    agent_run_glob_tool_receipt, agent_run_read_file_batch_tool_receipt,
     agent_run_read_file_tool_input_from_provider_args, agent_run_read_file_tool_receipt,
+    agent_run_read_file_tool_requests_from_provider_args, image_mime_type_for_path,
 };
 use serde_json::json;
 
@@ -18,13 +21,23 @@ pub(crate) fn execute_read_file(
     tool_call: &axon_agent_runtime::ProviderToolCall,
     context: &ToolOrchestratorContext,
 ) -> ToolReceipt {
+    let canonical_input = tool_call.canonical_input();
+    if serde_json::from_str::<serde_json::Value>(&canonical_input)
+        .ok()
+        .is_some_and(|value| {
+            value
+                .get(axon_agent_runtime::READ_FILE_TOOL_FILES_FIELD)
+                .is_some_and(|field| !field.is_null())
+        })
+    {
+        return execute_read_file_batch(tool_call, context, &canonical_input);
+    }
     // 图片是 read_file 的内容分支：命中即绕开文本分页与 Hashline 快照。
     if let Some(receipt) =
         crate::tool_orchestrator_image::execute_read_file_image(tool_call, context)
     {
         return receipt;
     }
-    let canonical_input = tool_call.canonical_input();
     let mut input =
         match agent_run_read_file_tool_input_from_provider_args(&context.cwd, &canonical_input) {
             Ok(input) => input,
@@ -39,6 +52,107 @@ pub(crate) fn execute_read_file(
         LspBackgroundRuntime::schedule(&context.cwd, [PathBuf::from(&receipt.path)]);
     let mut tool_receipt =
         tool_receipt_from_runtime(agent_run_read_file_tool_receipt(tool_call, &receipt));
+    attach_lsp_background_metadata(&mut tool_receipt, lsp_background);
+    tool_receipt
+}
+
+fn execute_read_file_batch(
+    tool_call: &axon_agent_runtime::ProviderToolCall,
+    context: &ToolOrchestratorContext,
+    canonical_input: &str,
+) -> ToolReceipt {
+    let inputs =
+        match agent_run_read_file_tool_requests_from_provider_args(&context.cwd, canonical_input) {
+            Ok(inputs) => inputs,
+            Err(message) => return failed_tool_input_receipt(tool_call, message),
+        };
+    let results = if inputs.len() <= 1 {
+        inputs
+            .into_iter()
+            .map(|input| execute_single_batch_read(input, &context.workspace_files))
+            .collect::<Vec<_>>()
+    } else {
+        let snapshot_session = &context.workspace_files;
+        let display_paths = inputs
+            .iter()
+            .map(|input| input.path.to_string_lossy().replace('\\', "/"))
+            .collect::<Vec<_>>();
+        std::thread::scope(|scope| {
+            let handles = inputs
+                .into_iter()
+                .map(|input| {
+                    scope.spawn(move || execute_single_batch_read(input, snapshot_session))
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .zip(display_paths)
+                .map(|(handle, path)| {
+                    handle.join().unwrap_or_else(|_| {
+                        (
+                            ReadFileBatchItemOutcome::Err {
+                                path,
+                                error: "读取文件线程异常中止".to_owned(),
+                            },
+                            None,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut outcomes = Vec::with_capacity(results.len());
+    let mut succeeded_paths = Vec::new();
+    for (outcome, path) in results {
+        outcomes.push(outcome);
+        if let Some(path) = path {
+            succeeded_paths.push(path);
+        }
+    }
+    let mut tool_receipt =
+        tool_receipt_from_runtime(agent_run_read_file_batch_tool_receipt(tool_call, &outcomes));
+    if !succeeded_paths.is_empty() {
+        let lsp_background = LspBackgroundRuntime::schedule(&context.cwd, succeeded_paths);
+        attach_lsp_background_metadata(&mut tool_receipt, lsp_background);
+    }
+    tool_receipt
+}
+
+fn execute_single_batch_read(
+    mut input: ReadFileToolExecutionInput,
+    workspace_files: &Arc<WorkspaceFileSession>,
+) -> (ReadFileBatchItemOutcome, Option<PathBuf>) {
+    let display_path = input.path.to_string_lossy().replace('\\', "/");
+    if image_mime_type_for_path(&input.path).is_some() {
+        return (
+            ReadFileBatchItemOutcome::Err {
+                path: display_path,
+                error: "批量 files 模式不支持图片；请单独用 read_file(path: ...) 读取图片"
+                    .to_owned(),
+            },
+            None,
+        );
+    }
+    input.snapshot_session = Some(workspace_files.clone());
+    match ReadOnlyFsToolRuntime.read_file(input) {
+        Ok(receipt) => {
+            let path = PathBuf::from(&receipt.path);
+            (ReadFileBatchItemOutcome::Ok(receipt), Some(path))
+        }
+        Err(error) => (
+            ReadFileBatchItemOutcome::Err {
+                path: display_path,
+                error: format_axon_read_error(error),
+            },
+            None,
+        ),
+    }
+}
+
+fn attach_lsp_background_metadata(
+    tool_receipt: &mut ToolReceipt,
+    lsp_background: axon_agent_runtime::LspBackgroundSchedule,
+) {
     if let Some(metadata) = tool_receipt.metadata.as_mut()
         && let Some(object) = metadata.as_object_mut()
     {
@@ -52,7 +166,14 @@ pub(crate) fn execute_read_file(
             }),
         );
     }
-    tool_receipt
+}
+
+fn format_axon_read_error(error: axon_domain::AxonError) -> String {
+    match error {
+        axon_domain::AxonError::Tool(axon_domain::ToolError::InvalidArguments(message))
+        | axon_domain::AxonError::Tool(axon_domain::ToolError::ExecutionFailed(message)) => message,
+        other => format!("{other:?}"),
+    }
 }
 
 pub(crate) fn execute_glob(
