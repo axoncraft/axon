@@ -388,6 +388,11 @@ fn compact_structured_failure(detail: &str) -> Option<String> {
         "attemptCount",
         "providerEventType",
         "upstreamRequestId",
+        "failureKind",
+        "missingField",
+        "callIndex",
+        "providerErrorType",
+        "providerErrorParam",
     ] {
         if let Some(field_value) = failure.get(field) {
             compact_failure.insert(field.to_owned(), field_value.clone());
@@ -413,6 +418,9 @@ fn compact_structured_failure(detail: &str) -> Option<String> {
             compact_value.insert(field.to_owned(), field_value.clone());
         }
     }
+    if let Some(provider_error) = value.get("providerError").and_then(compact_provider_error) {
+        compact_value.insert("providerError".to_owned(), provider_error);
+    }
     // 告警属于本轮诊断事实，压载时必须原样保留，否则客户端永远看不到。
     if let Some(warnings) = value.get("warnings") {
         compact_value.insert("warnings".to_owned(), warnings.clone());
@@ -427,6 +435,24 @@ fn compact_structured_failure(detail: &str) -> Option<String> {
     } else {
         format!("{prefix} {payload}")
     })
+}
+
+/// Provider 原生错误对象只保留类型、错误码、参数与有界说明。
+fn compact_provider_error(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let object = value.as_object()?;
+    let mut compact = serde_json::Map::new();
+    for field in ["errorType", "code", "param"] {
+        if let Some(field_value) = object.get(field).filter(|value| !value.is_null()) {
+            compact.insert(field.to_owned(), field_value.clone());
+        }
+    }
+    if let Some(message) = object.get("message").and_then(serde_json::Value::as_str) {
+        compact.insert(
+            "message".to_owned(),
+            serde_json::Value::String(bounded_text(message)),
+        );
+    }
+    (!compact.is_empty()).then_some(serde_json::Value::Object(compact))
 }
 
 /// 单字段长度收敛：超出按字符截断并补省略号。

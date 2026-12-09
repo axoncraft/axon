@@ -1,26 +1,24 @@
 //! 换窗时保留最近已完成轮次的「骨架」。
 //!
 //! 换窗的切片右边界停在当前用户请求，更早的轮次只剩 checkpoint 一份摘要。便签写得简略时，
-//! 新窗口既不知道前两轮用户要什么、给过什么结论，也不知道读过哪些文件，只能重新全仓搜索。
-//! 这里为最近 `ROLLOVER_SKELETON_TURNS` 个已完成轮次各保留一段极短骨架：用户诉求、assistant
-//! 最终结论与已折叠成单行的工具定位符，总量受 `ROLLOVER_SKELETON_MAX_CHARS` 硬限约束，
-//! 不会把新窗口的基线拖回去。
+//! 新窗口不知道前两轮用户到底要什么、读过哪些文件，只能重新全仓搜索。
+//! 这里为最近 `ROLLOVER_SKELETON_TURNS` 个已完成轮次各保留一段极短骨架：用户诉求与已折叠
+//! 成单行的工具定位符。assistant 结论不进入骨架：换窗前最后一条回复已由 rollover note 的
+//! `last_reply` 段承接，更早轮次的结论原文属于归档，复活它既浪费基线也可能与当前状态冲突。
+//! 总量受 `ROLLOVER_SKELETON_MAX_CHARS` 硬限约束，不会把新窗口的基线拖回去。
 
-use crate::{AgentModelMessage, AgentModelMessageKind};
+use crate::AgentModelMessage;
 
 /// 保留骨架的已完成轮次数（不含当前活动轮）。
 pub(super) const ROLLOVER_SKELETON_TURNS: usize = 2;
 /// 单轮用户诉求的最大字符数。
 const SKELETON_USER_MAX_CHARS: usize = 200;
-/// 单轮 assistant 结论的最大字符数。
-const SKELETON_CONCLUSION_MAX_CHARS: usize = 400;
 /// 单轮最多保留的工具定位符条数。
 const SKELETON_LOCATORS_PER_TURN: usize = 4;
 /// 单轮工具定位符行的最大字符数。
 const SKELETON_LOCATORS_MAX_CHARS: usize = 600;
 /// 全部骨架合计的最大字符数（约 2K token 以内，远低于 3K token 预算）。
 pub(super) const ROLLOVER_SKELETON_MAX_CHARS: usize = 3_000;
-const ASSISTANT_ROLE: &str = "assistant";
 
 /// 一个已完成轮次的骨架。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,30 +67,17 @@ fn total_chars(skeletons: &[TurnSkeleton]) -> usize {
 fn render_turn_skeleton(span: &[AgentModelMessage]) -> Option<TurnSkeleton> {
     let user = span.first()?;
     let user_text = squash_whitespace(&user.content);
-    let conclusion = span
-        .iter()
-        .rev()
-        .find(|message| {
-            message.role == ASSISTANT_ROLE
-                && message.kind == AgentModelMessageKind::Regular
-                && !message.content.trim().is_empty()
-        })
-        .map(|message| squash_whitespace(&message.content));
     let locators = crate::tool_result_compactor::collect_recent_tool_locators(
         span,
         SKELETON_LOCATORS_PER_TURN,
     );
-    if user_text.is_empty() && conclusion.is_none() && locators.is_empty() {
+    if user_text.is_empty() && locators.is_empty() {
         return None;
     }
     let mut text = String::new();
     if !user_text.is_empty() {
         text.push_str("- 用户：");
         text.push_str(&truncate_chars(&user_text, SKELETON_USER_MAX_CHARS));
-    }
-    if let Some(conclusion) = conclusion {
-        push_line(&mut text, "结论：");
-        text.push_str(&truncate_chars(&conclusion, SKELETON_CONCLUSION_MAX_CHARS));
     }
     if !locators.is_empty() {
         push_line(&mut text, "已访问：");

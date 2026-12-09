@@ -225,6 +225,62 @@ fn format_tui_run_output_projects_channel_attempts_to_error() {
     assert_eq!(error.channel_attempts[1].http_status, Some(502));
 }
 
+#[test]
+fn format_tui_run_output_carries_provider_native_and_program_diagnostics() {
+    let result = CliRunResult {
+        stdout: json!({
+            "event": "run_failed",
+            "sessionId": "run-1",
+            "failure": {
+                "category": "provider_transport",
+                "code": "invalid_parameter",
+                "providerProtocol": "anthropic",
+                "redactedMessage": "Image too small",
+                "httpStatus": 400,
+                "visibleOutputEmitted": false,
+                "retryable": true,
+                "replaySafe": false,
+                "attemptCount": 2,
+                "partialOutputPresent": false,
+                "timestamp": 9,
+                "failureKind": "invalid_request",
+                "missingField": "messages",
+                "callIndex": 3,
+                "providerErrorType": "invalid_request_error",
+                "providerErrorParam": "messages.0.content"
+            }
+        })
+        .to_string(),
+        stderr: String::new(),
+        exit_code: 1,
+    };
+
+    let output = format_tui_run_output(&result);
+    let error = output
+        .lines()
+        .iter()
+        .find_map(|line| match line {
+            AgentTuiRunLine::Error(error) => Some(error),
+            _ => None,
+        })
+        .expect("应投影错误行");
+
+    assert_eq!(error.error_param.as_deref(), Some("messages.0.content"));
+    for detail in [
+        "供应商错误类型 invalid_request_error",
+        "失败细分 invalid_request",
+        "缺失字段 messages",
+        "协议 anthropic",
+        "工具调用索引 3",
+    ] {
+        assert!(
+            error.details.iter().any(|value| value == detail),
+            "缺少诊断详情 {detail}: {:?}",
+            error.details
+        );
+    }
+}
+
 fn wire_event(kind: &serde_json::Value, sequence: u64) -> serde_json::Value {
     json!({
         "schemaVersion": "axon.wire.v3",

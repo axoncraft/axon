@@ -93,7 +93,7 @@ fn rollover_note_text(
     text
 }
 
-/// 追加最近已完成轮次骨架：用户诉求、结论与已折叠的工具定位符，已是单行且有总量硬限。
+/// 追加最近已完成轮次骨架：用户诉求与已折叠的工具定位符，已是单行且有总量硬限。
 fn append_recent_turn_skeletons(text: &mut String, recent_turns: &[TurnSkeleton]) {
     if recent_turns.is_empty() {
         return;

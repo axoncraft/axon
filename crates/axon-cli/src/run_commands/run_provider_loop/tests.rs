@@ -188,6 +188,65 @@ fn failed_run_json_and_wire_runtime_error_share_failure_code() {
 }
 
 #[test]
+fn runtime_failure_carries_provider_native_type_and_param() {
+    let root = temp_workspace("runtime-failure-native-fields");
+    let request = fixture_request(root.clone());
+    let error = RunExecutionError {
+        message: "Image too small (area=64px)".to_owned(),
+        http_status: Some(400),
+        error_type: axon_agent_runtime::AGENT_RUN_ERROR_TYPE_PROVIDER_TRANSPORT,
+        error_code: Some("invalid_parameter".to_owned()),
+        provider_protocol: None,
+        error_param: Some("messages.0.content".to_owned()),
+        failure_kind: None,
+        call_index: None,
+        provider_error: Some(Box::new(
+            axon_agent_runtime::AgentRunProviderErrorProjection {
+                error_type: Some("invalid_request_error".to_owned()),
+                code: Some("invalid_parameter".to_owned()),
+                param: Some("messages.0.content".to_owned()),
+                message: "Image too small (area=64px)".to_owned(),
+            },
+        )),
+        token_usage: None,
+        tool_receipts: Box::new([]),
+        visible_output_emitted: false,
+        channel_attempts: Vec::new(),
+        provider_event_type: None,
+        upstream_request_id: None,
+        committed_side_effects: false,
+        resumable_connect_failure: false,
+    };
+    let failure = crate::run_commands::run_session_store::runtime_failure_from_execution_error(
+        &request.session_id,
+        &error,
+        "",
+        100,
+    );
+
+    assert_eq!(
+        failure.provider_error_type.as_deref(),
+        Some("invalid_request_error")
+    );
+    assert_eq!(
+        failure.provider_error_param.as_deref(),
+        Some("messages.0.content")
+    );
+    let report = crate::run_commands::run_execution::RunJsonEvent::failed(
+        &request, &error, &failure, None, None,
+    );
+    let json = serde_json::to_value(report).expect("失败 Run JSON 应可序列化");
+    assert_eq!(
+        json["failure"]["providerErrorType"],
+        "invalid_request_error"
+    );
+    assert_eq!(json["failure"]["providerErrorParam"], "messages.0.content");
+    assert_eq!(json["providerError"]["errorType"], "invalid_request_error");
+    assert_eq!(json["providerError"]["param"], "messages.0.content");
+    std::fs::remove_dir_all(root).expect("测试目录应可清理");
+}
+
+#[test]
 fn subagent_publisher_keeps_one_stream_with_monotonic_sequence() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let captured_events = Arc::clone(&events);

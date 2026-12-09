@@ -26,6 +26,16 @@ export interface FailureReport {
   providerEventType: string;
   /** 供应商或边缘网关返回的请求 ID；未知时为空串。 */
   upstreamRequestId: string;
+  /** 供应商原生错误类型（如 `invalid_request_error`）；未知时为空串。 */
+  providerErrorType: string;
+  /** 供应商指出的问题参数名（如 `reasoning_summary`）；未知时为空串。 */
+  providerErrorParam: string;
+  /** 失败细分类型（`incomplete` / `invalid_response` 等）；未知时为空串。 */
+  failureKind: string;
+  /** 协议失败时缺失的字段名；未知时为空串。 */
+  missingField: string;
+  /** 不完整工具调用在响应中的索引；未知时为 null。 */
+  callIndex: number | null;
   /** 原始回执文本；没有结构可展示时为空串。 */
   raw: string;
 }
@@ -58,6 +68,8 @@ export function failureHeadline(report: FailureReport): string {
   if (code === 'invalid_image' || code === 'image_too_small') return '图片不符合供应商要求';
   if (code === 'model_not_found') return '模型不可用';
   if (report.category.toLowerCase() === 'provider_transport') return '供应商请求失败';
+  if (report.category.toLowerCase() === 'provider_protocol') return '供应商响应不符合协议';
+  if (report.category.toLowerCase() === 'runtime') return '程序执行未完成';
   return '本轮执行未完成';
 }
 
@@ -90,6 +102,11 @@ function reportFromProviderEnvelope(payload: Record<string, unknown>, raw: strin
     attemptCount: numberOrNull(payload.attemptCount),
     providerEventType: stringOf(payload.providerEventType),
     upstreamRequestId: stringOf(payload.upstreamRequestId),
+    providerErrorType: stringOf(payload.providerErrorType),
+    providerErrorParam: stringOf(payload.providerErrorParam),
+    failureKind: stringOf(payload.failureKind),
+    missingField: stringOf(payload.missingField),
+    callIndex: numberOrNull(payload.callIndex),
     raw,
   };
 }
@@ -120,6 +137,11 @@ export function parseFailureReport(text: string): FailureReport | null {
     attemptCount: scanNumberField(raw, 'attemptCount'),
     providerEventType: scanStringField(raw, 'providerEventType') ?? '',
     upstreamRequestId: scanStringField(raw, 'upstreamRequestId') ?? '',
+    providerErrorType: scanStringField(raw, 'providerErrorType') ?? '',
+    providerErrorParam: scanStringField(raw, 'providerErrorParam') ?? '',
+    failureKind: scanStringField(raw, 'failureKind') ?? '',
+    missingField: scanStringField(raw, 'missingField') ?? '',
+    callIndex: scanNumberField(raw, 'callIndex'),
     raw,
   };
 }
@@ -180,6 +202,11 @@ export function failureReportFromPayload(payload: unknown): FailureReport | null
     attemptCount: numberOrNull(record.attemptCount),
     providerEventType: stringOf(record.providerEventType),
     upstreamRequestId: stringOf(record.upstreamRequestId),
+    providerErrorType: stringOf(record.providerErrorType),
+    providerErrorParam: stringOf(record.providerErrorParam),
+    failureKind: stringOf(record.failureKind),
+    missingField: stringOf(record.missingField),
+    callIndex: numberOrNull(record.callIndex),
     raw: '',
   };
 }
@@ -216,6 +243,11 @@ function reportFromPayload(payload: Record<string, unknown>, raw: string): Failu
     attemptCount: numberOrNull(failure.attemptCount),
     providerEventType: stringOf(failure.providerEventType),
     upstreamRequestId: stringOf(failure.upstreamRequestId),
+    providerErrorType: stringOf(failure.providerErrorType),
+    providerErrorParam: stringOf(failure.providerErrorParam),
+    failureKind: stringOf(failure.failureKind),
+    missingField: stringOf(failure.missingField),
+    callIndex: numberOrNull(failure.callIndex),
     raw,
   };
 }
@@ -230,6 +262,11 @@ export function failureReportFromRuntimeFailure(failure: {
   attemptCount?: number | null;
   providerEventType?: string;
   upstreamRequestId?: string;
+  providerErrorType?: string;
+  providerErrorParam?: string;
+  failureKind?: string;
+  missingField?: string;
+  callIndex?: number | null;
 }): FailureReport | null {
   const code = (failure.code ?? '').trim();
   const message = (failure.redactedMessage ?? '').trim();
@@ -245,6 +282,11 @@ export function failureReportFromRuntimeFailure(failure: {
     attemptCount: failure.attemptCount ?? null,
     providerEventType: (failure.providerEventType ?? '').trim(),
     upstreamRequestId: (failure.upstreamRequestId ?? '').trim(),
+    providerErrorType: (failure.providerErrorType ?? '').trim(),
+    providerErrorParam: (failure.providerErrorParam ?? '').trim(),
+    failureKind: (failure.failureKind ?? '').trim(),
+    missingField: (failure.missingField ?? '').trim(),
+    callIndex: failure.callIndex ?? null,
     raw: '',
   };
 }

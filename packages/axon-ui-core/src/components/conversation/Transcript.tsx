@@ -81,6 +81,8 @@ const UserBubble: React.FC<{
   undelivered?: boolean;
   /** 这一轮由哪个渠道发起；历史里逐轮标注来源。 */
   channel?: string;
+  /** 移动端阅读模式：触屏没有悬浮态，操作按钮改常显。 */
+  mobile?: boolean;
 }> = ({
   text,
   atMs,
@@ -89,6 +91,7 @@ const UserBubble: React.FC<{
   carrying = false,
   undelivered = false,
   channel,
+  mobile = false,
 }) => {
   const actions = useConversationActions();
   const [copied, setCopied] = React.useState(false);
@@ -145,7 +148,12 @@ const UserBubble: React.FC<{
           <UserText text={text} />
         </div>
       )}
-      <MessageFooter atMs={atMs} align="end" channel={turnChannelLabel(channel)}>
+      <MessageFooter
+        atMs={atMs}
+        align="end"
+        channel={turnChannelLabel(channel)}
+        revealActions={mobile}
+      >
         <MessageActionButton
           label="复制消息"
           title="复制消息"
@@ -589,6 +597,7 @@ export const TranscriptCellView: React.FC<{
           text={cell.text}
           atMs={cell.atMs}
           attachments={cell.attachments}
+          mobile={mobile}
           pending={
             cell.id.startsWith(LOCAL_STEER_PREFIX) &&
             cell.undelivered !== true &&

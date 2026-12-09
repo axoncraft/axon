@@ -277,6 +277,24 @@ export interface WireRuntimeFailure {
   httpStatus?: number;
   retryable: boolean;
   timestamp: number;
+  /** 渠道链已执行的尝试次数。 */
+  attemptCount?: number;
+  /** 触发失败的供应商终态事件类型（如 `response.failed`）。 */
+  providerEventType?: string;
+  /** 供应商或边缘网关返回的请求 ID。 */
+  upstreamRequestId?: string;
+  /** Provider 协议编码（如 `anthropic`）。 */
+  providerProtocol?: string;
+  /** 失败细分类型（`incomplete` / `invalid_response` 等）。 */
+  failureKind?: string;
+  /** 协议失败时缺失的字段名。 */
+  missingField?: string;
+  /** 不完整工具调用在响应中的索引。 */
+  callIndex?: number;
+  /** 供应商原生错误类型（如 `invalid_request_error`）。 */
+  providerErrorType?: string;
+  /** 供应商指出的问题参数名。 */
+  providerErrorParam?: string;
 }
 
 /** Token 预算预警。 */

@@ -18,7 +18,7 @@ const BACKGROUND_TURN_ACTION_KIND: &str = "turn";
 #[test]
 fn structured_failure_relay_keeps_provider_attribution_fields() {
     let detail = "Provider turn 执行失败，退出码 1：".to_owned()
-        + r#"{"event":"run_failed","status":"failed","sessionId":"s-1","provider":"codex-onetoken","model":"gpt-6-astra","httpStatus":200,"content":null,"failure":{"category":"provider_transport","code":"runtime_failed","redactedMessage":"provider response failed：code=upstream_stream_aborted；Unable to forward upstream stream","httpStatus":200,"retryable":true,"replaySafe":false,"attemptCount":2,"providerEventType":"response.failed","upstreamRequestId":"req-9"},"providerError":null,"channelAttempts":[],"warnings":[]}"#;
+        + r#"{"event":"run_failed","status":"failed","sessionId":"s-1","provider":"codex-onetoken","model":"gpt-6-astra","httpStatus":200,"content":null,"failure":{"category":"provider_transport","code":"runtime_failed","providerProtocol":"anthropic","redactedMessage":"provider response failed：code=upstream_stream_aborted；Unable to forward upstream stream","httpStatus":200,"retryable":true,"replaySafe":false,"attemptCount":2,"failureKind":"invalid_request","missingField":"messages","callIndex":3,"providerErrorType":"invalid_request_error","providerErrorParam":"messages.0.content","providerEventType":"response.failed","upstreamRequestId":"req-9"},"providerError":{"errorType":"invalid_request_error","code":"runtime_failed","param":"messages.0.content","message":"provider response failed"},"channelAttempts":[],"warnings":[]}"#;
 
     let compact = compact_structured_failure(&detail).expect("结构化载荷应重建为紧凑 JSON");
     // Daemon 侧同样按第一个 `{` 切分后解析：前缀是人话，载荷必须完整可解析。
@@ -27,6 +27,16 @@ fn structured_failure_relay_keeps_provider_attribution_fields() {
     assert_eq!(value["failure"]["attemptCount"], 2);
     assert_eq!(value["failure"]["providerEventType"], "response.failed");
     assert_eq!(value["failure"]["upstreamRequestId"], "req-9");
+    assert_eq!(value["failure"]["failureKind"], "invalid_request");
+    assert_eq!(value["failure"]["missingField"], "messages");
+    assert_eq!(value["failure"]["callIndex"], 3);
+    assert_eq!(
+        value["failure"]["providerErrorType"],
+        "invalid_request_error"
+    );
+    assert_eq!(value["failure"]["providerErrorParam"], "messages.0.content");
+    assert_eq!(value["providerError"]["errorType"], "invalid_request_error");
+    assert_eq!(value["providerError"]["param"], "messages.0.content");
     assert_eq!(value["provider"], "codex-onetoken");
     assert_eq!(value["model"], "gpt-6-astra");
 }

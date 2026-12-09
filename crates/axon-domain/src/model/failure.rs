@@ -33,6 +33,12 @@ pub struct RuntimeFailure {
     pub category: String,
     /// 稳定错误码。
     pub code: String,
+    /// Provider 原生错误类型（如 `invalid_request_error`）；非 Provider 原生错误时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_error_type: Option<String>,
+    /// Provider 指出的问题参数名（如 `messages.0.content`）；未知时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_error_param: Option<String>,
     /// 发生 Provider 失败时使用的稳定协议编码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_protocol: Option<String>,
@@ -85,6 +91,8 @@ impl RuntimeFailure {
         Self {
             category: category.into(),
             code: code.into(),
+            provider_error_type: None,
+            provider_error_param: None,
             provider_protocol: None,
             redacted_message: redacted_message.into(),
             http_status: None,

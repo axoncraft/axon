@@ -69,6 +69,11 @@ export const FailureCard: React.FC<FailureCardProps> = ({
           ? ''
           : `已尝试 ${report.attemptCount} 次`,
         report.providerEventType,
+        report.providerErrorType,
+        report.providerErrorParam.length > 0 ? `参数 ${report.providerErrorParam}` : '',
+        report.failureKind,
+        report.missingField.length > 0 ? `缺失字段 ${report.missingField}` : '',
+        report.callIndex === null ? '' : `响应序号 ${report.callIndex}`,
         report.upstreamRequestId.length > 0 ? `请求 ID ${report.upstreamRequestId}` : '',
       ]}
     />

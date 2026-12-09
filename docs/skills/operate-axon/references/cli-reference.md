@@ -113,6 +113,7 @@ axon upgrade [--manifest-url <url>] [--download] [--apply] [--rollback] [--outpu
 ## 运行与核验
 
 - `axon run --format json` 输出 JSONL。持续读取至 `run_completed` 或 `run_failed`，不要按单个 JSON 对象解析。
+- `run_failed.failure` 是结构化失败事实：`providerProtocol` 给 Provider 协议编码，`failureKind` 给失败细分，`missingField` 给程序侧缺失字段，`callIndex` 给工具调用索引，`providerErrorType` 与 `providerErrorParam` 给 Provider 原生错误类型与参数；字段缺省表示该维度未知。顶层 `providerError` 保留 `errorType`、`code`、`param` 与有界 `message`。
 - 终态载荷带本轮真实取值：`provider`、`model`（upstream id）与 `reasoningEffort`（本轮实际请求的思考强度）；显示与排障以这三个字段为准，不要回读配置去猜。
 - 需要限制一次任务的工具范围时重复传 `--tool <tool-name>`；只传当前可见工具列表中的完整名称。
 - 使用 `--cwd <path>` 让 Agent 在指定工作区开始；单条 shell 命令的 cwd 则由 `builtin.shell_command` 的 `workdir` 提供。

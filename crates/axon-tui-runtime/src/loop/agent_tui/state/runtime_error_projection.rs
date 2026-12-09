@@ -63,15 +63,34 @@ pub(super) fn agent_tui_run_error_from_wire(
         Some(error.category.clone()),
         error.http_status,
         Some(error.code.clone()),
-        error.missing_field.clone(),
+        non_empty_text(error.provider_error_param.as_deref()),
     )
     .with_caused_by_runtime_event(caused_by_event);
     run_error.details.push(format!("原因 {reason}"));
+    if let Some(value) = non_empty_text(error.provider_error_type.as_deref()) {
+        run_error.details.push(format!("供应商错误类型 {value}"));
+    }
+    if let Some(value) = non_empty_text(error.failure_kind.as_deref()) {
+        run_error.details.push(format!("失败细分 {value}"));
+    }
+    if let Some(value) = non_empty_text(error.missing_field.as_deref()) {
+        run_error.details.push(format!("缺失字段 {value}"));
+    }
+    if let Some(value) = non_empty_text(error.provider_protocol.as_deref()) {
+        run_error.details.push(format!("协议 {value}"));
+    }
     if let Some(call_index) = error.call_index {
         run_error.details.push(format!("工具调用索引 {call_index}"));
     }
     run_error.next_step = Some(WIRE_RUNTIME_ERROR_NEXT_STEP.to_owned());
     run_error
+}
+
+fn non_empty_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(super) fn log_wire_runtime_error(scope: &str, error: &WireRuntimeError, event_id: &str) {
@@ -94,6 +113,10 @@ pub(super) fn log_wire_runtime_error(scope: &str, error: &WireRuntimeError, even
         error.visible_output_emitted,
     ));
 }
+
+#[cfg(test)]
+#[path = "runtime_error_projection_diagnostics_tests.rs"]
+mod diagnostics_tests;
 
 #[cfg(test)]
 mod tests {

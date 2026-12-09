@@ -37,7 +37,11 @@ fn keeps_only_the_two_latest_completed_turns_and_excludes_the_active_one() {
         "{}",
         skeletons[0].text
     );
-    assert!(skeletons[0].text.contains("第二轮结论"));
+    assert!(
+        !skeletons[0].text.contains("第二轮结论"),
+        "assistant 结论应留在归档：{}",
+        skeletons[0].text
+    );
     assert!(skeletons[0].text.contains("path=crates/b.rs lines=1-40"));
     assert!(skeletons[1].text.contains("第三轮诉求"));
     assert!(
@@ -59,7 +63,7 @@ fn single_user_request_has_no_completed_turn() {
 }
 
 #[test]
-fn assistant_tool_call_only_message_is_not_a_conclusion() {
+fn assistant_conclusion_never_enters_the_skeleton() {
     let messages = vec![
         AgentModelMessage::text("user", "先问"),
         AgentModelMessage::text("assistant", "真正的结论"),
@@ -71,10 +75,11 @@ fn assistant_tool_call_only_message_is_not_a_conclusion() {
 
     assert_eq!(skeletons.len(), 1);
     assert!(
-        skeletons[0].text.contains("真正的结论"),
-        "{}",
+        !skeletons[0].text.contains("真正的结论"),
+        "assistant 结论应留在归档：{}",
         skeletons[0].text
     );
+    assert!(skeletons[0].text.contains("先问"));
 }
 
 #[test]

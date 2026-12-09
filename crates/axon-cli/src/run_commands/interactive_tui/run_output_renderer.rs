@@ -165,13 +165,15 @@ pub(super) fn run_error_from_failure(
     event_id: &str,
     channel_attempts: &[TuiChannelAttempt],
 ) -> AgentTuiRunError {
+    // 原生参数优先占「参数」位；程序侧缺失字段单独作为详情，避免两种语义混用。
+    let error_param = non_empty_text(failure.provider_error_param.as_deref());
     let mut error = AgentTuiRunError::structured_with_id(
         format!("error:{event_id}"),
         redact_agent_context_text(&failure.redacted_message),
         Some(failure.category.clone()),
         failure.http_status,
         Some(failure.code.clone()),
-        failure.missing_field.clone(),
+        error_param,
     )
     .with_caused_by_runtime_event(
         failure
@@ -180,11 +182,30 @@ pub(super) fn run_error_from_failure(
             .unwrap_or_else(|| event_id.to_owned()),
     )
     .with_channel_attempts(tui_channel_attempts(channel_attempts));
+    if let Some(value) = non_empty_text(failure.provider_error_type.as_deref()) {
+        error.details.push(format!("供应商错误类型 {value}"));
+    }
+    if let Some(value) = non_empty_text(failure.failure_kind.as_deref()) {
+        error.details.push(format!("失败细分 {value}"));
+    }
+    if let Some(value) = non_empty_text(failure.missing_field.as_deref()) {
+        error.details.push(format!("缺失字段 {value}"));
+    }
+    if let Some(value) = non_empty_text(failure.provider_protocol.as_deref()) {
+        error.details.push(format!("协议 {value}"));
+    }
     if let Some(call_index) = failure.call_index {
         error.details.push(format!("工具调用索引 {call_index}"));
     }
     error.next_step = Some(RUNTIME_ERROR_NEXT_STEP.to_owned());
     error
+}
+
+fn non_empty_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 /// Daemon 侧 `run_failed` 报告只携带失败原文本，必须显式投影为结构化错误；

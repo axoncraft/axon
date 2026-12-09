@@ -546,9 +546,27 @@ pub(super) fn runtime_failure_from_execution_error(
         error.visible_output_emitted || !partial_response.trim().is_empty();
     let replay_safe = !visible_output_emitted && error.tool_receipts.is_empty();
     let attempt_count = u32::try_from(error.channel_attempts.len().max(1)).unwrap_or(u32::MAX);
+    // Provider 原生类型/参数只来自 provider 错误投影；协议类失败没有原生字段，
+    // 其缺失字段由 `missing_field` 单独表达，避免把程序分类当成供应商字段。
+    let provider_error = error
+        .provider_error
+        .as_deref()
+        .filter(|_| error.error_type != AGENT_RUN_ERROR_TYPE_PROVIDER_PROTOCOL);
+    let provider_error_type = provider_error
+        .and_then(|projection| projection.error_type.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let provider_error_param = provider_error
+        .and_then(|projection| projection.param.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     RuntimeFailure {
         category: error.error_type.to_owned(),
         code,
+        provider_error_type,
+        provider_error_param,
         provider_protocol: error.provider_protocol.clone(),
         redacted_message: redact_agent_context_text(&error.message),
         http_status: error.http_status,

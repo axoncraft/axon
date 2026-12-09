@@ -44,11 +44,18 @@ impl TurnFailureKind {
 pub(super) struct TurnFailureReport {
     pub(super) category: String,
     pub(super) code: String,
+    /// 失败发生时使用的 Provider 协议编码。
+    pub(super) provider_protocol: Option<String>,
     pub(super) redacted_message: String,
     pub(super) http_status: Option<u64>,
     pub(super) retryable: bool,
     /// 渠道链已执行的尝试次数。
     pub(super) attempt_count: Option<u64>,
+    pub(super) failure_kind: Option<String>,
+    pub(super) missing_field: Option<String>,
+    pub(super) call_index: Option<u64>,
+    pub(super) provider_error_type: Option<String>,
+    pub(super) provider_error_param: Option<String>,
     /// 触发失败的 Provider 终态事件类型（如 `response.failed`）。
     pub(super) provider_event_type: Option<String>,
     /// Provider 或边缘网关返回的请求 ID。
@@ -60,8 +67,14 @@ impl TurnFailureReport {
     fn is_empty(&self) -> bool {
         self.category.is_empty()
             && self.code.is_empty()
+            && self.provider_protocol.is_none()
             && self.redacted_message.is_empty()
             && self.http_status.is_none()
+            && self.failure_kind.is_none()
+            && self.missing_field.is_none()
+            && self.call_index.is_none()
+            && self.provider_error_type.is_none()
+            && self.provider_error_param.is_none()
     }
 
     /// 投影成终态载荷里的 `failure` 对象。
@@ -69,10 +82,16 @@ impl TurnFailureReport {
         serde_json::json!({
             "category": self.category,
             "code": self.code,
+            "providerProtocol": self.provider_protocol,
             "redactedMessage": self.redacted_message,
             "httpStatus": self.http_status,
             "retryable": self.retryable,
             "attemptCount": self.attempt_count,
+            "failureKind": self.failure_kind,
+            "missingField": self.missing_field,
+            "callIndex": self.call_index,
+            "providerErrorType": self.provider_error_type,
+            "providerErrorParam": self.provider_error_param,
             "providerEventType": self.provider_event_type,
             "upstreamRequestId": self.upstream_request_id,
         })
@@ -118,10 +137,16 @@ pub(super) fn classify_turn_failure(error: &str) -> (TurnFailureKind, String, Tu
     let report = TurnFailureReport {
         category: facts.category.clone(),
         code: facts.code.clone().unwrap_or_default(),
+        provider_protocol: facts.provider_protocol.clone(),
         redacted_message: facts.detail.clone().unwrap_or_default(),
         http_status: facts.http_status,
         retryable: facts.retryable,
         attempt_count: facts.attempt_count,
+        failure_kind: facts.failure_kind.clone(),
+        missing_field: facts.missing_field.clone(),
+        call_index: facts.call_index,
+        provider_error_type: facts.provider_error_type.clone(),
+        provider_error_param: facts.provider_error_param.clone(),
         provider_event_type: facts.provider_event_type.clone(),
         upstream_request_id: facts.upstream_request_id.clone(),
     };
@@ -144,6 +169,8 @@ pub(super) fn classify_turn_failure(error: &str) -> (TurnFailureKind, String, Tu
 /// 但字段本身往往完好，扫描能拿到同样的结论。
 fn failure_facts(payload: &str) -> FailureFacts {
     let parsed = serde_json::from_str::<serde_json::Value>(payload).ok();
+    // 旧版载荷把 Provider 原生类型/参数放在顶层 `providerError`，这里兜底读取。
+    let provider_error = parsed.as_ref().and_then(|value| value.get("providerError"));
     let from_json = |field: &str| -> Option<serde_json::Value> {
         parsed
             .as_ref()
@@ -157,6 +184,13 @@ fn failure_facts(payload: &str) -> FailureFacts {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
+    let provider_error_text = |field: &str| -> Option<String> {
+        provider_error
+            .and_then(|error| error.get(field))
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
     FailureFacts {
         category: json_text("category")
             .or_else(|| scan_json_string_field(payload, "category"))
@@ -164,6 +198,8 @@ fn failure_facts(payload: &str) -> FailureFacts {
         detail: json_text("redactedMessage")
             .or_else(|| scan_json_string_field(payload, "redactedMessage")),
         code: json_text("code").or_else(|| scan_json_string_field(payload, "code")),
+        provider_protocol: json_text("providerProtocol")
+            .or_else(|| scan_json_string_field(payload, "providerProtocol")),
         http_status: from_json("httpStatus")
             .and_then(|value| value.as_u64())
             .or_else(|| {
@@ -180,6 +216,21 @@ fn failure_facts(payload: &str) -> FailureFacts {
         attempt_count: from_json("attemptCount")
             .and_then(|value| value.as_u64())
             .or_else(|| scan_json_u64_field(payload, "attemptCount")),
+        failure_kind: json_text("failureKind")
+            .or_else(|| scan_json_string_field(payload, "failureKind")),
+        missing_field: json_text("missingField")
+            .or_else(|| scan_json_string_field(payload, "missingField")),
+        call_index: from_json("callIndex")
+            .and_then(|value| value.as_u64())
+            .or_else(|| scan_json_u64_field(payload, "callIndex")),
+        provider_error_type: json_text("providerErrorType")
+            .or_else(|| scan_json_string_field(payload, "providerErrorType"))
+            .or_else(|| provider_error_text("errorType"))
+            .or_else(|| scan_json_string_field(payload, "errorType")),
+        provider_error_param: json_text("providerErrorParam")
+            .or_else(|| scan_json_string_field(payload, "providerErrorParam"))
+            .or_else(|| provider_error_text("param"))
+            .or_else(|| scan_json_string_field(payload, "param")),
         provider_event_type: json_text("providerEventType")
             .or_else(|| scan_json_string_field(payload, "providerEventType")),
         upstream_request_id: json_text("upstreamRequestId")
@@ -192,9 +243,15 @@ struct FailureFacts {
     category: String,
     detail: Option<String>,
     code: Option<String>,
+    provider_protocol: Option<String>,
     http_status: Option<u64>,
     retryable: bool,
     attempt_count: Option<u64>,
+    failure_kind: Option<String>,
+    missing_field: Option<String>,
+    call_index: Option<u64>,
+    provider_error_type: Option<String>,
+    provider_error_param: Option<String>,
     provider_event_type: Option<String>,
     upstream_request_id: Option<String>,
 }
@@ -634,3 +691,7 @@ mod tests {
         assert_eq!(payload["failure"]["upstreamRequestId"], "req-9");
     }
 }
+
+#[cfg(test)]
+#[path = "interaction_turn_terminal_diagnostics_tests.rs"]
+mod diagnostics_tests;
