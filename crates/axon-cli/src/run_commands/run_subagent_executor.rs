@@ -202,8 +202,11 @@ impl ProviderRunSubagentExecutor {
         let previous_session = prepare_run_session(&self.environment.config_path, &child)?;
         record_subagent_history_ready(performance.as_deref());
         let fork_history = child_model_history_json(input)?;
+        // 固定角色子代理（system_prompt_override）按单次评估处理，不重放历史：
+        // 同一代理路径恒定复用同一条子会话，重放会让请求随轮次撞上下文上限。
         let model_history_json = previous_session
             .as_ref()
+            .filter(|_| input.system_prompt_override.is_none())
             .map(|session| session.model_history_json.clone())
             .or(fork_history);
         let subagent_stable_prefix = &self

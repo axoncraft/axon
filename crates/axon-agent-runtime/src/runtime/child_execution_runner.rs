@@ -28,6 +28,9 @@ pub struct ChildExecutionInput {
     /// 本轮普通 Coding turn 的可选结构化输出契约。
     pub structured_output: Option<ProviderStructuredOutputContract>,
     /// 替换默认 system 身份的固定角色提示词。
+    ///
+    /// 设置后该子代理按单次角色执行处理：不重放既有会话历史，也不继承父对话。
+    /// 后置评估与反思这类一次性判定都走这条路径。
     pub system_prompt_override: Option<String>,
     /// 是否向本轮模型暴露并允许执行工具。
     pub tools_enabled: bool,
