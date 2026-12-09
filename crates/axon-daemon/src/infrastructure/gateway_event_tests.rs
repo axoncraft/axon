@@ -151,6 +151,7 @@ impl Fixture {
             model: None,
             reasoning_effort: None,
             voice: false,
+            client_location: None,
         }
     }
 }

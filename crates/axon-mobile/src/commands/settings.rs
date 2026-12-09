@@ -28,6 +28,7 @@ pub fn config_validate(toml_content: String) -> ConfigValidateResponse {
 pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
     let res = axon_client_core::config::config_write(toml_content)?;
+    crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("config_changed");
     Ok(res)
 }
@@ -41,6 +42,7 @@ pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String>
 pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
     let res = axon_client_core::config::config_apply_values(values)?;
+    crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("config_changed");
     Ok(res)
 }
@@ -54,6 +56,7 @@ pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWrit
 pub fn config_reset_key(key: String) -> Result<ConfigWriteResponse, String> {
     android_tls::wait_ready();
     let res = axon_client_core::config::config_reset_key(key)?;
+    crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("config_changed");
     Ok(res)
 }
@@ -251,7 +254,9 @@ pub fn secret_status_of(key: String) -> Result<bool, String> {
 #[tauri::command(async)]
 pub fn secret_set(key: String, value: String) -> Result<(), String> {
     android_tls::wait_ready();
-    axon_client_core::secrets::secret_set(key, value)
+    axon_client_core::secrets::secret_set(key, value)?;
+    crate::commands::location::invalidate_status_cache();
+    Ok(())
 }
 
 /// 清除远端环境变量密钥。
@@ -262,7 +267,9 @@ pub fn secret_set(key: String, value: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn secret_clear(key: String) -> Result<(), String> {
     android_tls::wait_ready();
-    axon_client_core::secrets::secret_clear(key)
+    axon_client_core::secrets::secret_clear(key)?;
+    crate::commands::location::invalidate_status_cache();
+    Ok(())
 }
 
 /// 列出远端已配置 MCP 服务器。

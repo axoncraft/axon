@@ -35,6 +35,8 @@ pub mod goals;
 pub mod identity;
 /// 输入历史（与 TUI 共用 composer draft 历史或云档案本地隔离）。
 pub mod input_history;
+/// 地理位置协议 DTO、网关调用与 L1 缓存辅助逻辑。
+pub mod location;
 /// MCP 运行态状态查询与重载。
 pub mod mcp_runtime;
 /// 移动端系统推送网关管理客户端。

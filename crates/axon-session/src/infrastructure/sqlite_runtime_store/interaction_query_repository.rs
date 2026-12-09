@@ -67,7 +67,7 @@ pub(super) fn inbox_columns() -> String {
         "i.interaction_id,i.source_channel,i.source_message_id,i.scope_json,\
 i.audience_json,i.reply_route_json,i.content,{},\
 i.received_at_ms,i.attachments_json,i.model,i.reasoning_effort,i.client,i.session_id,\
-i.kind,i.title,i.notify_status,i.icon,i.wake,i.correlation_key,i.expires_at_ms,i.payload_json",
+i.kind,i.title,i.notify_status,i.icon,i.wake,i.correlation_key,i.expires_at_ms,i.payload_json,i.client_location_json",
         inbox_state_expr()
     )
 }

@@ -584,6 +584,7 @@ dependencies = [
  "axon-env",
  "axon-eventlog",
  "axon-fs-walk",
+ "axon-geolocation",
  "axon-jsonl",
  "axon-logger",
  "axon-mcp-runtime",
@@ -742,6 +743,7 @@ dependencies = [
  "arboard",
  "axon-client-core",
  "axon-config",
+ "axon-geolocation",
  "axon-jsonl",
  "axon-rustls-provider",
  "axon-shell-assoc",
@@ -823,6 +825,21 @@ dependencies = [
  "axon-domain",
  "axon-test-support",
  "ignore",
+]
+
+[[package]]
+name = "axon-geolocation"
+version = "0.0.9"
+dependencies = [
+ "objc2-core-location",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
+ "url",
+ "windows 0.62.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]

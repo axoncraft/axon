@@ -35,6 +35,8 @@ pub mod goals;
 pub mod input_history;
 /// 基础配置权威 IPC 命令与数据模型。
 pub mod ipc;
+/// 客户端与网关地理位置采集及设置状态。
+pub mod location;
 /// MCP 运行态转发：真正的加载结论由 daemon 的启动快照给出。
 pub mod mcp_runtime;
 pub mod persona;
@@ -133,6 +135,10 @@ use input_history::{input_history_append, input_history_list};
 use ipc::{
     config_apply_values, config_read, config_reset_key, config_validate, config_validate_values,
     config_write, voice_runtime_status, voice_tts,
+};
+use location::{
+    client_location_state, client_refresh_location, location_refresh_daemon, location_status,
+    location_test_provider,
 };
 use mcp_runtime::{mcp_runtime_refresh, mcp_runtime_status};
 use persona::{persona_portrait, persona_summary};
@@ -318,6 +324,11 @@ pub fn run() {
             voice_playback_drained,
             voice_microphone_status,
             voice_open_microphone_settings,
+            location_status,
+            location_refresh_daemon,
+            location_test_provider,
+            client_location_state,
+            client_refresh_location,
             input_history_list,
             input_history_append,
             provider_profile_upsert,

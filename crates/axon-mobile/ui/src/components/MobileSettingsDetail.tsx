@@ -16,10 +16,12 @@ import { SkillsSettings } from '@axon/ui-core/components/settings/SkillsSettings
 import {
   PREFIX_SETTINGS_SECTIONS,
   SETTINGS_SECTIONS,
+  filterSectionConfigSpecs,
   toEditableConfigString,
 } from '@axon/ui-core/components/settings/settingsSections';
 import { ThemeCardPicker } from '@axon/ui-core/components/settings/ThemeCardPicker';
 import { VoiceSettings } from '@axon/ui-core/components/settings/VoiceSettings';
+import { LocationSettings } from '@axon/ui-core/components/settings/LocationSettings';
 import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
 import { Button, IconButton, SegmentedControl, Switch } from '@axon/ui-core/components/ui/controls';
 import {
@@ -245,9 +247,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
 
   const fields = useMemo(() => {
     if (config === null) return [];
-    return config.specs.filter((item) =>
-      spec.prefixes.some((prefix) => item.key.startsWith(prefix)),
-    );
+    return filterSectionConfigSpecs(config.specs, spec);
   }, [config, spec]);
 
   const embeddingModelNames = useMemo(
@@ -421,6 +421,9 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
 
               {section === 'voice' && (
                 <VoiceSettings compact={isCompact} onChanged={onConfigChanged} />
+              )}
+              {section === 'location' && (
+                <LocationSettings compact={isCompact} onChanged={onConfigChanged} />
               )}
               {section === 'mcp' && <McpSettings />}
               {section === 'skills' && <SkillsSettings />}

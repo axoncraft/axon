@@ -9,8 +9,8 @@ use super::helpers::u64_value;
 use crate::domain::interaction_status;
 use crate::ports::InteractionStoreError;
 use axon_domain::{
-    DaemonSessionId, InteractionId, InteractionKind, InteractionRecord, InteractionSource,
-    InteractionStatus, NotificationStatus,
+    ClientLocationPayload, DaemonSessionId, InteractionId, InteractionKind, InteractionRecord,
+    InteractionSource, InteractionStatus, NotificationStatus,
 };
 use rusqlite::Row;
 
@@ -75,6 +75,10 @@ pub(super) fn read_record(row: &Row<'_>) -> rusqlite::Result<InteractionRecord> 
         correlation_key: row.get::<_, Option<String>>(19)?,
         expires_at_ms: row.get::<_, Option<i64>>(20)?.map(u64_value).transpose()?,
         payload: row.get::<_, Option<String>>(21)?,
+        client_location: row
+            .get::<_, Option<String>>(22)?
+            .map(|json| decode_json::<ClientLocationPayload>(json, "inbox.client_location_json"))
+            .transpose()?,
     })
 }
 

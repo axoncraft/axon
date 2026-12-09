@@ -57,6 +57,12 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
   // 语音
   'voice.front_model': { label: '前台模型', detail: '留空跟随主模型' },
 
+  // 位置
+  'location.enabled': { label: '位置感知', detail: '发消息时附带位置' },
+  'location.provider': { label: '地图服务', detail: '用于解析街道地址' },
+  'location.amap_api_key_env': { label: '高德密钥', detail: '环境变量名' },
+  'location.tencent_api_key_env': { label: '腾讯密钥', detail: '环境变量名' },
+
   // 远控
   'remote.gateway.http_bind': { label: '监听地址', detail: '主机与端口' },
   'remote.tunnel.enabled': { label: '外网穿透', detail: '无需公网可访问' },
@@ -87,6 +93,10 @@ const CONFIG_OPTION_LABELS: Record<string, Record<string, string>> = {
   'remote.push.default_privacy_mode': {
     redacted: '仅提示状态',
     summary: '显示摘要',
+  },
+  'location.provider': {
+    tencent: '腾讯',
+    amap: '高德',
   },
 };
 

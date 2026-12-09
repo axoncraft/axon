@@ -158,7 +158,7 @@ Axon 使用以下用户级目录布局：
 | `remote.push.relay_url` | 字符串 | 可选无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs 与 FCM 转发使用；UnifiedPush 与 Webhook 可留空直投） | `""` |
 | `remote.push.default_privacy_mode` | 字符串 | `redacted`（默认，隐藏正文，仅提示可用事件）或 `summary`（简短摘要） | `"redacted"` |
 
-推送中继 Bearer 鉴权令牌固定从 `AXON_PUSH_RELAY_TOKEN` 读取（桌面端可在推送转发地址旁直接点击「配置转发密钥」写入 `.env`）。
+推送中继 Bearer 鉴权令牌固定从 `AXON_PUSH_RELAY_TOKEN` 读取；该项与 `remote.push.relay_url` 当前通过 `.env`、`config.toml` 或命令行配置，暂不在图形设置页展示。
 
 Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gateway.http_bind` 改到目标网卡（例如 `0.0.0.0:3143`）并放行端口，同 port 同时提供 HTTP 与 `/gateway/v1/ws` 接入，且自动按绑定网卡启用 `_axon._tcp.local.` mDNS 局域网发现（仅公开主机名、端口与协议版本，不包含任何密钥或令牌；回环地址会自动跳过广播）。
 
@@ -181,6 +181,17 @@ Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gat
 | `memory.embedding.enabled` | 布尔值 | `true`、`false` | `false` |
 | `memory.embedding.model` | 字符串 | `supports_embedding = true` 模型的 `name` 或 `id`；启用时不能为空 | `""` |
 | `skills.disabled` | 字符串数组 | 任意 Skill name | `[]` |
+
+### 地理位置上下文
+
+| 配置项 | 类型 | 可选值/范围 | 默认值 |
+| --- | --- | --- | --- |
+| `location.enabled` | 布尔值 | `true`、`false`；开启后仅在发送消息时按需解析客户端与网关所在街道位置 | `false` |
+| `location.provider` | 字符串 | `tencent`（腾讯位置服务）或 `amap`（高德开放平台） | `"tencent"` |
+| `location.tencent_api_key_env` | 字符串 | 存放腾讯位置服务密钥的环境变量名（密钥放配置相邻 `.env`） | `"TENCENT_MAP_API_KEY"` |
+| `location.amap_api_key_env` | 字符串 | 存放高德开放平台密钥的环境变量名（密钥放配置相邻 `.env`） | `"AMAP_API_KEY"` |
+
+开启后仅采信卫星、Wi-Fi 与蜂窝基站定位（自动过滤代理 IP 定位及误差大于 500 米的结果），在配置相邻 `.env` 中存入对应 API 密钥即可使用，默认关闭时不采集也不发送位置信息。
 
 完整可复制模板见仓库根目录的 [`config.example.toml`](../config.example.toml)。其中 `[channel_balancer]` 与 `[remote.*]` 配置段采用严格字段校验，出现未知或已移除字段时会直接拒绝加载；其余部分未声明字段保持忽略并在下次保存时丢弃。
 

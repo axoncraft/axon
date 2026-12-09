@@ -255,3 +255,58 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
         .expect("新表必须存在");
     assert_eq!(projection_rows, 0);
 }
+
+#[test]
+fn version_20_database_migrates_client_location_column_and_round_trips() {
+    use crate::{InteractionQueryStore, InteractionStore};
+    use axon_domain::{
+        AudienceContext, AudienceKind, ClientLocationPayload, DisclosurePolicy, InteractionId,
+        InteractionRecord, InteractionSource, ReplyRoute, ScopeRef,
+    };
+
+    let directory = axon_test_support::test_temp_dir();
+    let db_path = directory.path().join("runtime.sqlite3");
+    let store = SqliteRuntimeStore::new(&db_path);
+    store.initialize().expect("建库");
+    let control = store.path().to_path_buf();
+    drop(store);
+    {
+        let connection = rusqlite::Connection::open(&control).expect("打开控制面库");
+        connection
+            .execute_batch(
+                "ALTER TABLE inbox DROP COLUMN client_location_json; PRAGMA user_version = 20;",
+            )
+            .expect("构造 v20 库");
+    }
+
+    let migrated = SqliteRuntimeStore::new(&db_path);
+    migrated.initialize().expect("v20 必须升级到 v21");
+    let session = axon_domain::DaemonSessionId::new("01J8XQ7K3M4N5P6Q7R8S9T0V1W").expect("会话");
+    let mut record = InteractionRecord::new(
+        session,
+        InteractionId::new("interaction-loc-1").expect("ID"),
+        InteractionSource::new("desktop", "msg-loc-1").expect("来源"),
+        ScopeRef::workspace("workspace-loc").expect("作用域"),
+        AudienceContext::new(AudienceKind::Private, DisclosurePolicy::PrivateOnly),
+        ReplyRoute::new("desktop", "workbench-1").expect("路由"),
+        "查看位置",
+        100,
+    )
+    .expect("构造记录");
+    record.client_location = Some(ClientLocationPayload {
+        latitude: 31.2397,
+        longitude: 121.4998,
+        accuracy_meters: Some(15.0),
+        source: "wifi".to_owned(),
+        captured_at_ms: 1_796_711_700_000,
+        cached_address: Some("上海市浦东新区陆家嘴街道".to_owned()),
+        cached_provider: Some("tencent".to_owned()),
+        client_kind: Some("desktop".to_owned()),
+    });
+    assert!(migrated.append(&record).expect("写入").inserted);
+    let loaded = migrated
+        .get_interaction(&record.interaction_id)
+        .expect("读取")
+        .expect("记录应存在");
+    assert_eq!(loaded.client_location, record.client_location);
+}

@@ -21,6 +21,7 @@ const SECTION_TARGET: Record<SettingsSection, string | null> = {
   connection: null,
   general: 'config',
   voice: 'config',
+  location: 'config',
   models: 'config',
   balancer: 'config',
   remote: 'config',

@@ -111,6 +111,7 @@ impl SecretsHttpAdapter {
         }
         match self.apply(&name, value) {
             Ok(configured) => {
+                crate::location_cache::invalidate_daemon_backoff_and_capability();
                 if let Some(callback) = self.on_changed.as_deref() {
                     callback();
                 }

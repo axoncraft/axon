@@ -522,5 +522,6 @@ fn assert_target_config_keys_removed(specs: &[super::ConfigKeySpec]) {
         || spec.key.starts_with("tui.")
         || spec.key.starts_with("memory.")
         || spec.key.starts_with("channel_balancer.")
-        || spec.key.starts_with("voice.")));
+        || spec.key.starts_with("voice.")
+        || spec.key.starts_with("location.")));
 }

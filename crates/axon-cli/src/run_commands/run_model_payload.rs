@@ -254,7 +254,7 @@ mod tests {
     use axon_agent_runtime::AgentModelToolCallMetadata;
     use axon_config::{AxonConfig, ConfigLoader};
     use axon_domain::{ToolDefinition, ToolId, ToolOutputPolicy, ToolPermissionPolicy, ToolSchema};
-    use std::{fs, path::Path};
+    use std::fs;
 
     const TEST_MCP_TOOL_ID: ToolId = ToolId(9_001);
 
@@ -290,17 +290,11 @@ mod tests {
     }
 
     #[test]
-    fn environment_context_reports_axon_shell_not_windows_command_interpreter() {
+    fn environment_context_omits_shell_and_terminal_lines() {
         let context = cli_environment_context(None, None, &[]);
-        let shell = context.shell.expect("环境感知必须提供 Axon 默认 Shell");
-        let stem = Path::new(&shell)
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .map(str::to_ascii_lowercase);
-
-        assert!(!matches!(stem.as_deref(), Some("cmd")));
-        #[cfg(windows)]
-        assert!(matches!(stem.as_deref(), Some("pwsh" | "powershell")));
+        let rendered = context.render();
+        assert!(!rendered.contains("shell:"));
+        assert!(!rendered.contains("terminal:"));
     }
 
     #[test]

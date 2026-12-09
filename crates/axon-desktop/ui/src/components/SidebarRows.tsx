@@ -14,6 +14,7 @@ import {
   TrashIcon,
 } from '@axon/ui-core/icons';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import type { SessionStatusBucket } from '@axon/ui-core/sessionGrouping';
 import { IconButton } from '@axon/ui-core/components/ui/controls';
 import { Dropdown, MenuItem, MenuSeparator } from '@axon/ui-core/components/ui/overlays';
 import { Chip, RowActions, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
@@ -157,6 +158,8 @@ export interface SessionRowProps {
    * 少了这一位，主区域已经在转圈、侧栏这一行还挂在静息灰点上。
    */
   liveRunning?: boolean;
+  /** 所属工作区名称（按状态或单列表模式时展示在悬浮卡片内）。 */
+  workspaceName?: string;
 }
 
 /** 一条会话：状态槽、标题、行尾槽（时间与图钉，悬浮换成操作区）。 */
@@ -175,6 +178,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
   dragging,
   dropHint,
   liveRunning = false,
+  workspaceName,
 }) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.title);
@@ -222,6 +226,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
             }
           >
             {running ? '进行中' : `渠道 ${session.channel}`}
+            {workspaceName !== undefined && workspaceName.length > 0 ? ` · ${workspaceName}` : ''}
             {session.archived ? ' · 已归档' : ''}
             {session.pinned ? ' · 已置顶' : ''}
           </HoverCardStatus>
@@ -574,3 +579,52 @@ export const WorkspaceRow: React.FC<WorkspaceRowProps> = ({
     </HoverCard>
   );
 };
+
+// ------------------------------------------------------------------ 状态分组行
+
+export interface StatusGroupRowProps {
+  id: SessionStatusBucket;
+  label: string;
+  count: number;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+/** 按状态分组的折叠标题行：与工作区行同一栅格，右侧展示语义数量标签。 */
+export const StatusGroupRow: React.FC<StatusGroupRowProps> = React.memo(({
+  id,
+  label,
+  count,
+  expanded,
+  onToggle,
+}) => {
+  const chipTone =
+    id === 'waiting' && count > 0 ? 'warning' : id === 'active' && count > 0 ? 'accent' : 'neutral';
+
+  return (
+    <div
+      onClick={onToggle}
+      role="button"
+      tabIndex={0}
+      aria-expanded={expanded}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        onToggle();
+      }}
+      className={`${ROW_STATE} focus-ring-soft hover:bg-hover h-8 pr-2 cursor-pointer select-none`}
+    >
+      <span className={`${ROW_ICON_COLUMN} text-text-tertiary`}>
+        <ChevronRightIcon
+          size={12}
+          className={`transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+        />
+      </span>
+      <Text size="row" strong truncate className="flex-1 min-w-0">
+        {label}
+      </Text>
+      <Chip tone={chipTone}>{count}</Chip>
+    </div>
+  );
+});

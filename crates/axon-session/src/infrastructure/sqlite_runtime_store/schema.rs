@@ -16,6 +16,13 @@ use schema_session_facts::{PROJECTION_EPOCH_DDL, SESSION_JOB_DDL, SESSION_PLAN_D
 mod schema_notification;
 use schema_notification::NOTIFICATION_INBOX_MIGRATION;
 
+/// 标题锁定与位置扩展的单列增量迁移。
+#[path = "schema_location.rs"]
+mod schema_location;
+use schema_location::{
+    CLIENT_LOCATION_INBOX_MIGRATION, PROJECTION_STATE_DDL, SESSION_TITLE_LOCK_MIGRATION,
+};
+
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::schema_context_snapshot::CONTEXT_SNAPSHOT_DDL;
@@ -53,7 +60,8 @@ impl SchemaKind {
             // 19：inbox 增通知分型与展示字段（kind/title/notify_status/icon/wake/
             //     correlation_key/expires_at_ms/payload_json）以及撤回时间。
             // 20：sessions 增 title_locked：人工改过的标题不再被轮后自动标题覆盖。
-            Self::Control => 20,
+            // 21：inbox 增 client_location_json：保留客户端按需采集并上报的地理位置。
+            Self::Control => 21,
             // 2：三张保留期表各增一个以 expires_at_ms 前导的清理索引，清批不再整索引扫描。
             Self::Outbox => 2,
         }
@@ -81,6 +89,7 @@ impl SchemaKind {
                 ),
                 (18, NOTIFICATION_INBOX_MIGRATION),
                 (19, &[SESSION_TITLE_LOCK_MIGRATION]),
+                (20, &[CLIENT_LOCATION_INBOX_MIGRATION]),
             ],
             Self::Outbox => &[],
         }
@@ -106,18 +115,6 @@ impl SchemaKind {
     }
 }
 
-/// 投影水位：每个会话「已投影到哪一帧」。
-///
-/// 异步投影要靠它判断补齐起点；同步投影阶段它可以只写不读，等投影 worker 落地后转为
-/// 唯一权威。表只增不改，迁移因此只需要一条 `CREATE TABLE IF NOT EXISTS`。
-const PROJECTION_STATE_DDL: &str = "
-    CREATE TABLE IF NOT EXISTS projection_state (
-        session_id TEXT PRIMARY KEY,
-        last_projected_seq INTEGER NOT NULL DEFAULT 0,
-        updated_at_ms INTEGER NOT NULL
-    );
-";
-
 /// 投影对应的日志身份：长度与修改时刻。
 ///
 /// 事件日志被重写、截断或整体替换时，长度与修改时刻都会变；投影水位只认序号，看不出
@@ -131,10 +128,6 @@ const PROJECTION_LOG_IDENTITY_DDL: &str = "
         updated_at_ms INTEGER NOT NULL
     );
 ";
-
-/// 19 升 20：会话标题锁定标记。0 = 允许轮后自动标题更新；1 = 人工改过，锁住。
-const SESSION_TITLE_LOCK_MIGRATION: &str =
-    "ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0";
 
 /// 进程内建库的串行点。
 ///
@@ -485,7 +478,8 @@ const CONTROL_DDL: &str = "
             dismissed_at_ms INTEGER,
             -- 派发轮的终态（understood / rejected / interrupted）：只有 source_channel='agent'
             -- 的行会被写，正常入站轮的终态仍在 work_item 上。
-            terminal_kind TEXT
+            terminal_kind TEXT,
+            client_location_json TEXT
         );
         CREATE UNIQUE INDEX IF NOT EXISTS inbox_source
             ON inbox(source_channel, source_message_id);

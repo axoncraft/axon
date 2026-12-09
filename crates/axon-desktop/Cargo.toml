@@ -17,6 +17,7 @@ workspace = true
 arboard = "3"
 axon-client-core = { path = "../axon-client-core" }
 axon-config = { path = "../axon-config" }
+axon-geolocation = { path = "../axon-geolocation", default-features = false, features = ["native"] }
 axon-jsonl = { path = "../axon-jsonl" }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 axon-shell-assoc = { path = "../axon-shell-assoc" }

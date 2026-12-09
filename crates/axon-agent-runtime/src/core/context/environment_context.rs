@@ -35,10 +35,6 @@ pub struct EnvironmentContext {
     pub platform: String,
     /// CPU 架构标识。
     pub architecture: String,
-    /// Axon 实际执行 `shell_command` 时采用的 Shell 摘要。
-    pub shell: Option<String>,
-    /// 受控的 Terminal 摘要。
-    pub terminal: Option<String>,
     /// 本轮从哪个端进入：客户端优先（cli / desktop / tui），没有客户端时退回渠道。
     ///
     /// 它是**轮次事实**而不是会话属性：同一条会话被另一端续聊时，这一行必须换成续聊那一端。
@@ -75,6 +71,10 @@ pub struct EnvironmentContext {
     /// 与 `voice_mode` 互斥：语音链路本身已经约束了口语与篇幅，两端同时成立时
     /// 只注入语音约束，同一层要求不写两遍。
     pub app_mode: bool,
+    /// 客户端本轮所在地理位置（精确街道级文本；未开启或不可用时省略）。
+    pub client_location: Option<String>,
+    /// 网关 Daemon 宿主机所在地理位置（精确街道级文本；未开启或不可用时省略）。
+    pub daemon_location: Option<String>,
 }
 
 /// 模型清单的用途说明。
@@ -99,7 +99,7 @@ impl EnvironmentContext {
 
     /// 渲染有界环境文本；超限字段按完整块省略，不截断字段内容。
     ///
-    /// 这里只渲染**会话内稳定**的事实：平台、架构、会话车道标识、选型清单与 shell。
+    /// 这里只渲染**会话内稳定**的事实：平台、架构、会话车道标识、选型清单与地理位置。
     /// 每轮必变的时刻事实由 [`Self::render_clock`] 单独成块，必须排在注入上下文末尾，
     /// 否则它一变，排在它后面的注入块就全部跟着失效。
     #[must_use]
@@ -177,12 +177,12 @@ impl EnvironmentContext {
         );
         append_complete_line(
             &mut lines,
-            format_line("shell", self.shell.as_deref()),
+            format_line("client_location", self.client_location.as_deref()),
             footer,
         );
         append_complete_line(
             &mut lines,
-            format_line("terminal", self.terminal.as_deref()),
+            format_line("daemon_location", self.daemon_location.as_deref()),
             footer,
         );
         lines.push(footer.to_owned());
@@ -371,10 +371,6 @@ mod tests {
             local_offset_minutes: Some(480),
             platform: "windows".to_owned(),
             architecture: "x86_64".to_owned(),
-            shell: Some(
-                "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".to_owned(),
-            ),
-            terminal: Some("WindowsTerminal".to_owned()),
             session_id: Some("session-session-env-fixture".to_owned()),
             origin_channel: Some("desktop".to_owned()),
             session_destination: Some("workbench-1".to_owned()),
@@ -392,6 +388,8 @@ mod tests {
             ],
             voice_mode: false,
             app_mode: false,
+            client_location: Some("上海市静安区南京西路街道南京西路附近".to_owned()),
+            daemon_location: Some("上海市浦东新区陆家嘴街道世纪大道88号".to_owned()),
         }
     }
 
@@ -402,16 +400,18 @@ mod tests {
         assert!(message.cache_excluded);
         assert!(message.content.starts_with("<environment-context>"));
         assert!(message.content.contains("platform: windows"));
+        assert!(!message.content.contains("shell:"));
+        assert!(!message.content.contains("terminal:"));
         assert!(message.content.len() <= 4_096);
     }
 
     #[test]
     fn control_characters_and_long_values_are_sanitized() {
         let mut value = context();
-        value.shell = Some(format!("bad\n{}", "x".repeat(300)));
+        value.client_location = Some(format!("bad\n{}", "x".repeat(300)));
         let rendered = value.render();
         assert!(rendered.len() <= 4_096);
-        assert!(rendered.contains("shell: bad "));
+        assert!(rendered.contains("client_location: bad "));
         assert!(!rendered.contains("bad\n"));
         assert!(rendered.ends_with("</environment-context>"));
         assert!(rendered.contains("origin_channel: desktop"));
@@ -419,9 +419,9 @@ mod tests {
         assert!(rendered.contains("notification_chat_id: oc_notify"));
     }
 
-    /// 子代理选型事实必须是纯字段行，并排在时间与 shell 之前。
+    /// 子代理选型事实必须是纯字段行，并排在地理位置之前。
     #[test]
-    fn subagent_selection_facts_precede_time_and_shell() {
+    fn subagent_selection_facts_precede_locations() {
         let rendered = context().render();
         assert!(rendered.contains("delegatable_models: gpt-6-astra, claude-opus-5-5"));
         assert!(
@@ -436,8 +436,8 @@ mod tests {
         assert!(!rendered.contains("spawn_agent"));
         assert!(!rendered.contains("delegate_to_fast"));
         let models = rendered.find("delegatable_models:").unwrap();
-        let shell = rendered.find("shell:").unwrap();
-        assert!(models < shell);
+        let client_loc = rendered.find("client_location:").unwrap();
+        assert!(models < client_loc);
     }
 
     /// 时刻事实必须与稳定事实分开：它每轮都变，混在同一块里会让整块失效。
@@ -531,18 +531,21 @@ mod tests {
         value.local_time = None;
         value.timezone_name = None;
         value.local_offset_minutes = None;
-        value.shell = None;
-        value.terminal = None;
         value.origin_channel = None;
         value.session_destination = None;
         value.session_workspace = None;
         value.notification_chat_id = None;
         value.delegatable_models = Vec::new();
         value.reasoning_effort_tiers = Vec::new();
+        value.client_location = None;
+        value.daemon_location = None;
         let rendered = value.render();
         assert!(!rendered.contains("origin_channel:"));
         assert!(!rendered.contains("local_time:"));
         assert!(!rendered.contains("shell:"));
+        assert!(!rendered.contains("terminal:"));
+        assert!(!rendered.contains("client_location:"));
+        assert!(!rendered.contains("daemon_location:"));
         assert!(!rendered.contains("delegatable_models:"));
         assert!(!rendered.contains("reasoning_effort_tiers:"));
     }
@@ -550,14 +553,14 @@ mod tests {
     #[test]
     fn realistic_windows_environment_keeps_all_complete_blocks_under_budget() {
         let mut value = context();
-        value.shell = Some(format!("C:\\{}\\powershell.exe", "a".repeat(240)));
-        value.terminal = Some(format!("WindowsTerminal-{}", "x".repeat(96)));
+        value.client_location = Some(format!("上海市浦东新区{}", "路".repeat(40)));
+        value.daemon_location = Some(format!("北京市朝阳区{}", "街".repeat(40)));
         value.timezone_name = Some(format!("Asia/Shanghai-{}", "中".repeat(16)));
         let rendered = value.render();
 
         assert!(rendered.len() <= 4_096);
-        assert!(rendered.contains("shell: C:\\"));
-        assert!(rendered.contains("terminal: WindowsTerminal-"));
+        assert!(rendered.contains("client_location: 上海市浦东新区"));
+        assert!(rendered.contains("daemon_location: 北京市朝阳区"));
         assert!(rendered.ends_with("</environment-context>"));
         // 时区属于时刻事实，随时刻块一起走，不再挤占环境块预算。
         assert!(
@@ -576,8 +579,6 @@ mod tests {
             local_offset_minutes: Some(480),
             platform: "linux".to_owned(),
             architecture: "x86_64".to_owned(),
-            shell: Some("/bin/bash".to_owned()),
-            terminal: Some("xterm-256color".to_owned()),
             session_id: None,
             origin_channel: None,
             session_destination: None,
@@ -587,23 +588,27 @@ mod tests {
             reasoning_effort_tiers: Vec::new(),
             voice_mode: false,
             app_mode: false,
+            client_location: None,
+            daemon_location: Some("杭州市西湖区文三路".to_owned()),
         };
         let rendered = value.render();
 
         assert!(rendered.len() <= 4_096);
         assert!(rendered.contains("platform: linux"));
-        assert!(rendered.contains("shell: /bin/bash"));
-        assert!(rendered.contains("terminal: xterm-256color"));
+        assert!(rendered.contains("daemon_location: 杭州市西湖区文三路"));
+        assert!(!rendered.contains("client_location:"));
+        assert!(!rendered.contains("shell:"));
+        assert!(!rendered.contains("terminal:"));
         assert!(rendered.ends_with("</environment-context>"));
     }
 
     #[test]
     fn oversized_environment_value_is_removed_as_a_whole_block() {
         let mut value = context();
-        value.shell = Some("x".repeat(1_025));
+        value.client_location = Some("x".repeat(1_025));
         let rendered = value.render();
 
-        assert!(!rendered.contains("shell:"));
+        assert!(!rendered.contains("client_location:"));
         assert!(!rendered.contains(&"x".repeat(128)));
         assert!(rendered.ends_with("</environment-context>"));
     }
@@ -648,7 +653,7 @@ mod tests {
         ctx.delegatable_models = (0..120)
             .map(|index| format!("very-long-model-identifier-for-budget-pressure-{index:03}"))
             .collect();
-        ctx.shell = Some(format!("C:\\{}\\pwsh.exe", "segment\\".repeat(80)));
+        ctx.client_location = Some("街道".repeat(200));
         let rendered = ctx.render();
         assert!(rendered.len() <= 4_096);
         assert!(rendered.contains(&axon_prompts::render_voice_mode_environment_hint()));

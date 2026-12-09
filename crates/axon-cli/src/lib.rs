@@ -38,6 +38,9 @@ mod gateway_key_commands;
 mod goal_http_adapter;
 mod interactive_tui;
 pub mod keys_http_adapter;
+pub(crate) mod location_cache;
+pub(crate) mod location_http_adapter;
+pub(crate) mod location_service;
 #[path = "commands/lsp.rs"]
 mod lsp_commands;
 #[path = "args/management_args.rs"]

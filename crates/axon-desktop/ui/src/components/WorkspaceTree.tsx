@@ -1,35 +1,39 @@
 import React, { useMemo, useState } from 'react';
 import { FolderIcon, IconNewChat } from '@axon/ui-core/icons';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
-import type { GroupMode } from '@axon/ui-core/components/ViewOptionsMenu';
+import type { GroupMode, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
+import {
+  buildWorkspaceTree,
+  flattenWorkspaces,
+  groupSessionsByStatus,
+  type SessionStatusBucket,
+  type SessionStatusGroup,
+  type StatusSessionEntry,
+} from '@axon/ui-core/sessionGrouping';
 import { EmptyState, Text } from '@axon/ui-core/components/ui/surfaces';
-import { SessionRow, ROW_TEXT_INDENT, WorkspaceRow } from './SidebarRows';
+import { ROW_TEXT_INDENT, SessionRow, StatusGroupRow, WorkspaceRow } from './SidebarRows';
 
 /*
- * 工作区与会话列表：同一份真实数据按三种分组方式呈现。
+ * 工作区与会话列表：同一份真实数据按四种分组方式呈现。
  * - 按工作区：工作区作为同级分组，可折叠；
  * - 按工作区树：路径互为祖先的工作区嵌套显示，子级缩进；
+ * - 按状态：跨工作区按「活跃 / 待回复 / 已结束」三组可折叠展示；
  * - 单列表：不显示工作区分组，全部会话平铺成一张列表。
  * 一条车道就是一个真实 Axon 会话目录，标题与时间都来自磁盘真实数据。
  *
- * 行的几何与三态在 `SidebarRows` 里只有一份实现；这里只负责分组、拖拽与分页。
+ * 行的几何与三态在 `SidebarRows` 里只有一份实现；这里只负责分组、拖拽与渐进分批展开。
  */
 
-/** 折叠态下每个工作区最多直接展示的车道条数。 */
+/** 折叠态下每个分组最初直接展示的车道条数。 */
 const COLLAPSED_SESSION_LIMIT = 5;
+/** 单列表最初展示的车道条数，避免超长会话列表一次性全量挂载 DOM。 */
+const FLAT_INITIAL_LIMIT = 20;
+/** 每次点击「展开更多」追加挂载的条数步长。 */
+const PAGE_STEP = 20;
 
-/** 去掉末尾分隔符，便于做路径前缀比较。 */
-function trimSeparators(path: string): string {
-  return path.replace(/[/\\]+$/, '');
-}
-
-/** 判断 candidate 是否为 ancestor 的后代目录。 */
-function isDescendant(candidate: string, ancestor: string): boolean {
-  const parent = trimSeparators(ancestor);
-  const child = trimSeparators(candidate);
-  if (parent.length === 0 || parent === child) return false;
-  return child.startsWith(`${parent}/`) || child.startsWith(`${parent}\\`);
-}
+const EMPTY_CHILDREN = new Map<string, WorkspaceItem[]>();
+const EMPTY_STATUS_GROUPS: SessionStatusGroup[] = [];
+const EMPTY_FLAT_ENTRIES: StatusSessionEntry[] = [];
 
 /** 读取工作区期间的骨架：与真实行同轴同高，探测完成后不会整块跳动。 */
 const TreeSkeleton: React.FC<{ rows?: number }> = ({ rows = 4 }) => (
@@ -52,7 +56,9 @@ const TreeSkeleton: React.FC<{ rows?: number }> = ({ rows = 4 }) => (
 interface WorkspaceTreeProps {
   /** 分组方式。 */
   groupBy: GroupMode;
-  /** 真实工作区列表；单列表模式下只取其中的车道。 */
+  /** 排序方式；按状态分组时保持与视图菜单一致的排序口径。 */
+  orderBy?: OrderMode;
+  /** 真实工作区列表；按状态与单列表模式下汇总其中的车道。 */
   workspaces: WorkspaceItem[];
   /** 当前选中车道标识。 */
   activeSessionId: string;
@@ -89,6 +95,7 @@ interface WorkspaceTreeProps {
 
 export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
   groupBy,
+  orderBy = 'updated',
   workspaces,
   activeSessionId,
   sessionMarks,
@@ -104,7 +111,8 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
   onCreateSession,
   onRemoveWorkspace,
 }) => {
-  const [expandedAll, setExpandedAll] = useState<Record<string, boolean>>({});
+  const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
+  const [statusExpanded, setStatusExpanded] = useState<Partial<Record<SessionStatusBucket, boolean>>>({});
   /** 正在拖拽的车道及其所属工作区。 */
   const [drag, setDrag] = useState<{ workspaceId: string; sessionId: string } | null>(null);
   /** 当前落点。 */
@@ -127,37 +135,125 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
   };
 
   /** 树形分组的父子关系：父级取路径上最长的已登记祖先。 */
-  const tree = useMemo(() => {
-    if (groupBy !== 'workspaceTree') {
-      return { children: new Map<string, WorkspaceItem[]>(), roots: workspaces };
-    }
-    const children = new Map<string, WorkspaceItem[]>();
-    const roots: WorkspaceItem[] = [];
-    for (const workspace of workspaces) {
-      const parent = workspaces
-        .filter((candidate) => isDescendant(workspace.path, candidate.path))
-        .sort((left, right) => right.path.length - left.path.length)[0];
-      if (parent === undefined) {
-        roots.push(workspace);
-        continue;
-      }
-      const bucket = children.get(parent.id) ?? [];
-      bucket.push(workspace);
-      children.set(parent.id, bucket);
-    }
-    return { children, roots };
-  }, [groupBy, workspaces]);
+  const tree = useMemo(
+    () =>
+      groupBy === 'workspaceTree'
+        ? buildWorkspaceTree(workspaces)
+        : { children: EMPTY_CHILDREN, roots: workspaces },
+    [groupBy, workspaces],
+  );
 
-  const sessionsOf = (workspace: WorkspaceItem): SessionItem[] =>
-    expandedAll[workspace.id] === true
-      ? workspace.sessions
-      : workspace.sessions.slice(0, COLLAPSED_SESSION_LIMIT);
+  const statusGroups = useMemo(
+    () =>
+      groupBy === 'status'
+        ? groupSessionsByStatus(workspaces, { sessionMarks, liveRunningSessionId, orderBy })
+        : EMPTY_STATUS_GROUPS,
+    [groupBy, workspaces, sessionMarks, liveRunningSessionId, orderBy],
+  );
+
+  const flatEntries = useMemo(
+    () => (groupBy === 'flat' ? flattenWorkspaces(workspaces, orderBy) : EMPTY_FLAT_ENTRIES),
+    [groupBy, workspaces, orderBy],
+  );
+
+  const renderSessionRow = (
+    workspace: WorkspaceItem,
+    session: SessionItem,
+    options?: { draggable?: boolean; showWorkspace?: boolean },
+  ) => {
+    const draggable = options?.draggable === true;
+    const showWorkspace = options?.showWorkspace === true;
+    return (
+      <SessionRow
+        key={session.id}
+        session={session}
+        selected={session.id === activeSessionId}
+        activity={sessionMarks?.[session.id]}
+        workspaceName={showWorkspace ? workspace.name : undefined}
+        onSelect={() => onSelectSession(workspace.id, session.id)}
+        onTogglePin={() => onTogglePin(session)}
+        onToggleArchive={() => onToggleArchive(session)}
+        onRename={(title) => onRenameSession(session.id, title)}
+        onDragStart={() => {
+          if (draggable) setDrag({ workspaceId: workspace.id, sessionId: session.id });
+          else setDrag(null);
+        }}
+        onDragOver={(half) => {
+          if (draggable) setDropAt({ sessionId: session.id, half });
+        }}
+        onDrop={() => {
+          if (!draggable) return;
+          applyDrop(workspace, session.id, dropAt?.half ?? 'before');
+          setDrag(null);
+          setDropAt(null);
+        }}
+        onDragEnd={() => {
+          setDrag(null);
+          setDropAt(null);
+        }}
+        dragging={draggable && drag?.sessionId === session.id}
+        liveRunning={session.id === liveRunningSessionId}
+        dropHint={
+          draggable && dropAt?.sessionId === session.id && drag !== null && drag.sessionId !== session.id
+            ? dropAt.half
+            : 'none'
+        }
+      />
+    );
+  };
+
+  const renderPaginationControls = (key: string, totalCount: number, initialLimit: number) => {
+    const limit = visibleLimits[key] ?? initialLimit;
+    const hiddenCount = Math.max(0, totalCount - limit);
+    const expanded = limit > initialLimit && totalCount > initialLimit;
+    if (hiddenCount === 0 && !expanded) return null;
+
+    return (
+      <div className={`flex items-center gap-3 py-1 ${ROW_TEXT_INDENT}`}>
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setVisibleLimits((previous) => ({
+                ...previous,
+                [key]: (previous[key] ?? initialLimit) + PAGE_STEP,
+              }));
+            }}
+            className="text-left"
+          >
+            <Text tone="tertiary" size="meta" className="hover:text-text-primary">
+              {hiddenCount <= PAGE_STEP
+                ? `展开其余 ${hiddenCount} 个会话`
+                : `展开更多 ${PAGE_STEP} 个（剩余 ${hiddenCount} 个）`}
+            </Text>
+          </button>
+        )}
+        {expanded && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setVisibleLimits((previous) => {
+                const next = { ...previous };
+                delete next[key];
+                return next;
+              });
+            }}
+            className="text-left"
+          >
+            <Text tone="tertiary" size="meta" className="hover:text-text-primary">
+              收起会话
+            </Text>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const renderSessions = (workspace: WorkspaceItem) => {
-    const sessions = sessionsOf(workspace);
-    const hiddenCount = workspace.sessions.length - sessions.length;
-    const showsAll = expandedAll[workspace.id] === true;
-    const canPaginate = workspace.sessions.length > COLLAPSED_SESSION_LIMIT;
+    const limit = visibleLimits[workspace.id] ?? COLLAPSED_SESSION_LIMIT;
+    const sessions = workspace.sessions.slice(0, limit);
 
     return (
       <div className="space-y-0.5 pb-1">
@@ -166,55 +262,10 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
             暂无会话
           </Text>
         ) : (
-          sessions.map((session) => (
-            <SessionRow
-              key={session.id}
-              session={session}
-              selected={session.id === activeSessionId}
-              activity={sessionMarks?.[session.id]}
-              onSelect={() => onSelectSession(workspace.id, session.id)}
-              onTogglePin={() => onTogglePin(session)}
-              onToggleArchive={() => onToggleArchive(session)}
-              onRename={(title) => onRenameSession(session.id, title)}
-              onDragStart={() => setDrag({ workspaceId: workspace.id, sessionId: session.id })}
-              onDragOver={(half) => setDropAt({ sessionId: session.id, half })}
-              onDrop={() => {
-                applyDrop(workspace, session.id, dropAt?.half ?? 'before');
-                setDrag(null);
-                setDropAt(null);
-              }}
-              onDragEnd={() => {
-                setDrag(null);
-                setDropAt(null);
-              }}
-              dragging={drag?.sessionId === session.id}
-              liveRunning={session.id === liveRunningSessionId}
-              dropHint={
-                dropAt?.sessionId === session.id && drag !== null && drag.sessionId !== session.id
-                  ? dropAt.half
-                  : 'none'
-              }
-            />
-          ))
+          sessions.map((session) => renderSessionRow(workspace, session, { draggable: true }))
         )}
 
-        {canPaginate && (hiddenCount > 0 || showsAll) && (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setExpandedAll((previous) => ({
-                ...previous,
-                [workspace.id]: previous[workspace.id] !== true,
-              }));
-            }}
-            className={`w-full py-1 text-left ${ROW_TEXT_INDENT}`}
-          >
-            <Text tone="tertiary" size="meta" className="hover:text-text-primary">
-              {showsAll ? '收起会话' : `展开其余 ${hiddenCount} 个会话`}
-            </Text>
-          </button>
-        )}
+        {renderPaginationControls(workspace.id, workspace.sessions.length, COLLAPSED_SESSION_LIMIT)}
       </div>
     );
   };
@@ -256,10 +307,64 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
     );
   }
 
-  // 单列表：不出现工作区分组，全部会话平铺成一张列表。
+  // 按状态：活跃 / 待回复 / 已结束三组可折叠展示。
+  if (groupBy === 'status') {
+    const totalCount = statusGroups.reduce((sum, group) => sum + group.entries.length, 0);
+    if (totalCount === 0) {
+      return (
+        <EmptyState
+          icon={<IconNewChat size={20} />}
+          title="还没有会话"
+          description="在工作区下新建会话，这里会按会话状态分组展示。"
+        />
+      );
+    }
+    return (
+      <div className="space-y-0.5">
+        {statusGroups.map((group) => {
+          const isExpanded = statusExpanded[group.id] ?? group.entries.length > 0;
+          const pageKey = `status:${group.id}`;
+          const limit = visibleLimits[pageKey] ?? COLLAPSED_SESSION_LIMIT;
+          const shown = group.entries.slice(0, limit);
+
+          return (
+            <div key={group.id} className="space-y-0.5">
+              <StatusGroupRow
+                id={group.id}
+                label={group.label}
+                count={group.entries.length}
+                expanded={isExpanded}
+                onToggle={() =>
+                  setStatusExpanded((previous) => ({
+                    ...previous,
+                    [group.id]: !isExpanded,
+                  }))
+                }
+              />
+              {isExpanded && (
+                <div className="space-y-0.5 pb-1">
+                  {shown.length === 0 ? (
+                    <Text tone="tertiary" size="meta" className={`block ${ROW_TEXT_INDENT} py-1`}>
+                      {group.emptyLabel}
+                    </Text>
+                  ) : (
+                    shown.map(({ workspace, session }) =>
+                      renderSessionRow(workspace, session, { showWorkspace: true }),
+                    )
+                  )}
+                  {renderPaginationControls(pageKey, group.entries.length, COLLAPSED_SESSION_LIMIT)}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // 单列表：不出现工作区分组，全部会话平铺成一张列表（分批挂载防超长列表卡顿）。
   if (groupBy === 'flat') {
-    const all = workspaces.flatMap((workspace) => workspace.sessions);
-    if (all.length === 0) {
+    if (flatEntries.length === 0) {
       return (
         <EmptyState
           icon={<IconNewChat size={20} />}
@@ -268,31 +373,14 @@ export const WorkspaceTree: React.FC<WorkspaceTreeProps> = ({
         />
       );
     }
+    const flatLimit = visibleLimits['flat'] ?? FLAT_INITIAL_LIMIT;
+    const shownFlat = flatEntries.slice(0, flatLimit);
     return (
       <div className="space-y-0.5">
-        {all.map((session) => {
-          const owner = workspaces.find((workspace) =>
-            workspace.sessions.some((entry) => entry.id === session.id),
-          );
-          return (
-            <SessionRow
-              key={session.id}
-              session={session}
-              selected={session.id === activeSessionId}
-              onSelect={() => onSelectSession(owner?.id ?? '', session.id)}
-              onTogglePin={() => onTogglePin(session)}
-              onToggleArchive={() => onToggleArchive(session)}
-              onRename={(title) => onRenameSession(session.id, title)}
-              onDragStart={() => setDrag(null)}
-              onDragOver={() => undefined}
-              onDrop={() => undefined}
-              onDragEnd={() => undefined}
-              dragging={false}
-              liveRunning={session.id === liveRunningSessionId}
-              dropHint="none"
-            />
-          );
-        })}
+        {shownFlat.map(({ workspace, session }) =>
+          renderSessionRow(workspace, session, { showWorkspace: true }),
+        )}
+        {renderPaginationControls('flat', flatEntries.length, FLAT_INITIAL_LIMIT)}
       </div>
     );
   }

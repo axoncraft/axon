@@ -199,6 +199,11 @@ pub(super) fn interaction_transport_context(interaction: &InteractionRecord) -> 
     if let Some(reasoning_effort) = interaction.reasoning_effort.as_deref() {
         context["reasoningEffort"] = serde_json::Value::String(reasoning_effort.to_owned());
     }
+    if let Some(client_location) = interaction.client_location.as_ref()
+        && let Ok(encoded) = serde_json::to_value(client_location)
+    {
+        context["clientLocation"] = encoded;
+    }
     // 由投递项派生的主 turn 携带投递项 ID：渠道 egress 据此把正文留给持久收件箱
     // 投递，而不是直接出站，保证同一个投递项在所有渠道只投递一次；真实外部来源
     // 则保留 sourceMessageId 供渠道回帖。

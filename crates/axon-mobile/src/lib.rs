@@ -56,6 +56,10 @@ use commands::gateway_extra::{
     usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
     workspace_read_bytes, workspace_read_file, workspace_stat_path,
 };
+use commands::location::{
+    client_location_state, client_refresh_location, location_refresh_daemon, location_status,
+    location_test_provider, mobile_set_client_location_sample,
+};
 use commands::preferences::{
     desktop_preferences, desktop_remember_view, desktop_set_composer_model,
     desktop_set_composer_reasoning_effort, desktop_set_notifications,
@@ -302,6 +306,12 @@ pub fn run() {
             voice_tts,
             voice_microphone_status,
             voice_open_microphone_settings,
+            location_status,
+            location_refresh_daemon,
+            location_test_provider,
+            client_location_state,
+            client_refresh_location,
+            mobile_set_client_location_sample,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Axon 移动端失败");

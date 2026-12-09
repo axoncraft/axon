@@ -16,6 +16,7 @@ export interface IconProps extends React.SVGProps<SVGSVGElement> {
 }
 
 export { AxonLogo } from './brandLogo';
+export { MapPinIcon } from './locationIcon';
 
 // 新会话：对话气泡加号
 export const IconNewChat: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
@@ -687,7 +688,6 @@ export const CameraIcon: React.FC<IconProps> = ({ size = 16, className = '', ...
     <circle cx="8" cy="9.1" r="2.5" stroke="currentColor" />
   </svg>
 );
-
 // 相册：画框、太阳与两段山脊线
 export const ImageIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} {...props}>

@@ -641,7 +641,7 @@ fn prewarm_failure_does_not_lock_cooldown() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("config.toml");
     let cfg =
-        sample_config_with_protocol("openai-chatcompletions", format!("http://{dead_addr}/v1"));
+        sample_config_with_protocol("openai-chatcompletions", format!("https://{dead_addr}/v1"));
     std::fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
 
     let brain = CliVoiceFrontBrain::new(cfg_path, cfg);

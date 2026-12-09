@@ -34,6 +34,29 @@ pub fn submit_message(
     model: Option<&str>,
     reasoning_effort: Option<&str>,
 ) -> Result<SubmissionReceipt, String> {
+    submit_message_with_location(
+        workspace_id,
+        session_id,
+        destination,
+        content,
+        attachments,
+        model,
+        reasoning_effort,
+        None,
+    )
+}
+
+/// 提交一条用户消息并按需附带客户端位置采样。
+pub fn submit_message_with_location(
+    workspace_id: &str,
+    session_id: Option<&str>,
+    destination: &str,
+    content: &str,
+    attachments: &[String],
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    client_location: Option<crate::location::ClientLocationSubmission>,
+) -> Result<SubmissionReceipt, String> {
     let content = content.trim();
     if content.is_empty() && attachments.is_empty() {
         return Err("消息内容不能为空".to_string());
@@ -73,6 +96,7 @@ pub fn submit_message(
             attachments,
             model,
             reasoning_effort,
+            client_location,
         },
     );
     let payload =
@@ -90,6 +114,7 @@ pub(crate) struct SubmissionInput<'a> {
     pub attachments: &'a [String],
     pub model: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
+    pub client_location: Option<crate::location::ClientLocationSubmission>,
 }
 
 /// 根据客户端身份构造网关事件提交信封。
@@ -128,6 +153,7 @@ pub(crate) fn build_submission_envelope(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
+        client_location: input.client_location,
     }
 }
 
@@ -193,6 +219,7 @@ mod tests {
                 attachments: &[],
                 model: Some("fast_model"),
                 reasoning_effort: Some("high"),
+                client_location: None,
             },
         );
         assert_eq!(envelope.source_channel, "app");

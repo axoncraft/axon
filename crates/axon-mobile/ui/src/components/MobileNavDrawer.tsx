@@ -1,13 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import type { ProfileView } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls';
-import { Dropdown, MenuItem, MenuLabel } from '@axon/ui-core/components/ui/overlays';
-import { Banner, Chip, ListRow, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
-import type { ArchivedFilter } from '@axon/ui-core/components/ViewOptionsMenu';
+import { Banner, ListRow, Text } from '@axon/ui-core/components/ui/surfaces';
+import { ViewOptionsMenu, type ArchivedFilter } from '@axon/ui-core/components/ViewOptionsMenu';
+import { useGroupMode } from '@axon/ui-core/sessionGrouping';
 import { MobileBottomSheet } from './MobileBottomSheet';
 import { MobileProfileList } from './MobileProfileList';
+import { MobileSessionList, filterMobileWorkspaces } from './MobileSessionList';
 import { MobileUpdateHint } from './MobileUpdateHint';
 import { triggerHaptic } from '../layout/nativeBridge';
 import {
@@ -20,18 +21,12 @@ import {
   CloseIcon,
   DatabaseIcon,
   EditIcon,
-  FolderIcon,
   IconCompose,
-  MoreIcon,
   PinIcon,
-  PinFillIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
-  ViewFilterAllIcon,
-  ViewFilterHiddenIcon,
-  ViewFilterOnlyIcon,
 } from '@axon/ui-core/icons';
 
 export type MobileNavSection = 'chat' | 'automation' | 'goals' | 'memory' | 'usage' | 'settings';
@@ -52,6 +47,8 @@ export interface MobileNavDrawerProps {
   onClearSelection?: () => void;
   workspaces: WorkspaceItem[];
   selectedSessionId: string | null;
+  /** 当前界面上正在实时运行中的会话标识（用于补足快照刷新间隔）。 */
+  liveRunningSessionId?: string | null;
   onSelectSession: (workspace: WorkspaceItem, session: SessionItem) => void;
   onWorkspacesUpdated: (workspaces: WorkspaceItem[]) => void;
   onRefreshWorkspaces?: () => void;
@@ -66,7 +63,7 @@ const SECTION_ITEMS: Array<{ id: MobileNavSection; label: string; icon: React.Re
   { id: 'usage', label: '用量', icon: <ChartIcon size={15} /> },
 ];
 
-export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
+export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = React.memo(({
   profiles,
   activeProfileId,
   switchingId,
@@ -79,6 +76,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   onClearSelection,
   workspaces,
   selectedSessionId,
+  liveRunningSessionId = null,
   onSelectSession,
   onWorkspacesUpdated,
   onRefreshWorkspaces,
@@ -88,53 +86,71 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   const [renameText, setRenameText] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Record<string, boolean>>({});
   const [workspaceAction, setWorkspaceAction] = useState<WorkspaceItem | null>(null);
+  const [groupBy, setGroupBy] = useGroupMode();
   const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>('hide');
-  const longPressTimerRef = useRef<number | null>(null);
-  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
-  const longPressFiredRef = useRef(false);
 
-  const clearLongPress = (): void => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    longPressOriginRef.current = null;
-  };
+  const filteredWorkspaces = useMemo(
+    () => filterMobileWorkspaces(workspaces, archivedFilter, selectedSessionId),
+    [workspaces, archivedFilter, selectedSessionId],
+  );
 
-  React.useEffect(() => () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  }, []);
+  const totalVisibleSessions = useMemo(
+    () => filteredWorkspaces.reduce((sum, ws) => sum + ws.sessions.length, 0),
+    [filteredWorkspaces],
+  );
 
-  const openSessionSheet = (ws: WorkspaceItem, session: SessionItem): void => {
+  const sectionTitle =
+    groupBy === 'status'
+      ? `会话状态 (${totalVisibleSessions})`
+      : groupBy === 'flat'
+        ? `会话 (${totalVisibleSessions})`
+        : `工作区与会话 (${workspaces.length})`;
+
+  const openSessionSheet = useCallback((ws: WorkspaceItem, session: SessionItem): void => {
     triggerHaptic('long_press');
     setActionError(null);
     setRenameText(session.title);
     setActionTarget({ ws, session });
-  };
+  }, []);
 
-  const handleNewDraft = async (workspaceId: string): Promise<void> => {
-    setActionError(null);
-    setBusyAction(true);
-    try {
-      const updated = await ipc.createSessionDraft(workspaceId);
-      onWorkspacesUpdated(updated);
-      const nextWs = updated.find((w) => w.id === workspaceId);
-      const newest = nextWs?.sessions.find((s) => s.draft) ?? nextWs?.sessions[0];
-      if (nextWs !== undefined && newest !== undefined) {
-        onSelectSession(nextWs, newest);
+  const handleNewDraft = useCallback(
+    async (workspaceId: string): Promise<void> => {
+      setActionError(null);
+      setBusyAction(true);
+      try {
+        const updated = await ipc.createSessionDraft(workspaceId);
+        onWorkspacesUpdated(updated);
+        const nextWs = updated.find((w) => w.id === workspaceId);
+        const newest = nextWs?.sessions.find((s) => s.draft) ?? nextWs?.sessions[0];
+        if (nextWs !== undefined && newest !== undefined) {
+          onSelectSession(nextWs, newest);
+        }
+        onCloseDrawer?.();
+      } catch (caught: unknown) {
+        setActionError(caught instanceof Error ? caught.message : '新建会话草稿失败');
+      } finally {
+        setBusyAction(false);
       }
+    },
+    [onWorkspacesUpdated, onSelectSession, onCloseDrawer],
+  );
+
+  const handleSelectSessionFromList = useCallback(
+    (ws: WorkspaceItem, session: SessionItem): void => {
+      onSelectSession(ws, session);
+      onSelectSection('chat');
       onCloseDrawer?.();
-    } catch (caught: unknown) {
-      setActionError(caught instanceof Error ? caught.message : '新建会话草稿失败');
-    } finally {
-      setBusyAction(false);
-    }
-  };
+    },
+    [onSelectSession, onSelectSection, onCloseDrawer],
+  );
+
+  const handleNewDraftFromList = useCallback(
+    (workspaceId: string): void => {
+      void handleNewDraft(workspaceId);
+    },
+    [handleNewDraft],
+  );
 
   const handleRename = async (): Promise<void> => {
     if (actionTarget === null) return;
@@ -187,11 +203,11 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
       setBusyAction(false);
     }
   };
-  const openWorkspaceSheet = (ws: WorkspaceItem): void => {
+  const openWorkspaceSheet = useCallback((ws: WorkspaceItem): void => {
     triggerHaptic('long_press');
     setActionError(null);
     setWorkspaceAction(ws);
-  };
+  }, []);
 
   const handleRemoveWorkspace = async (): Promise<void> => {
     if (workspaceAction === null) return;
@@ -255,7 +271,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
         <div className="space-y-1.5">
           <div className="px-2 flex items-center justify-between gap-1">
             <Text tone="tertiary" size="micro" className="truncate">
-              工作区与会话 ({workspaces.length})
+              {sectionTitle}
             </Text>
             <div className="flex items-center gap-0.5 shrink-0">
               {onOpenSearch !== undefined && (
@@ -271,55 +287,16 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                   <SearchIcon size={13} />
                 </IconButton>
               )}
-              <Dropdown
-                align="end"
+              <ViewOptionsMenu
+                groupBy={groupBy}
+                archivedFilter={archivedFilter}
+                onGroupPick={setGroupBy}
+                onArchivedPick={setArchivedFilter}
+                triggerClassName="w-8 h-8"
+                iconSize={13}
+                highlightActive
                 closeOnSelect
-                menuClassName="min-w-[196px]"
-                trigger={({ toggle, open }) => (
-                  <IconButton
-                    label="筛选归档会话"
-                    className={`w-8 h-8 ${
-                      archivedFilter !== 'hide'
-                        ? 'bg-focus-soft text-text-link'
-                        : open
-                          ? 'bg-hover text-text-primary'
-                          : ''
-                    }`}
-                    onClick={toggle}
-                  >
-                    {archivedFilter === 'only' ? (
-                      <ViewFilterOnlyIcon size={13} />
-                    ) : archivedFilter === 'show' ? (
-                      <ViewFilterAllIcon size={13} />
-                    ) : (
-                      <ViewFilterHiddenIcon size={13} />
-                    )}
-                  </IconButton>
-                )}
-              >
-                <MenuLabel>筛选会话</MenuLabel>
-                <MenuItem
-                  selected={archivedFilter === 'hide'}
-                  icon={<ViewFilterHiddenIcon size={14} />}
-                  onSelect={() => setArchivedFilter('hide')}
-                >
-                  隐藏已归档
-                </MenuItem>
-                <MenuItem
-                  selected={archivedFilter === 'show'}
-                  icon={<ViewFilterAllIcon size={14} />}
-                  onSelect={() => setArchivedFilter('show')}
-                >
-                  全部对话（显示已归档）
-                </MenuItem>
-                <MenuItem
-                  selected={archivedFilter === 'only'}
-                  icon={<ViewFilterOnlyIcon size={14} />}
-                  onSelect={() => setArchivedFilter('only')}
-                >
-                  仅显示已归档
-                </MenuItem>
-              </Dropdown>
+              />
               {onRefreshWorkspaces !== undefined && (
                 <IconButton
                   label="刷新工作区与会话"
@@ -349,140 +326,18 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
           )}
         </div>
 
-        {workspaces.map((ws) => {
-          /*
-           * 列表只放「已经开始的会话」：
-           * 草稿是本地占位（`session_draft` 只写本机待办，不碰服务端），还没有任何消息，
-           * 不该占位，也不该抬高工作区后面的会话计数；发出首条消息后它被物化成真实会话才出现。
-           * 已物化的空会话（`pending`）只保留当前打开的那一条，与桌面端侧栏同一口径：
-           * 切走之后不再占位，不会留下一条点开也没内容的空会话。
-           */
-          const visibleSessions = ws.sessions.filter((item) => {
-            if (item.draft === true) return false;
-            if (item.pending && item.id !== selectedSessionId) return false;
-            if (archivedFilter === 'hide') return !item.archived;
-            if (archivedFilter === 'only') return item.archived;
-            return true;
-          });
-          const expanded = expandedWorkspaces[ws.id] === true;
-          const MAX_VISIBLE_SESSIONS = 6;
-          const shownSessions =
-            expanded || visibleSessions.length <= MAX_VISIBLE_SESSIONS
-              ? visibleSessions
-              : visibleSessions.slice(0, MAX_VISIBLE_SESSIONS);
-          const hiddenCount = visibleSessions.length - shownSessions.length;
-          return (
-            <div key={ws.id} className="space-y-1">
-              <div className="px-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <FolderIcon size={14} />
-                  <Text tone="tertiary" size="micro" className="truncate">
-                    {ws.name}
-                  </Text>
-                  <Text tone="tertiary" size="micro">
-                    ({visibleSessions.length})
-                  </Text>
-                </div>
-                <IconButton
-                  label={`管理工作区 ${ws.name}`}
-                  className="min-w-[44px] min-h-[44px]"
-                  disabled={busyAction}
-                  onClick={() => openWorkspaceSheet(ws)}
-                >
-                  <MoreIcon size={14} />
-                </IconButton>
-                <IconButton
-                  label={`在 ${ws.name} 新建会话`}
-                  className="min-w-[44px] min-h-[44px]"
-                  disabled={busyAction}
-                  onClick={() => void handleNewDraft(ws.id)}
-                >
-                  <PlusIcon size={14} />
-                </IconButton>
-              </div>
-              {shownSessions.length === 0 ? (
-                <Text tone="tertiary" size="micro" className="block px-3 py-1">
-                  {archivedFilter === 'only' ? '暂无已归档会话' : '暂无会话'}
-                </Text>
-              ) : (
-                shownSessions.map((session) => (
-                  <div key={session.id} className="flex items-center gap-1">
-                    <div
-                      className="flex-1 min-w-0"
-                      onPointerDown={(event) => {
-                        clearLongPress();
-                        longPressFiredRef.current = false;
-                        longPressOriginRef.current = { x: event.clientX, y: event.clientY };
-                        longPressTimerRef.current = window.setTimeout(() => {
-                          longPressTimerRef.current = null;
-                          longPressFiredRef.current = true;
-                          openSessionSheet(ws, session);
-                        }, 500);
-                      }}
-                      onPointerMove={(event) => {
-                        const origin = longPressOriginRef.current;
-                        if (origin === null) return;
-                        if (
-                          Math.abs(event.clientX - origin.x) > 8 ||
-                          Math.abs(event.clientY - origin.y) > 8
-                        ) {
-                          clearLongPress();
-                        }
-                      }}
-                      onPointerUp={clearLongPress}
-                      onPointerCancel={clearLongPress}
-                      onPointerLeave={clearLongPress}
-                    >
-                      <ListRow
-                        selected={selectedSessionId === session.id}
-                        className="w-full min-h-[44px]"
-                        onClick={() => {
-                          if (longPressFiredRef.current) {
-                            longPressFiredRef.current = false;
-                            return;
-                          }
-                          onSelectSession(ws, session);
-                          onSelectSection('chat');
-                          onCloseDrawer?.();
-                        }}
-                      >
-                        <StateDot state={session.running ? 'ongoing' : 'idle'} />
-                        <Text
-                          size="sm"
-                          tone={session.archived ? 'secondary' : 'primary'}
-                          className="flex-1 min-w-0 truncate"
-                        >
-                          {session.title}
-                        </Text>
-                        {session.archived && <Chip className="shrink-0">已归档</Chip>}
-                        {session.pinned && <PinFillIcon size={12} />}
-                      </ListRow>
-                    </div>
-                    <IconButton
-                      label={`管理会话 ${session.title}`}
-                      className="min-w-[44px] min-h-[44px] shrink-0"
-                      onClick={() => openSessionSheet(ws, session)}
-                    >
-                      <MoreIcon size={14} />
-                    </IconButton>
-                  </div>
-                ))
-              )}
-              {(hiddenCount > 0 || (expanded && visibleSessions.length > MAX_VISIBLE_SESSIONS)) && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="w-full min-h-[36px] text-text-tertiary"
-                  onClick={() =>
-                    setExpandedWorkspaces((prev) => ({ ...prev, [ws.id]: !expanded }))
-                  }
-                >
-                  {expanded ? '收起会话' : `展开其余 ${hiddenCount} 个会话`}
-                </Button>
-              )}
-            </div>
-          );
-        })}
+        <MobileSessionList
+          groupBy={groupBy}
+          archivedFilter={archivedFilter}
+          workspaces={filteredWorkspaces}
+          selectedSessionId={selectedSessionId}
+          liveRunningSessionId={liveRunningSessionId}
+          busyAction={busyAction}
+          onSelectSession={handleSelectSessionFromList}
+          onOpenSessionSheet={openSessionSheet}
+          onOpenWorkspaceSheet={openWorkspaceSheet}
+          onNewDraft={handleNewDraftFromList}
+        />
 
         <div className="space-y-1.5 pt-2 hairline-t border-border-hairline">
           <div className="px-2 flex items-center justify-between">
@@ -599,4 +454,4 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
       </MobileBottomSheet>
     </div>
   );
-};
+});

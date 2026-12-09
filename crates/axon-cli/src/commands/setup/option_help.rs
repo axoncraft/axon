@@ -6,6 +6,7 @@ pub(super) fn key_detail(key: &str) -> Option<&'static str> {
         .or_else(|| memory_key_detail(key))
         .or_else(|| remote_key_detail(key))
         .or_else(|| voice_key_detail(key))
+        .or_else(|| location_key_detail(key))
         .or_else(|| tui_key_detail(key))
 }
 
@@ -73,6 +74,16 @@ fn voice_key_detail(key: &str) -> Option<&'static str> {
         "voice.front_model" => {
             Some("语音双脑前台快答模型别名或模型 ID；留空自动回退 agent.default_model。")
         }
+        _ => None,
+    }
+}
+
+fn location_key_detail(key: &str) -> Option<&'static str> {
+    match key {
+        "location.enabled" => Some("开启后仅在发消息时附带位置，默认关闭。"),
+        "location.provider" => Some("用于把定位坐标解析为街道地址的地图服务。"),
+        "location.amap_api_key_env" => Some("存放高德开放平台密钥的环境变量名。"),
+        "location.tencent_api_key_env" => Some("存放腾讯位置服务密钥的环境变量名。"),
         _ => None,
     }
 }
@@ -147,6 +158,8 @@ pub(super) fn option_detail(context: &str, value: &str) -> Option<&'static str> 
         ("remote.push.default_privacy_mode", "summary") => {
             Some("简短摘要：附带截断后的结果或提问摘要，适合私人设备")
         }
+        ("location.provider", "tencent") => Some("腾讯位置服务"),
+        ("location.provider", "amap") => Some("高德开放平台"),
         _ => None,
     }
 }

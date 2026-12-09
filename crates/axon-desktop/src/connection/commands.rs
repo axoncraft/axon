@@ -90,6 +90,7 @@ pub fn connection_switch_profile(
     }
     let previous = runtime().active_profile_id();
     runtime().activate_profile(&id)?;
+    crate::location::invalidate_status_cache();
     crate::conversation::stream::shared().close();
     if let Err(reason) = relaunch::spawn_relay(std::process::id()) {
         if let Some(previous) = previous {

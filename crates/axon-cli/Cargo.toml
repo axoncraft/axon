@@ -24,6 +24,7 @@ axon-turn-view = { path = "../axon-turn-view" }
 axon-domain = { path = "../axon-domain" }
 axon-daemon = { path = "../axon-daemon" }
 axon-env = { path = "../axon-env" }
+axon-geolocation = { path = "../axon-geolocation", features = ["native", "reverse-geocode"] }
 axon-persona = { path = "../axon-persona" }
 axon-fs-walk = { path = "../axon-fs-walk" }
 axon-jsonl = { path = "../axon-jsonl" }

@@ -78,6 +78,10 @@ const ROUTE_LIMITS: &[RouteLimit] = &[
     route("POST", "/api/v1/mobile/push/register", 8 * 1024),
     route("POST", "/api/v1/mobile/push/unregister", KEY_BODY_LIMIT),
     route("POST", "/api/v1/mobile/push/test", KEY_BODY_LIMIT),
+    route("GET", "/api/v1/location/status", NO_BODY_LIMIT),
+    route("POST", "/api/v1/location/refresh", KEY_BODY_LIMIT),
+    route("POST", "/api/v1/location/test", KEY_BODY_LIMIT),
+    route("POST", "/api/v1/location/resolve", KEY_BODY_LIMIT),
     // 会话级固定接口：快照是纯读，收口只带一个交互标识。
     route(
         "GET",

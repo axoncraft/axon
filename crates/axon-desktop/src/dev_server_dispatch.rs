@@ -497,19 +497,25 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         "pricing_recalculate" => Ok(crate::pricing::pricing_recalculate()?),
         "pricing_auto_sync" => Ok(crate::pricing::pricing_auto_sync()?),
         "pricing_set_auto_sync" => Ok(crate::pricing::pricing_set_auto_sync(as_bool("enabled")?)?),
-        "conversation_submit" => Ok(serde_json::to_value(conversation::submit::submit_message(
-            &as_str("workspaceId")?,
-            args.get("sessionId").and_then(Value::as_str),
-            &as_str("destination")?,
-            &as_str("content")?,
-            &args
-                .get("attachments")
-                .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
-                .unwrap_or_default(),
-            args.get("model").and_then(Value::as_str),
-            args.get("reasoningEffort").and_then(Value::as_str),
-        )?)
-        .map_err(stringify)?),
+        "conversation_submit" => {
+            let client_location = crate::location::capture_for_message_send();
+            Ok(
+                serde_json::to_value(conversation::submit::submit_message_with_location(
+                    &as_str("workspaceId")?,
+                    args.get("sessionId").and_then(Value::as_str),
+                    &as_str("destination")?,
+                    &as_str("content")?,
+                    &args
+                        .get("attachments")
+                        .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+                        .unwrap_or_default(),
+                    args.get("model").and_then(Value::as_str),
+                    args.get("reasoningEffort").and_then(Value::as_str),
+                    client_location,
+                )?)
+                .map_err(stringify)?,
+            )
+        }
         "conversation_answer_question" => {
             let answers = args
                 .get("answers")
@@ -651,6 +657,9 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         )?)
         .map_err(stringify)?),
         other => {
+            if let Some(handled) = crate::location::dispatch_dev_command(other, args) {
+                return handled;
+            }
             if let Some(handled) = crate::updater::dispatch_dev_command(other, args) {
                 return handled;
             }

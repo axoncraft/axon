@@ -4,6 +4,7 @@ import {
   FolderIcon,
   IconPanelLeft,
   ListIcon,
+  PulseIcon,
   SearchIcon,
   ViewGroupTreeIcon,
   WorkspaceAddIcon,
@@ -86,6 +87,8 @@ export const SidebarSectionHeader: React.FC<SidebarSectionHeaderProps> = ({
           <span className={`${ROW_ICON_COLUMN} text-text-tertiary`}>
             {groupBy === 'flat' ? (
               <ListIcon size={14} />
+            ) : groupBy === 'status' ? (
+              <PulseIcon size={14} />
             ) : groupBy === 'workspaceTree' ? (
               <ViewGroupTreeIcon size={14} />
             ) : (

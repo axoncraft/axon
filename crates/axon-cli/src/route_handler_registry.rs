@@ -105,6 +105,11 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
             runtime_root.to_path_buf(),
             config_path.to_path_buf(),
         )),
+        // 地理位置开关、厂商测试与解析管理面。
+        Arc::new(crate::location_http_adapter::LocationHttpAdapter::new(
+            runtime_root.to_path_buf(),
+            config_path.to_path_buf(),
+        )),
         // 零配置内网穿透只读运行态。
         Arc::new(crate::tunnel_http_adapter::TunnelHttpAdapter::new(
             deps.tunnel_status.clone(),

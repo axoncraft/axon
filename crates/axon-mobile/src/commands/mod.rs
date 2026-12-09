@@ -10,6 +10,8 @@ pub mod connection;
 pub mod conversation;
 /// 移动端对话渲染、只读看板扩展与深链网关转发命令。
 pub mod gateway_extra;
+/// 移动端地理位置采集与状态查询命令。
+pub mod location;
 /// 移动端外观与视图偏好命令。
 pub mod preferences;
 /// 目标看板、记忆与用量统计只读命令。

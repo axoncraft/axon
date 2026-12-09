@@ -6,6 +6,7 @@ import {
   DatabaseIcon,
   GaugeIcon,
   GlobeIcon,
+  MapPinIcon,
   PriceTagIcon,
   PulseIcon,
   SettingsIcon,
@@ -14,7 +15,7 @@ import {
   ToolIcon,
   UserIcon,
 } from '../../icons';
-import type { SettingsSection } from '../../types';
+import type { ConfigKeySpec, SettingsSection } from '../../types';
 
 export interface SettingsSectionSpec {
   id: SettingsSection;
@@ -50,6 +51,14 @@ export const SETTINGS_SECTIONS: SettingsSectionSpec[] = [
     description: '设备与语音供应商',
     footer: '改动即时保存',
     icon: PulseIcon,
+    prefixes: [],
+  },
+  {
+    id: 'location',
+    label: '位置',
+    description: '定位开关与地图服务',
+    footer: '改动即时保存',
+    icon: MapPinIcon,
     prefixes: [],
   },
   {
@@ -157,6 +166,23 @@ export const PREFIX_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'remote',
   'memory',
 ]);
+
+/** 暂不在图形设置页展示的配置键（底层 config.toml 与服务端逻辑仍保留）。 */
+export const HIDDEN_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  'remote.push.relay_url',
+]);
+
+/** 按分区前缀筛选可见配置项，并过滤已隐藏键（桌面端与移动端共用）。 */
+export function filterSectionConfigSpecs(
+  specs: readonly ConfigKeySpec[],
+  section: SettingsSectionSpec,
+): ConfigKeySpec[] {
+  return specs.filter(
+    (item) =>
+      !HIDDEN_SETTINGS_KEYS.has(item.key) &&
+      section.prefixes.some((prefix) => item.key.startsWith(prefix)),
+  );
+}
 
 /** 把任意配置值转成界面可编辑的字符串。 */
 export function toEditableConfigString(value: unknown): string {

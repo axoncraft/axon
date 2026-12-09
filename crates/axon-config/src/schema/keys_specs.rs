@@ -1,4 +1,7 @@
-use crate::{ConfigKeySpec, ConfigValueKind, LOG_LEVEL_VALUES, REASONING_EFFORT_VALUES};
+use crate::{
+    ConfigKeySpec, ConfigValueKind, DEFAULT_AMAP_API_KEY_ENV, DEFAULT_LOCATION_PROVIDER,
+    DEFAULT_TENCENT_API_KEY_ENV, LOCATION_PROVIDERS, LOG_LEVEL_VALUES, REASONING_EFFORT_VALUES,
+};
 
 pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
     ConfigKeySpec {
@@ -190,5 +193,45 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         default_value: "空字符串",
         options: &[],
         depends_on: &[],
+    },
+    ConfigKeySpec {
+        key: "location.enabled",
+        kind: ConfigValueKind::Bool,
+        editable: true,
+        description: "开启位置感知（默认关闭）",
+        setup_module: "location",
+        default_value: "false",
+        options: &["true", "false"],
+        depends_on: &[],
+    },
+    ConfigKeySpec {
+        key: "location.provider",
+        kind: ConfigValueKind::String,
+        editable: true,
+        description: "地图服务商（tencent 或 amap）",
+        setup_module: "location",
+        default_value: DEFAULT_LOCATION_PROVIDER,
+        options: &LOCATION_PROVIDERS,
+        depends_on: &["location.enabled"],
+    },
+    ConfigKeySpec {
+        key: "location.amap_api_key_env",
+        kind: ConfigValueKind::String,
+        editable: true,
+        description: "高德密钥环境变量名",
+        setup_module: "location",
+        default_value: DEFAULT_AMAP_API_KEY_ENV,
+        options: &[],
+        depends_on: &["location.provider"],
+    },
+    ConfigKeySpec {
+        key: "location.tencent_api_key_env",
+        kind: ConfigValueKind::String,
+        editable: true,
+        description: "腾讯密钥环境变量名",
+        setup_module: "location",
+        default_value: DEFAULT_TENCENT_API_KEY_ENV,
+        options: &[],
+        depends_on: &["location.provider"],
     },
 ];

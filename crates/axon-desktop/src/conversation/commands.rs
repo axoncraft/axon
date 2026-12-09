@@ -35,7 +35,8 @@ pub fn conversation_submit(
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<SubmissionReceipt, String> {
-    submit::submit_message(
+    let client_location = crate::location::capture_for_message_send();
+    submit::submit_message_with_location(
         &workspace_id,
         session_id.as_deref(),
         &destination,
@@ -43,6 +44,7 @@ pub fn conversation_submit(
         attachments.as_deref().unwrap_or_default(),
         model.as_deref(),
         reasoning_effort.as_deref(),
+        client_location,
     )
 }
 

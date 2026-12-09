@@ -177,6 +177,7 @@ pub(in crate::infrastructure::gateway_http) fn voice_envelope(
         model: request.model.clone(),
         reasoning_effort: request.reasoning_effort.clone(),
         voice: true,
+        client_location: None,
     }
 }
 

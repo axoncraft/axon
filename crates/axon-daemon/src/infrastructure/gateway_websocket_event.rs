@@ -48,6 +48,7 @@ impl WsEventRequest {
             model: self.model,
             reasoning_effort: self.reasoning_effort,
             voice: false,
+            client_location: None,
         }
     }
 }

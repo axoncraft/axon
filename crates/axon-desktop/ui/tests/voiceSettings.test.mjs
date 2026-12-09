@@ -393,9 +393,7 @@ test('TTS 语气标签解析支持「标签：含义」、多分隔符去重与�
   assert.deepEqual(submitted.models[1].toneTags, []);
 });
 
-test('VoiceRecognitionSettings 文案口语化且兼顾移动端阅读', () => {
-  const forbiddenTerms = ['前脑', '双脑', '直投', '服务端', '采集端', '神经降噪', '阈值'];
-
+test('VoiceRecognitionSettings 默认折叠且标题为「语音识别设置」', () => {
   for (const compact of [false, true]) {
     const html = renderToStaticMarkup(
       React.createElement(VoiceRecognitionSettings, {
@@ -408,6 +406,39 @@ test('VoiceRecognitionSettings 文案口语化且兼顾移动端阅读', () => {
       }),
     );
 
+    assert.ok(html.includes('语音识别设置'));
+    assert.ok(html.includes('已自动识别项目术语，可按需微调'));
+    assert.ok(html.includes('aria-expanded="false"'));
+    assert.ok(html.includes('展开'));
+    assert.equal(html.includes('识别优化'), false);
+    assert.equal(html.includes('智能纠错'), false);
+    assert.equal(html.includes('深度降噪'), false);
+    assert.equal(html.includes('停顿断句（ms）'), false);
+    assert.equal(html.includes('自定义热词'), false);
+  }
+});
+
+test('VoiceRecognitionSettings 展开后文案口语化、设置项缩进分层且兼顾移动端阅读', () => {
+  const forbiddenTerms = ['前脑', '双脑', '直投', '服务端', '采集端', '神经降噪', '阈值'];
+
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(
+      React.createElement(VoiceRecognitionSettings, {
+        asrCorrection: true,
+        uplinkDenoise: false,
+        endSilenceMs: 1100,
+        hotWords: [],
+        compact,
+        defaultOpen: true,
+        onSavePatch: () => undefined,
+      }),
+    );
+
+    assert.ok(html.includes('语音识别设置'));
+    assert.ok(html.includes('aria-expanded="true"'));
+    assert.ok(html.includes('收起'));
+    assert.ok(html.includes('border-l-2 border-border'));
+    assert.ok(html.includes(compact ? 'ml-1 pl-3' : 'ml-2 pl-4'));
     assert.ok(html.includes('智能纠错'));
     assert.ok(html.includes('自动修正同音字和错别字'));
     assert.ok(html.includes('深度降噪'));

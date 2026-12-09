@@ -55,6 +55,17 @@ model = ""
 # 禁用的 Skill 名称集合；可选值：任意 Skill name 字符串；默认值：[]。
 disabled = []
 
+# 地理位置上下文（默认关闭；开启后仅在发送消息时按需获取街道级位置，不采集后台定位）
+[location]
+# 是否开启地理位置上下文；可选值：true、false；默认值：false。
+enabled = false
+# 逆地理编码地图服务商；可选值：tencent（腾讯位置服务）、amap（高德开放平台）；默认值："tencent"。
+provider = "tencent"
+# 腾讯位置服务 API Key 环境变量名（密钥只放 .env）；默认值："TENCENT_MAP_API_KEY"。
+tencent_api_key_env = "TENCENT_MAP_API_KEY"
+# 高德开放平台 API Key 环境变量名（密钥只放 .env）；默认值："AMAP_API_KEY"。
+amap_api_key_env = "AMAP_API_KEY"
+
 # 语音配置（独立 [voice] 段；先配供应商渠道，再配名下的 ASR / TTS 语音产品）。
 # 一期支持火山引擎与阿里百炼；同一角色有多个候选时按渠道/模型优先级与权重顺序选第一个可用。
 [voice]

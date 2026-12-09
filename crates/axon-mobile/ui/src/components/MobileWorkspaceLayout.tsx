@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { retryProbe } from '@axon/ui-core/connectionState';
+import type { ProfileView } from '@axon/ui-core/connectionTypes';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { SessionOriginBar } from '@axon/ui-core/components/conversation/SessionOriginBar';
 import { Banner, LoadingState } from '@axon/ui-core/components/ui/surfaces';
@@ -23,6 +24,8 @@ import { useDrawerSwipe } from './useDrawerSwipe';
 import { MobileWorkspaceSectionHost } from './MobileWorkspaceSectionHost';
 
 export type { MobileWorkspaceLayoutProps } from './mobileWorkspaceLayoutTypes';
+
+const EMPTY_PROFILES: ProfileView[] = [];
 
 /** 移动工作台视觉外壳：三档侧栏/抽屉、手势边界、顶栏与浮层装配。 */
 export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
@@ -100,29 +103,66 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
     onSetDrawerOpen,
   });
 
-  const handleGoHome = (): void => {
+  const handleGoHome = useCallback((): void => {
     onSelectSelection(null);
     onSelectSection('chat');
-  };
+  }, [onSelectSelection, onSelectSection]);
 
-  const drawerProps = {
-    profiles: snapshot?.profiles ?? [],
-    activeProfileId: snapshot?.activeId ?? null,
-    switchingId,
-    onSwitchProfile,
-    onOpenConnect,
-    section,
-    onSelectSection,
-    onGoHome: handleGoHome,
-    onOpenSearch: () => onSetSearchOpen(true),
-    onClearSelection: handleGoHome,
-    workspaces,
-    selectedSessionId: selection?.sessionId ?? null,
-    onSelectSession: (ws: WorkspaceItem, session: SessionItem) =>
-      onSelectSelection(selectionOf(ws, session)),
-    onWorkspacesUpdated,
-    onRefreshWorkspaces: onRetryWorkspaces,
-  };
+  const handleOpenSearchFromDrawer = useCallback((): void => {
+    onSetSearchOpen(true);
+  }, [onSetSearchOpen]);
+
+  const handleSelectDrawerSession = useCallback(
+    (ws: WorkspaceItem, session: SessionItem): void => {
+      onSelectSelection(selectionOf(ws, session));
+    },
+    [onSelectSelection],
+  );
+
+  const handleCloseDrawer = useCallback((): void => {
+    onSetDrawerOpen(false);
+  }, [onSetDrawerOpen]);
+
+  const drawerLiveRunningSessionId =
+    section === 'chat' && chatMeta.working ? (selection?.sessionId ?? null) : null;
+
+  const drawerProps = useMemo(
+    () => ({
+      profiles: snapshot?.profiles ?? EMPTY_PROFILES,
+      activeProfileId: snapshot?.activeId ?? null,
+      switchingId,
+      onSwitchProfile,
+      onOpenConnect,
+      section,
+      onSelectSection,
+      onGoHome: handleGoHome,
+      onOpenSearch: handleOpenSearchFromDrawer,
+      onClearSelection: handleGoHome,
+      workspaces,
+      selectedSessionId: selection?.sessionId ?? null,
+      liveRunningSessionId: drawerLiveRunningSessionId,
+      onSelectSession: handleSelectDrawerSession,
+      onWorkspacesUpdated,
+      onRefreshWorkspaces: onRetryWorkspaces,
+    }),
+    [
+      snapshot?.profiles,
+      snapshot?.activeId,
+      switchingId,
+      onSwitchProfile,
+      onOpenConnect,
+      section,
+      onSelectSection,
+      handleGoHome,
+      handleOpenSearchFromDrawer,
+      workspaces,
+      selection?.sessionId,
+      drawerLiveRunningSessionId,
+      handleSelectDrawerSession,
+      onWorkspacesUpdated,
+      onRetryWorkspaces,
+    ],
+  );
 
   const isSecondarySession =
     originBar !== null ||
@@ -309,7 +349,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
         <MobileDrawerOverlay
           open={drawerOpen}
           dragOffsetX={drawerDragOffset}
-          onClose={() => onSetDrawerOpen(false)}
+          onClose={handleCloseDrawer}
           drawerProps={drawerProps}
         />
       )}

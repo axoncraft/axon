@@ -22,9 +22,11 @@ import { SettingsHeaderProvider } from '@axon/ui-core/components/settings/Settin
 import {
   PREFIX_SETTINGS_SECTIONS,
   SETTINGS_SECTIONS,
+  filterSectionConfigSpecs,
   toEditableConfigString,
 } from '@axon/ui-core/components/settings/settingsSections';
 import { VoiceSettings } from '@axon/ui-core/components/settings/VoiceSettings';
+import { LocationSettings } from '@axon/ui-core/components/settings/LocationSettings';
 
 /*
  * 设置弹窗：左侧二级分区，右侧正文。
@@ -102,9 +104,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
   /** 当前分区对应的配置键。 */
   const fields = useMemo(() => {
     if (config === null) return [];
-    return config.specs.filter((item) =>
-      spec.prefixes.some((prefix) => item.key.startsWith(prefix)),
-    );
+    return filterSectionConfigSpecs(config.specs, spec);
   }, [config, spec]);
 
   /** 支持向量检索的模型；向量模型键只能从中选择。 */
@@ -298,6 +298,8 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
                     {section === 'connection' && <ConnectionSettings />}
 
                     {section === 'voice' && <VoiceSettings onChanged={onConfigChanged} />}
+
+                    {section === 'location' && <LocationSettings onChanged={onConfigChanged} />}
 
                     {section === 'mcp' && <McpSettings />}
 

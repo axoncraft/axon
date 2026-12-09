@@ -48,8 +48,6 @@ pub(super) fn cli_environment_context(
         local_offset_minutes: Some(local_now.offset().local_minus_utc() / 60),
         platform: std::env::consts::OS.to_owned(),
         architecture: std::env::consts::ARCH.to_owned(),
-        shell: Some(axon_agent_runtime::default_shell_program()),
-        terminal: first_environment_value(&["TERM_PROGRAM", "TERM"]),
         /*
          * 本轮来源渠道：`originChannel` 是 daemon 按「客户端优先、没有客户端退回来源渠道」
          * 算出的轮次事实，与 `turn_metrics.origin_channel` 同一个口径。旧载荷没有该键时
@@ -80,16 +78,9 @@ pub(super) fn cli_environment_context(
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         app_mode,
+        client_location: field("resolvedClientLocation"),
+        daemon_location: field("resolvedDaemonLocation"),
     }
-}
-
-fn first_environment_value(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    })
 }
 
 #[cfg(test)]
@@ -120,5 +111,19 @@ mod tests {
         let ctx = serde_json::json!({ "originChannel": "desktop", "channel": "app" });
         let context = cli_environment_context(Some(&ctx), None, &[]);
         assert!(!context.app_mode, "判定看本轮来源，不看车道渠道");
+    }
+
+    #[test]
+    fn resolved_locations_are_projected_into_environment_context() {
+        let ctx = serde_json::json!({
+            "resolvedClientLocation": "上海市静安区南京西路街道",
+            "resolvedDaemonLocation": "上海市浦东新区陆家嘴街道",
+        });
+        let context = cli_environment_context(Some(&ctx), None, &[]);
+        let rendered = context.render();
+        assert!(rendered.contains("client_location: 上海市静安区南京西路街道"));
+        assert!(rendered.contains("daemon_location: 上海市浦东新区陆家嘴街道"));
+        assert!(!rendered.contains("shell:"));
+        assert!(!rendered.contains("terminal:"));
     }
 }

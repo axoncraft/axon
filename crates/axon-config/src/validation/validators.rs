@@ -18,7 +18,8 @@ pub(crate) fn validate_config(config: &AxonConfig) -> AxonResult<()> {
     validate_models(&config.providers, &config.models)?;
     validate_memory_embedding(&config.memory, &config.providers, &config.models)?;
     validate_voice_front_model(config)?;
-    crate::voice::validate_voice(&config.voice)
+    crate::voice::validate_voice(&config.voice)?;
+    config.location.validate()
 }
 
 fn validate_voice_front_model(config: &AxonConfig) -> AxonResult<()> {

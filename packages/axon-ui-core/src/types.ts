@@ -95,6 +95,12 @@ export interface ConfigWriteResult {
 
 /** 语音配置 DTO：定义在 `voiceTypes.ts`，这里原样再导出。 */
 export type { VoiceChannelDto, VoiceChannelInput, VoiceConfigDto, VoiceModelDto, VoiceModelInput } from './voiceTypes';
+/** 地理位置状态与测试 DTO：定义在 `ipcLocation.ts`，这里原样再导出。 */
+export type {
+  ClientLocationStateView,
+  DaemonLocationStatus,
+  LocationTestResult,
+} from './ipcLocation';
 
 /** 供应商写入入参（不含任何明文密钥字段）。 */
 export interface ProviderInput {
@@ -292,6 +298,7 @@ export type SettingsSection =
   | 'connection'
   | 'general'
   | 'voice'
+  | 'location'
   | 'models'
   | 'pricing'
   | 'balancer'

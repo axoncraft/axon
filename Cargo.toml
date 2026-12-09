@@ -13,6 +13,7 @@ members = [
     "crates/axon-fs-walk",
     "crates/axon-config",
     "crates/axon-env",
+    "crates/axon-geolocation",
     "crates/axon-tui-runtime",
     "crates/axon-voice",
     "crates/axon-voice-bridge",

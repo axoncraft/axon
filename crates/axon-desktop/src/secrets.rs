@@ -17,7 +17,9 @@ pub fn secret_status_of(key: String) -> Result<bool, String> {
 /// 变量名不合法、密钥为空、网关不可达、凭据不匹配或后台服务版本过旧。
 #[tauri::command(async)]
 pub fn secret_set(key: String, value: String) -> Result<(), String> {
-    axon_client_core::secrets::secret_set(key, value)
+    axon_client_core::secrets::secret_set(key, value)?;
+    crate::location::invalidate_status_cache();
+    Ok(())
 }
 
 /// Tauri IPC 命令：清除一个密钥。
@@ -27,5 +29,7 @@ pub fn secret_set(key: String, value: String) -> Result<(), String> {
 /// 变量名不合法、网关不可达、凭据不匹配或后台服务版本过旧。
 #[tauri::command(async)]
 pub fn secret_clear(key: String) -> Result<(), String> {
-    axon_client_core::secrets::secret_clear(key)
+    axon_client_core::secrets::secret_clear(key)?;
+    crate::location::invalidate_status_cache();
+    Ok(())
 }

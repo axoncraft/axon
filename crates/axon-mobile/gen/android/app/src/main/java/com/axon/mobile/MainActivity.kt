@@ -37,6 +37,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    AxonNativeUi.setActiveActivity(this)
     findViewById<View>(android.R.id.content)?.let { root ->
       ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
@@ -157,6 +158,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    AxonNativeUi.setActiveActivity(this)
     AxonPushNativeBridge.setForeground(true)
     AxonPushController.onAppForegrounded(this)
     mainWebView?.evaluateJavascript(
@@ -194,6 +196,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    AxonNativeUi.clearActiveActivity(this)
     AxonPushNativeBridge.clearActivityContext()
     pendingPermissionRequest?.deny()
     pendingPermissionRequest = null
@@ -210,6 +213,10 @@ class MainActivity : TauriActivity() {
       if (AxonNotifier.hasPermission(this)) {
         AxonPushController.onAppForegrounded(this)
       }
+      return
+    }
+    if (requestCode == AxonNativeUi.LOCATION_PERMISSION_REQ_CODE) {
+      AxonNativeUi.onLocationPermissionResult()
       return
     }
     if (requestCode != MEDIA_PERMISSION_REQ_CODE) {

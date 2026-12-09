@@ -35,8 +35,8 @@ const TERMINAL_REJECTED: &str = "rejected";
 /// 终态：进程中断。
 const TERMINAL_INTERRUPTED: &str = "interrupted";
 const SELECT_INTERACTION_ID_EXISTS: &str = "SELECT 1 FROM inbox WHERE interaction_id=?1";
-const INSERT_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)";
-const INSERT_SETTLED_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json,terminal_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)";
+const INSERT_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json,client_location_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)";
+const INSERT_SETTLED_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json,terminal_kind,client_location_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)";
 impl InteractionStore for SqliteRuntimeStore {
     fn append(
         &self,
@@ -385,6 +385,12 @@ impl InteractionStore for SqliteRuntimeStore {
                         .map_err(runtime_error)?,
                     interaction.payload.as_deref(),
                     TERMINAL_UNDERSTOOD,
+                    interaction
+                        .client_location
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()
+                        .map_err(serialize_error)?,
                 ],
             )
             .map(|_| ())
@@ -489,6 +495,12 @@ pub(super) fn insert_interaction(
                     .transpose()
                     .map_err(runtime_error)?,
                 interaction.payload.as_deref(),
+                interaction
+                    .client_location
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(serialize_error)?,
             ],
         )
         .map(|_| ())

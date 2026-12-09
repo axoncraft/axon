@@ -24,6 +24,8 @@ mod defaults;
 mod keys;
 #[path = "schema/keys_specs.rs"]
 mod keys_specs;
+#[path = "location.rs"]
+pub mod location;
 #[path = "schema/sections.rs"]
 mod sections;
 #[path = "validation/validators.rs"]
@@ -49,6 +51,10 @@ pub use defaults::*;
 pub use keys::{
     ConfigKeySpec, ConfigValue, ConfigValueKind, config_key_specs, get_config_value,
     set_config_value,
+};
+pub use location::{
+    DEFAULT_AMAP_API_KEY_ENV, DEFAULT_LOCATION_PROVIDER, DEFAULT_TENCENT_API_KEY_ENV,
+    LOCATION_PROVIDER_AMAP, LOCATION_PROVIDER_TENCENT, LOCATION_PROVIDERS, LocationConfig,
 };
 pub use sections::{
     AgentConfig, ChannelBalancerConfig, DEFAULT_REMOTE_PUSH_PRIVACY_MODE, MemoryConfig,
@@ -326,6 +332,8 @@ pub struct AxonConfig {
     pub models: Vec<ModelConfig>,
     /// 语音配置（独立 `[voice]` 段，默认关闭）。
     pub voice: VoiceConfig,
+    /// 地理位置上下文配置（独立 `[location]` 段，默认关闭）。
+    pub location: LocationConfig,
 }
 
 /// 模型 provider 配置。
@@ -639,6 +647,7 @@ fn record_default_keys(report: &mut ConfigLoadReport) {
     report.record(ConfigSourceKind::BuiltInDefault, "vision");
     report.record(ConfigSourceKind::BuiltInDefault, "memory");
     report.record(ConfigSourceKind::BuiltInDefault, "voice");
+    report.record(ConfigSourceKind::BuiltInDefault, "location");
 }
 
 fn record_default_keys_as_user(report: &mut ConfigLoadReport) {
@@ -649,6 +658,7 @@ fn record_default_keys_as_user(report: &mut ConfigLoadReport) {
     report.record(ConfigSourceKind::User, "vision");
     report.record(ConfigSourceKind::User, "memory");
     report.record(ConfigSourceKind::User, "voice");
+    report.record(ConfigSourceKind::User, "location");
 }
 
 /// 运行态数据目录名。

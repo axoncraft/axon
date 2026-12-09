@@ -200,6 +200,50 @@ pub enum InteractionStatus {
     Interrupted,
 }
 
+/// 客户端采集并随轮上报的位置事实。
+///
+/// 经纬度与精度使用 `to_bits()` 参与等值判定，以满足 [`InteractionRecord`] 的 `Eq`
+/// 约束（写入前由入站校验保证非 NaN/Inf）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientLocationPayload {
+    /// WGS-84 纬度。
+    pub latitude: f64,
+    /// WGS-84 经度。
+    pub longitude: f64,
+    /// 误差半径（米）；部分移动端/网页定位源可能缺失该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_meters: Option<f64>,
+    /// 定位来源（`satellite` / `wifi` / `cellular` / `unknown`）。
+    pub source: String,
+    /// 采样时间戳（Unix 毫秒）。
+    pub captured_at_ms: u64,
+    /// 客户端 L1 已解析的街道文本（命中相同服务商时 Daemon 直接复用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_address: Option<String>,
+    /// 解析出 `cached_address` 的服务商标识（`tencent` / `amap`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_provider: Option<String>,
+    /// 发起方客户端类型（`desktop` / `app`），用于审计与防跨端位置串味。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_kind: Option<String>,
+}
+
+impl PartialEq for ClientLocationPayload {
+    fn eq(&self, other: &Self) -> bool {
+        self.latitude.to_bits() == other.latitude.to_bits()
+            && self.longitude.to_bits() == other.longitude.to_bits()
+            && self.accuracy_meters.map(f64::to_bits) == other.accuracy_meters.map(f64::to_bits)
+            && self.source == other.source
+            && self.captured_at_ms == other.captured_at_ms
+            && self.cached_address == other.cached_address
+            && self.cached_provider == other.cached_provider
+            && self.client_kind == other.client_kind
+    }
+}
+
+impl Eq for ClientLocationPayload {}
+
 /// 已持久化的自然语言交互。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InteractionRecord {
@@ -268,6 +312,9 @@ pub struct InteractionRecord {
     /// 进度、链接等扩展载荷（JSON 字符串；`Value` 不实现 `Eq`，这里保留原始 JSON）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
+    /// 本轮客户端上报的位置信息（仅在开启地理位置开关且本端采集成功时写入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_location: Option<ClientLocationPayload>,
 }
 
 impl<'de> Deserialize<'de> for InteractionRecord {
@@ -307,6 +354,8 @@ impl<'de> Deserialize<'de> for InteractionRecord {
             expires_at_ms: Option<u64>,
             #[serde(default)]
             payload: Option<String>,
+            #[serde(default)]
+            client_location: Option<ClientLocationPayload>,
         }
 
         let data = InteractionRecordData::deserialize(deserializer)?;
@@ -332,6 +381,7 @@ impl<'de> Deserialize<'de> for InteractionRecord {
         record.correlation_key = data.correlation_key;
         record.expires_at_ms = data.expires_at_ms;
         record.payload = data.payload;
+        record.client_location = data.client_location;
         Ok(record)
     }
 }
@@ -376,6 +426,7 @@ impl InteractionRecord {
             correlation_key: None,
             expires_at_ms: None,
             payload: None,
+            client_location: None,
         })
     }
 }
@@ -453,6 +504,40 @@ mod tests {
         // 没有显式模型的记录不写该键，既有载荷形状保持不变。
         let encoded = serde_json::to_value(sample()).expect("Interaction 应可序列化");
         assert!(encoded.get("model").is_none());
+    }
+
+    #[test]
+    fn client_location_round_trips_and_omits_when_absent() {
+        let mut record = sample();
+        record.client_location = Some(ClientLocationPayload {
+            latitude: 31.2397,
+            longitude: 121.4998,
+            accuracy_meters: Some(18.5),
+            source: "wifi".to_owned(),
+            captured_at_ms: 1_796_711_700_000,
+            cached_address: Some("上海市浦东新区陆家嘴街道".to_owned()),
+            cached_provider: Some("tencent".to_owned()),
+            client_kind: Some("desktop".to_owned()),
+        });
+        let encoded = serde_json::to_value(&record).expect("Interaction 应可序列化");
+        assert_eq!(encoded["client_location"]["source"], "wifi");
+        let decoded: InteractionRecord =
+            serde_json::from_value(encoded).expect("Interaction 应可反序列化");
+        assert_eq!(decoded.client_location, record.client_location);
+
+        let mobile_no_accuracy: ClientLocationPayload = serde_json::from_value(serde_json::json!({
+            "latitude": 31.2397,
+            "longitude": 121.4998,
+            "source": "unknown",
+            "capturedAtMs": 1_796_711_700_000_u64,
+            "clientKind": "app"
+        }))
+        .expect("缺失 accuracyMeters 的移动端上报应可反序列化");
+        assert_eq!(mobile_no_accuracy.accuracy_meters, None);
+        assert_eq!(mobile_no_accuracy.client_kind.as_deref(), Some("app"));
+
+        let bare = serde_json::to_value(sample()).expect("Interaction 应可序列化");
+        assert!(bare.get("client_location").is_none());
     }
 
     #[test]

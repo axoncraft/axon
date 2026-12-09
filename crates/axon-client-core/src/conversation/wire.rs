@@ -63,6 +63,9 @@ pub struct EventSubmission {
     /// `agent.reasoning_effort` 决定。它随本轮下发，不写回全局配置。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// 仅当 `location.enabled = true` 且本机硬件定位有效时附带的客户端位置采样。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_location: Option<crate::location::ClientLocationSubmission>,
 }
 
 /// 提交回执。
@@ -259,6 +262,7 @@ mod tests {
             local_files: Vec::new(),
             model: Some("balanced".to_owned()),
             reasoning_effort: Some("high".to_owned()),
+            client_location: None,
         })
         .expect("提交信封应可序列化");
         assert_eq!(value["sourceChannel"], "desktop");
@@ -266,9 +270,39 @@ mod tests {
         assert!(value["localFiles"].is_array(), "附件字段必须存在且为数组");
         assert_eq!(value["model"], "balanced");
         assert_eq!(value["reasoningEffort"], "high");
+        assert!(value.get("clientLocation").is_none());
         // `workspaceId` 与 `sessionId` 一起决定本轮落到哪条会话。
         assert_eq!(value["workspaceId"], "workspace-a");
         assert_eq!(value["sessionId"], "session-01ARZ3NDEKTSV4RRFFQ69G5FAV");
+
+        let with_location = serde_json::to_value(EventSubmission {
+            client: Some("app".to_owned()),
+            source_channel: "app".to_owned(),
+            event_id: "event-2".to_owned(),
+            workspace_id: "workspace-a".to_owned(),
+            session_id: None,
+            observed_at_ms: 10,
+            expires_at_ms: 20,
+            content: "定位测试".to_owned(),
+            reply_channel: "app".to_owned(),
+            reply_destination: "workbench-1".to_owned(),
+            local_files: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            client_location: Some(crate::location::ClientLocationSubmission {
+                latitude: 31.2397,
+                longitude: 121.4998,
+                accuracy_meters: Some(25.0),
+                source: "wifi".to_owned(),
+                captured_at_ms: 10,
+                cached_address: None,
+                cached_provider: None,
+                client_kind: "app".to_owned(),
+            }),
+        })
+        .expect("带位置的提交信封应可序列化");
+        assert_eq!(with_location["clientLocation"]["latitude"], 31.2397);
+        assert_eq!(with_location["clientLocation"]["clientKind"], "app");
     }
 
     #[test]

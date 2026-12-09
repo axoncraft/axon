@@ -29,6 +29,7 @@ fn event(workspace_id: &str) -> ExternalEventEnvelope {
         model: None,
         reasoning_effort: None,
         voice: false,
+        client_location: None,
     }
 }
 
@@ -391,6 +392,30 @@ fn missing_attachment_is_rejected_with_its_own_code() {
         matches!(error, ExternalEventIngressError::AttachmentUnreadable(_)),
         "附件不可读必须与数量超限分开归类"
     );
+}
+
+#[test]
+fn client_location_accepts_missing_accuracy_and_preserves_client_kind() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let adapter = ingress(store);
+
+    let mut inbound = event("workspace-a");
+    inbound.event_id = "push-location-app".to_owned();
+    inbound.client_location = Some(axon_domain::ClientLocationPayload {
+        latitude: 31.2397,
+        longitude: 121.4998,
+        accuracy_meters: None,
+        source: "unknown".to_owned(),
+        captured_at_ms: 1_796_711_700_000,
+        cached_address: None,
+        cached_provider: None,
+        client_kind: Some("app".to_owned()),
+    });
+
+    adapter
+        .submit(inbound)
+        .expect("缺失 accuracyMeters 的移动端定位应通过入站校验");
 }
 
 /// 在临时目录里放 `count` 个附件文件，返回它们的绝对路径。

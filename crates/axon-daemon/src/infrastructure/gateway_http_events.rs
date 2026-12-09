@@ -186,6 +186,7 @@ fn provider_envelope(
         model: None,
         reasoning_effort: None,
         voice: false,
+        client_location: None,
     }
 }
 
@@ -254,6 +255,9 @@ struct HttpEventRequest {
     /// 发起方显式指定的本轮推理强度；与 `model` 同语义，只跟随这一轮。
     #[serde(default)]
     reasoning_effort: Option<String>,
+    /// 客户端按需采集并上报的地理位置（仅在开启地理位置开关时传递）。
+    #[serde(default)]
+    client_location: Option<axon_domain::ClientLocationPayload>,
 }
 
 impl HttpEventRequest {
@@ -280,6 +284,7 @@ impl HttpEventRequest {
             model: self.model,
             reasoning_effort: self.reasoning_effort,
             voice: false,
+            client_location: self.client_location,
         })
     }
 }

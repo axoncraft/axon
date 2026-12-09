@@ -1,0 +1,56 @@
+[package]
+name = "axon-geolocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Cross-platform native geolocation capture, anti-IP-drift filtering, coordinate transforms, and Amap/Tencent reverse geocoding"
+
+[features]
+default = []
+native = [
+    "dep:windows",
+    "dep:zbus",
+    "dep:objc2-core-location",
+    "dep:objc2-foundation",
+]
+reverse-geocode = ["dep:ureq", "dep:url"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Devices_Geolocation",
+    "Foundation",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-location = { version = "0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "CLLocation",
+    "CLLocationManager",
+] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "NSRunLoop",
+    "NSDate",
+] }
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+# 仅 macOS CoreLocation 适配需要调用 objc2 FFI；Windows (WinRT)、Linux (D-Bus) 与
+# 全部坐标纠偏、反 IP 漂移过滤、逆地理编码模块均为 100% 安全 Rust 代码。
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "allow"

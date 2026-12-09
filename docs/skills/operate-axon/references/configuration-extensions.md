@@ -91,6 +91,22 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `voice.models[].boosting_table_id` / `correct_table_id` / `vocabulary_id` | 火山引擎热词表/替换词表 ID 与阿里百炼定制热词 ID（仅对应协议的 `asr` 模型保留） |
 | `voice.models[].tone_tags` | TTS 支持的语气标签数组（支持 `标签：含义` 如 `[sad]：悲伤` 或裸标签，最多 32 条、单条 `1..=64` 字符，仅 `tts` 模型保留；运行时由当前生效 TTS 模型固定拼接到前脑上下文并按配置含义映射合成指令，留空不启用） |
 
+### 地理位置
+
+| 键 | 作用 |
+|---|---|
+| `location.enabled` | 是否启用地理位置上下文（默认 `false`；关闭时不采集硬件位置、不随消息携带位置、不发起逆地理编码请求） |
+| `location.provider` | 逆地理编码地图服务商：`tencent`（默认，腾讯位置服务）或 `amap`（高德开放平台） |
+| `location.tencent_api_key_env` | 腾讯位置服务 API 密钥环境变量名（默认 `TENCENT_MAP_API_KEY`，密钥存入配置相邻 `.env`） |
+| `location.amap_api_key_env` | 高德开放平台 API 密钥环境变量名（默认 `AMAP_API_KEY`，密钥存入配置相邻 `.env`） |
+
+网关位置管理面路由（均需 Bearer 鉴权）：
+
+- `GET /api/v1/location/status`：返回当前 `enabled`、`provider`、`apiKeyEnv`、`apiKeyConfigured` 及网关位置快照。
+- `POST /api/v1/location/refresh`：强制重新采集并解析网关当前街道位置。
+- `POST /api/v1/location/test`：按可选 `{"provider": "tencent" | "amap"}` 验证对应厂商 API 密钥连通性。
+- `POST /api/v1/location/resolve`：校验硬件定位采样（拦截 IP 来源与 >500m 误差）并解析街道地址。
+
 ## 图片与外部扩展
 
 - 图片生成、图片编辑或外部投递可能产生费用或副作用，应先取得用户明确意图；联网搜索等外部扩展能力统一通过 MCP 或 Skill 连接器（如 anysearch）处理。

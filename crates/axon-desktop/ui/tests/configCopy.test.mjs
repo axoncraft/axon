@@ -9,6 +9,11 @@ import {
   configSecretAction,
   hasConfigCopy,
 } from '@axon/ui-core/configCopy';
+import {
+  HIDDEN_SETTINGS_KEYS,
+  SETTINGS_SECTIONS,
+  filterSectionConfigSpecs,
+} from '@axon/ui-core/components/settings/settingsSections';
 
 const REMOVED_KEYS = [
   'channel_balancer.telemetry_persistence_enabled',
@@ -105,4 +110,29 @@ test('多行长文本输入与固定凭据快捷按钮正确挂载在对应远�
     buttonLabel: '转发密钥',
   });
   assert.equal(configSecretAction('remote.tunnel.relay_urls'), null);
+});
+
+test('远控分区筛选默认隐藏 remote.push.relay_url，其余 5 项保持可见', () => {
+  assert.equal(HIDDEN_SETTINGS_KEYS.has('remote.push.relay_url'), true);
+  const remoteSection = SETTINGS_SECTIONS.find((section) => section.id === 'remote');
+  assert.ok(remoteSection, 'SETTINGS_SECTIONS 必须包含 remote 分区');
+  const mockSpecs = RETAINED_REMOTE_KEYS.map((key) => ({
+    key,
+    kind: key.endsWith('.enabled') ? 'bool' : 'string',
+    editable: true,
+    description: key,
+    setup_module: 'remote',
+    default_value: '',
+    options: [],
+    depends_on: [],
+  }));
+  const visibleKeys = filterSectionConfigSpecs(mockSpecs, remoteSection).map((item) => item.key);
+  assert.deepEqual(visibleKeys, [
+    'remote.gateway.http_bind',
+    'remote.tunnel.enabled',
+    'remote.tunnel.relay_urls',
+    'remote.push.enabled',
+    'remote.push.default_privacy_mode',
+  ]);
+  assert.equal(visibleKeys.includes('remote.push.relay_url'), false);
 });

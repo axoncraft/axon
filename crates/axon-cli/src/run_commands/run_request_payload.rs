@@ -96,6 +96,7 @@ pub(super) fn build_run_model_payload(
         persona_context,
         env_context_block,
         memory_thread_context,
+        resolved_locations,
     ) = thread::scope(|scope| {
         let skill = scope.spawn(|| {
             let result = prepare_cli_run_skill_context(
@@ -127,8 +128,15 @@ pub(super) fn build_run_model_payload(
             result
         });
         // 异步预热 Provider 连接池与 TLS 运行环境，使网络建连与本地 Memory 召回并行
-        let _prewarm_handle = scope.spawn(|| {
-            axon_rustls_provider::ensure_rustls_crypto_provider();
+        let _prewarm = scope.spawn(axon_rustls_provider::ensure_rustls_crypto_provider);
+        let resolved_locations = scope.spawn(|| {
+            crate::location_service::resolve_turn_locations(
+                Path::new(&input.startup.home_root),
+                input.config,
+                input.config_path,
+                input.transport_context,
+                input.include_delegation_catalog,
+            )
         });
         let workspace_snapshot = match input.workspace_snapshot_prewarm.as_ref() {
             Some(prewarm) => prewarm.resolve()?,
@@ -170,6 +178,7 @@ pub(super) fn build_run_model_payload(
             join_dynamic(persona, "Persona load")??,
             join_dynamic(env_context_block, "本机资源感知")?,
             memory_thread_context,
+            join_dynamic(resolved_locations, "地理位置解析")?,
         ))
     })?;
     for warning in &persona_context.warnings {
@@ -184,9 +193,36 @@ pub(super) fn build_run_model_payload(
     } else {
         Vec::new()
     };
+    let enriched_transport_context = if resolved_locations.client_location.is_some()
+        || resolved_locations.daemon_location.is_some()
+    {
+        let mut value = input
+            .transport_context
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(client_loc) = resolved_locations.client_location {
+                obj.insert(
+                    "resolvedClientLocation".to_owned(),
+                    serde_json::Value::String(client_loc),
+                );
+            }
+            if let Some(daemon_loc) = resolved_locations.daemon_location {
+                obj.insert(
+                    "resolvedDaemonLocation".to_owned(),
+                    serde_json::Value::String(daemon_loc),
+                );
+            }
+        }
+        Some(value)
+    } else {
+        None
+    };
     let (model_payload, skill_selection) = build_cli_run_model_payload(
         CliRunModelPayloadInput {
-            transport_context: input.transport_context,
+            transport_context: enriched_transport_context
+                .as_ref()
+                .or(input.transport_context),
             notification_chat_id: input.notification_chat_id,
             memory_hits: &memory_recall.hits,
             soul_context_message: persona_context.stable.as_ref(),

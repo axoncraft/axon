@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Axon 需要访问麦克风，用于本地语音识别与对话输入。音频仅在本机语音运行时内处理。</string>
+  <key>NSLocationUsageDescription</key>
+  <string>Axon 仅在您开启地理位置开关后，于发送消息时获取当前街道级位置作为对话环境上下文。</string>
 </dict>
 </plist>

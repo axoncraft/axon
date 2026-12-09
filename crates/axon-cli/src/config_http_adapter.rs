@@ -61,7 +61,7 @@ const READ_FAILED: &str = "read_failed";
 const ENV_FILE_NAME: &str = ".env";
 
 /// 仅展示的环境变量名清单：只透出名字，绝不透出取值。
-const DISPLAYED_ENV_KEYS: [&str; 8] = [
+const DISPLAYED_ENV_KEYS: [&str; 10] = [
     "AXON_RUNTIME_ROOT",
     "AXON_CONFIG_PATH",
     "ANTHROPIC_API_KEY",
@@ -70,6 +70,8 @@ const DISPLAYED_ENV_KEYS: [&str; 8] = [
     "DEEPSEEK_API_KEY",
     "ARK_KEY",
     "DASHSCOPE_API_KEY",
+    "AMAP_API_KEY",
+    "TENCENT_MAP_API_KEY",
 ];
 
 /// 供应商协议候选值：与配置校验保持单一事实源。
@@ -364,6 +366,7 @@ impl ConfigHttpAdapter {
     fn persist(&self, canonical: &str, message: &str) -> GatewayHttpResponse {
         match write_with_backup(&self.config_path, canonical.as_bytes()) {
             Ok(backup) => {
+                crate::location_cache::invalidate_daemon_backoff_and_capability();
                 if let Some(callback) = self.on_saved.as_deref() {
                     callback();
                 }

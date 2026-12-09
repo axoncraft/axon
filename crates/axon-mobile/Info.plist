@@ -8,6 +8,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Axon 需要访问局域网，以发现并直连您电脑上运行的 Axon 网关服务。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Axon 仅在您开启地理位置开关后，于发送消息时获取当前街道级位置作为对话环境上下文。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

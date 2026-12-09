@@ -187,7 +187,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
     }
   };
 
-  /** 原子更新识别优化开关、句末停顿阈值或自定义热词。 */
+  /** 原子更新语音识别设置（智能纠错、深度降噪、停顿断句或自定义热词）。 */
   const handleRecognitionPatch = async (patch: {
     asrCorrection?: boolean;
     uplinkDenoise?: boolean;
@@ -202,7 +202,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact
         await ipc.applyVoiceConfig(buildConfigPayload(current, patch));
       });
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '保存语音识别优化配置失败');
+      setError(failure instanceof Error ? failure.message : '保存语音识别设置失败');
     } finally {
       setRecognitionBusy(false);
     }

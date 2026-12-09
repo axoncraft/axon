@@ -119,6 +119,14 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "voice.front_model" => Some(ConfigValue::String(
             config.voice.front_model.clone().unwrap_or_default(),
         )),
+        "location.enabled" => Some(ConfigValue::Bool(config.location.enabled)),
+        "location.provider" => Some(ConfigValue::String(config.location.provider.clone())),
+        "location.amap_api_key_env" => Some(ConfigValue::String(
+            config.location.amap_api_key_env.clone(),
+        )),
+        "location.tencent_api_key_env" => Some(ConfigValue::String(
+            config.location.tencent_api_key_env.clone(),
+        )),
         _ => None,
     }
 }
@@ -205,6 +213,18 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         "voice.front_model" => {
             let trimmed = raw_value.trim();
             config.voice.front_model = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        "location.enabled" => {
+            config.location.enabled = parse_bool(raw_value)?;
+        }
+        "location.provider" => {
+            config.location.provider = parse_string(raw_value)?;
+        }
+        "location.amap_api_key_env" => {
+            config.location.amap_api_key_env = parse_string(raw_value)?;
+        }
+        "location.tencent_api_key_env" => {
+            config.location.tencent_api_key_env = parse_string(raw_value)?;
         }
         key if key.starts_with("remote.") => set_remote_config_value(config, key, raw_value)?,
         _ => return Err(AxonError::config_invalid("未知配置键")),

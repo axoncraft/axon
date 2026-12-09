@@ -124,6 +124,7 @@ pub fn connection_rename_profile(id: String, label: String) -> Result<Connection
 pub fn connection_switch_profile(id: String) -> Result<SwitchOutcome, String> {
     android_tls::wait_ready();
     let snapshot = actions::connection_activate_profile_in_process(id)?;
+    crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("profile_switched");
     let label = snapshot
         .active_id
@@ -177,6 +178,7 @@ pub fn connection_pair_from_qr(
 ) -> Result<ConnectionSnapshot, String> {
     android_tls::wait_ready();
     let snapshot = actions::connection_pair_from_qr(qr_raw, device_name, profile_label)?;
+    crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("profile_paired");
     Ok(snapshot)
 }

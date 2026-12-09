@@ -32,7 +32,9 @@ pub fn config_validate(toml_content: String) -> ConfigValidateResponse {
 /// 配置校验未通过（后台拒绝落盘）、网关不可达或后台服务版本过旧。
 #[tauri::command(async)]
 pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String> {
-    axon_client_core::config::config_write(toml_content)
+    let result = axon_client_core::config::config_write(toml_content)?;
+    crate::location::invalidate_status_cache();
+    Ok(result)
 }
 
 /// Tauri IPC 命令：批量应用配置键值并落盘（按值模式）。
@@ -42,7 +44,9 @@ pub fn config_write(toml_content: String) -> Result<ConfigWriteResponse, String>
 /// 某个键的取值不合法、网关不可达或后台服务版本过旧。
 #[tauri::command(async)]
 pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWriteResponse, String> {
-    axon_client_core::config::config_apply_values(values)
+    let result = axon_client_core::config::config_apply_values(values)?;
+    crate::location::invalidate_status_cache();
+    Ok(result)
 }
 
 /// Tauri IPC 命令：把单个配置项恢复为内置默认值。
@@ -52,7 +56,9 @@ pub fn config_apply_values(values: HashMap<String, String>) -> Result<ConfigWrit
 /// 未知配置键、网关不可达或后台服务版本过旧。
 #[tauri::command(async)]
 pub fn config_reset_key(key: String) -> Result<ConfigWriteResponse, String> {
-    axon_client_core::config::config_reset_key(key)
+    let result = axon_client_core::config::config_reset_key(key)?;
+    crate::location::invalidate_status_cache();
+    Ok(result)
 }
 
 /// Tauri IPC 命令：对一批待应用变更做纯内存试算校验，不落盘。

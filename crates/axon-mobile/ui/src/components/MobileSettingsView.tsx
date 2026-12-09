@@ -30,7 +30,7 @@ export interface MobileSettingsViewProps {
 }
 
 const SECTION_GROUPS: ReadonlyArray<{ title: string; ids: ReadonlyArray<SettingsSection> }> = [
-  { title: '连接与运行', ids: ['connection', 'general', 'models', 'pricing', 'voice'] },
+  { title: '连接与运行', ids: ['connection', 'general', 'models', 'pricing', 'voice', 'location'] },
   { title: '路由与能力', ids: ['balancer', 'remote', 'memory', 'mcp', 'skills'] },
   { title: '人设与行为', ids: ['soul', 'agents'] },
   { title: '统计与客户端', ids: ['usage', 'system', 'about'] },

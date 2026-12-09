@@ -78,6 +78,8 @@ pub struct ExternalEventEnvelope {
     /// 本轮是否源自语音对话链路；为 `true` 时注入 `"voice"` 客户端身份并设置
     /// `transportContext.voice = true` 约束后台输出口语化简短回答。
     pub voice: bool,
+    /// 客户端按需采集并上报的位置信息（`None` 表示开关未开启或未采集到有效位置）。
+    pub client_location: Option<axon_domain::ClientLocationPayload>,
 }
 
 impl ExternalEventEnvelope {
@@ -348,6 +350,9 @@ where
                 MAX_EXTERNAL_EVENT_REASONING_EFFORT_LENGTH,
             )?;
         }
+        if let Some(location) = event.client_location.as_ref() {
+            validate_client_location(location)?;
+        }
         non_empty(event.reply_channel.clone(), "reply_channel")?;
         non_empty(event.reply_destination.clone(), "reply_destination")?;
         if event.reply_channel != event.source_channel {
@@ -424,8 +429,37 @@ where
             .map(str::trim)
             .filter(|effort| !effort.is_empty())
             .map(ToOwned::to_owned);
+        record.client_location = event.client_location.clone();
         Ok(record)
     }
+}
+
+fn validate_client_location(
+    location: &axon_domain::ClientLocationPayload,
+) -> Result<(), ExternalEventIngressError> {
+    if !location.latitude.is_finite()
+        || !location.longitude.is_finite()
+        || !(-90.0..=90.0).contains(&location.latitude)
+        || !(-180.0..=180.0).contains(&location.longitude)
+        || location
+            .accuracy_meters
+            .is_some_and(|acc| !acc.is_finite() || acc < 0.0)
+    {
+        return Err(ExternalEventIngressError::InvalidInput(
+            "client_location 经纬度或精度无效".to_owned(),
+        ));
+    }
+    bounded_field(&location.source, "client_location.source", 32)?;
+    if let Some(address) = location.cached_address.as_deref() {
+        bounded_field(address, "client_location.cached_address", 512)?;
+    }
+    if let Some(provider) = location.cached_provider.as_deref() {
+        bounded_field(provider, "client_location.cached_provider", 32)?;
+    }
+    if let Some(client_kind) = location.client_kind.as_deref() {
+        bounded_field(client_kind, "client_location.client_kind", 32)?;
+    }
+    Ok(())
 }
 
 fn non_empty(value: String, field: &str) -> Result<String, ExternalEventIngressError> {

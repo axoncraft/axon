@@ -52,6 +52,7 @@ import { expandStreamPayload } from './conversation/wire';
 import type { AnswerItem, QuestionSnapshot } from './conversation/questions';
 import { BRIDGE_PORT, call, isDesktopHost, singleFlight } from './backend';
 import { getHostBridge } from './hostBridge';
+import { triggerMobileWebLocationRefreshIfStale } from './ipcLocation';
 
 const CONVERSATION_EVENT = 'axon://conversation';
 
@@ -318,8 +319,9 @@ export const conversationSubmit = (
   model: string | null = null,
   // 用户在本会话里显式选定的推理强度；未选择时交给 agent.reasoning_effort 决定。
   reasoningEffort: string | null = null,
-): Promise<SubmissionReceipt> =>
-  call('conversation_submit', {
+): Promise<SubmissionReceipt> => {
+  triggerMobileWebLocationRefreshIfStale();
+  return call('conversation_submit', {
     workspaceId,
     sessionId,
     destination,
@@ -328,6 +330,7 @@ export const conversationSubmit = (
     model,
     reasoningEffort,
   });
+};
 
 /** 提交待决提问的答案。 */
 export const conversationAnswerQuestion = (
@@ -682,3 +685,4 @@ export const desktopSetComposerReasoningEffort = (
 
 export * from './ipcService';
 export * from './ipcTunnel';
+export * from './ipcLocation';

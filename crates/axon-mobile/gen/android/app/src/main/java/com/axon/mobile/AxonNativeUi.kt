@@ -1,6 +1,7 @@
 package com.axon.mobile
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -8,20 +9,28 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 object AxonNativeUi {
@@ -260,6 +269,265 @@ object AxonNativeUi {
       val clip = clipboard.primaryClip ?: return@runOnMainThread ""
       if (clip.itemCount <= 0) return@runOnMainThread ""
       clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
+    }
+  }
+
+  const val LOCATION_PERMISSION_REQ_CODE = 4203
+
+  @Volatile
+  private var activeActivityRef: WeakReference<Activity>? = null
+
+  private val locationPermissionLock = Any()
+  private var pendingLocationPermissionLatch: CountDownLatch? = null
+
+  @JvmStatic
+  fun setActiveActivity(activity: Activity) {
+    activeActivityRef = WeakReference(activity)
+  }
+
+  @JvmStatic
+  fun clearActiveActivity(activity: Activity) {
+    if (activeActivityRef?.get() === activity) {
+      activeActivityRef = null
+    }
+  }
+
+  @JvmStatic
+  fun onLocationPermissionResult() {
+    synchronized(locationPermissionLock) {
+      pendingLocationPermissionLatch?.countDown()
+      pendingLocationPermissionLatch = null
+    }
+  }
+
+  @JvmStatic
+  fun hasLocationPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.ACCESS_FINE_LOCATION,
+    ) == PackageManager.PERMISSION_GRANTED ||
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_COARSE_LOCATION,
+      ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  @JvmStatic
+  fun requestLocationPermissionBlocking(context: Context, timeoutMs: Long): Boolean {
+    if (hasLocationPermission(context)) {
+      return true
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return false
+    }
+    val activity = activeActivityRef?.get() ?: return false
+    if (activity.isFinishing || activity.isDestroyed) {
+      return false
+    }
+    val latch = CountDownLatch(1)
+    synchronized(locationPermissionLock) {
+      pendingLocationPermissionLatch?.countDown()
+      pendingLocationPermissionLatch = latch
+    }
+    Handler(Looper.getMainLooper()).post {
+      try {
+        ActivityCompat.requestPermissions(
+          activity,
+          arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+          ),
+          LOCATION_PERMISSION_REQ_CODE,
+        )
+      } catch (_: Exception) {
+        onLocationPermissionResult()
+      }
+    }
+    try {
+      latch.await(timeoutMs.coerceIn(1_000L, 60_000L), TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    } finally {
+      synchronized(locationPermissionLock) {
+        if (pendingLocationPermissionLatch === latch) {
+          pendingLocationPermissionLatch = null
+        }
+      }
+    }
+    return hasLocationPermission(context)
+  }
+
+  private fun locationSourceTag(provider: String?): String {
+    return when (provider) {
+      LocationManager.GPS_PROVIDER -> "satellite"
+      LocationManager.NETWORK_PROVIDER -> "wifi"
+      "fused" -> "unknown"
+      else -> "unknown"
+    }
+  }
+
+  private fun locationToJson(location: Location): String {
+    return JSONObject().apply {
+      put("latitude", location.latitude)
+      put("longitude", location.longitude)
+      if (location.hasAccuracy() && location.accuracy.isFinite() && location.accuracy >= 0f) {
+        put("accuracyMeters", location.accuracy.toDouble())
+      }
+      put("source", locationSourceTag(location.provider))
+      put("capturedAtMs", if (location.time > 0L) location.time else System.currentTimeMillis())
+    }.toString()
+  }
+
+  private fun isAcceptableCandidate(location: Location): Boolean {
+    return location.provider == LocationManager.GPS_PROVIDER ||
+      (location.hasAccuracy() && location.accuracy.isFinite() && location.accuracy <= 500f)
+  }
+
+  @SuppressLint("MissingPermission")
+  @JvmStatic
+  fun captureLocationJson(context: Context, timeoutMs: Long): String {
+    if (!hasLocationPermission(context)) {
+      return JSONObject().put("error", "permission_denied").toString()
+    }
+    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+      ?: return JSONObject().put("error", "unavailable").toString()
+
+    val candidates = mutableListOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      candidates.add(LocationManager.FUSED_PROVIDER)
+    }
+    candidates.add(LocationManager.GPS_PROVIDER)
+    candidates.add(LocationManager.NETWORK_PROVIDER)
+
+    val enabledProviders = candidates.filter { provider ->
+      try {
+        locationManager.isProviderEnabled(provider)
+      } catch (_: Exception) {
+        false
+      }
+    }
+    if (enabledProviders.isEmpty()) {
+      return JSONObject().put("error", "permission_denied").toString()
+    }
+
+    val now = System.currentTimeMillis()
+    var bestCached: Location? = null
+    for (provider in enabledProviders) {
+      val cached = try {
+        locationManager.getLastKnownLocation(provider)
+      } catch (_: SecurityException) {
+        null
+      }
+      if (cached != null) {
+        val ageMs = now - cached.time
+        val acc = if (cached.hasAccuracy()) cached.accuracy else 9999f
+        if (ageMs in 0L..300_000L && acc <= 500f) {
+          if (bestCached == null || acc < bestCached.accuracy) {
+            bestCached = cached
+          }
+        }
+      }
+    }
+    if (bestCached != null) {
+      return locationToJson(bestCached)
+    }
+
+    val targetProviders = if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      enabledProviders.contains(LocationManager.FUSED_PROVIDER)
+    ) {
+      listOf(LocationManager.FUSED_PROVIDER)
+    } else {
+      enabledProviders
+    }
+    val latch = CountDownLatch(1)
+    val captured = AtomicReference<Location?>(null)
+    val fallback = AtomicReference<Location?>(null)
+    val remaining = AtomicInteger(targetProviders.size)
+    val clampedTimeout = timeoutMs.coerceIn(500L, 5000L)
+
+    val onCandidate: (Location?) -> Unit = { loc ->
+      if (loc != null && isAcceptableCandidate(loc)) {
+        captured.compareAndSet(null, loc)
+        latch.countDown()
+      } else {
+        if (loc != null) {
+          fallback.compareAndSet(null, loc)
+        }
+        if (remaining.decrementAndGet() <= 0) {
+          latch.countDown()
+        }
+      }
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val signals = mutableListOf<CancellationSignal>()
+      for (provider in targetProviders) {
+        val cancellation = CancellationSignal()
+        signals.add(cancellation)
+        try {
+          locationManager.getCurrentLocation(
+            provider,
+            cancellation,
+            ContextCompat.getMainExecutor(context),
+          ) { loc ->
+            onCandidate(loc)
+          }
+        } catch (err: Exception) {
+          Log.w("AxonNativeUi", "getCurrentLocation failed for $provider", err)
+          onCandidate(null)
+        }
+      }
+      try {
+        latch.await(clampedTimeout, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+      signals.forEach { it.cancel() }
+    } else {
+      val listeners = mutableListOf<LocationListener>()
+      for (provider in targetProviders) {
+        val listener = object : LocationListener {
+          override fun onLocationChanged(location: Location) {
+            onCandidate(location)
+          }
+
+          @Deprecated("Deprecated in API 29")
+          override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+          override fun onProviderEnabled(provider: String) {}
+          override fun onProviderDisabled(provider: String) {}
+        }
+        listeners.add(listener)
+        Handler(Looper.getMainLooper()).post {
+          try {
+            @Suppress("DEPRECATION")
+            locationManager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+          } catch (err: Exception) {
+            Log.w("AxonNativeUi", "requestSingleUpdate failed for $provider", err)
+            onCandidate(null)
+          }
+        }
+      }
+      try {
+        latch.await(clampedTimeout, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+      Handler(Looper.getMainLooper()).post {
+        for (listener in listeners) {
+          try {
+            locationManager.removeUpdates(listener)
+          } catch (_: Exception) {
+          }
+        }
+      }
+    }
+
+    val loc = captured.get() ?: fallback.get()
+    return if (loc != null) {
+      locationToJson(loc)
+    } else {
+      JSONObject().put("error", "timeout").toString()
     }
   }
 }

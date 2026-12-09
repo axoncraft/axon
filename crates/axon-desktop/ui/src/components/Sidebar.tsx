@@ -15,15 +15,12 @@ import { NewSessionButton, NavGlide, SidebarColumn } from '@axon/ui-core/compone
 import { SidebarRail } from './SidebarRail';
 import { useRailActivity } from '@axon/ui-core/components/useRailActivity';
 import { SidebarBrandBar, SidebarSectionHeader } from './SidebarHeader';
-import {
-  ROW_ICON_COLUMN,
-  ROW_STATE,
-  rowTone,
-} from './SidebarRows';
+import { ROW_ICON_COLUMN, ROW_STATE, rowTone } from './SidebarRows';
 import { ArchiveSessionDialog, RemoveWorkspaceDialog } from './SidebarConfirmations';
 import { WorkspaceTree } from './WorkspaceTree';
 import { buildSidebarTree } from './sidebarTree';
-import type { ArchivedFilter, GroupMode, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
+import type { ArchivedFilter, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
+import { useGroupMode } from '@axon/ui-core/sessionGrouping';
 import { SidebarFooter } from './SidebarFooter';
 
 /** 侧栏默认宽度，与既有工作台产品一致。 */
@@ -145,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
-  const [groupBy, setGroupBy] = useState<GroupMode>('workspace');
+  const [groupBy, setGroupBy] = useGroupMode();
   const [orderBy, setOrderBy] = useState<OrderMode>('updated');
   const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>('hide');
   /** 等待确认的归档目标；非空时弹窗。 */
@@ -606,6 +603,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <WorkspaceTree
             groupBy={groupBy}
+            orderBy={orderBy}
             workspaces={presented}
             activeSessionId={selectedSessionId ?? activeSessionId}
             sessionMarks={sessionMarks}
