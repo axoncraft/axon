@@ -31,7 +31,13 @@ windows = { version = "0.62", optional = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api"] }
+# zbus 5.19 的 blocking-api 单独启用时源码仍无条件引用 async_io（上游 feature
+# 拆分 bug：utils.rs 调 async_io::block_on），必须同时打开 async-io，否则 Linux
+# 目标编译直接 39 处报错，而 Windows 目标不编译该模块、本地永远是绿的。
+zbus = { version = "5", optional = true, default-features = false, features = [
+    "blocking-api",
+    "async-io",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-location = { version = "0.3.2", optional = true, default-features = false, features = [
