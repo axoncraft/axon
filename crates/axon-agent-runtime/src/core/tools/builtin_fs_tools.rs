@@ -280,22 +280,22 @@ pub(crate) fn read_file_tool_definition() -> ToolDefinition {
             ToolSchemaField::new(
                 READ_FILE_TOOL_PATH_FIELD,
                 ToolSchemaFieldKind::NonBlankString,
-                "单文件读取路径；相对路径基于 root，也接受绝对路径和父目录路径。与 files 二选一。",
+                "要读的文件路径。读单个文件或其中一段时用它，可配 offset/limit/filter_level；不要再同时传 files。相对路径基于 root，也接受绝对路径与 .. 路径。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_OFFSET_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选 1-based 起始行（仅用于单文件 path 模式）；默认从首行开始。",
+                "从第几行开始读，1 起且含该行；只在 path 单文件模式下有效，默认从首行开始。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_LIMIT_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选最大返回行数（仅用于单文件 path 模式），必须为正整数。",
+                "最多返回多少行，必须为正整数；只在 path 单文件模式下有效。",
             ),
             ToolSchemaField::new(
                 READ_FILE_TOOL_FILTER_LEVEL_FIELD,
                 ToolSchemaFieldKind::StringEnum(&["none", "minimal", "aggressive"]),
-                "输出过滤强度；默认 none。",
+                "输出过滤强度：none 原样全量（默认）；minimal 去掉低价值内容；aggressive 只留骨干。",
             ),
         ],
     );
@@ -304,7 +304,7 @@ pub(crate) fn read_file_tool_definition() -> ToolDefinition {
     schema.input_schema["properties"][READ_FILE_TOOL_LIMIT_FIELD]["minimum"] = serde_json::json!(1);
     schema.input_schema["properties"][READ_FILE_TOOL_FILES_FIELD] = serde_json::json!({
         "type": "array",
-        "description": "可选批量读取列表（1 到 8 项，与 path 二选一）；适合一次读取多个互不依赖的文本或文档切片，图片仍需单独用 path 读取。",
+        "description": "要批量读取的清单，1 到 8 项。需要一轮读多个互不相关的文件或片段时用它，每项单独写 path/offset/limit/filter_level；不要再同时传外层 path，图片不能放进批量。",
         "minItems": 1,
         "maxItems": READ_FILE_BATCH_MAX_FILES,
         "items": {
@@ -315,22 +315,22 @@ pub(crate) fn read_file_tool_definition() -> ToolDefinition {
                 "path": {
                     "type": "string",
                     "pattern": "\\S",
-                    "description": "文件路径；相对路径基于 root，也接受绝对路径和父目录路径。"
+                    "description": "要读的文件路径；相对路径基于 root，也接受绝对路径与 .. 路径。"
                 },
                 "offset": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "可选 1-based 起始行；默认从首行开始。"
+                    "description": "从第几行开始读，1 起且含该行；不写则从首行开始。"
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "可选最大返回行数，必须为正整数。"
+                    "description": "最多返回多少行，必须为正整数；不写则不限。"
                 },
                 "filter_level": {
                     "type": "string",
                     "enum": ["none", "minimal", "aggressive"],
-                    "description": "输出过滤强度；默认沿用外层 filter_level 或 none。"
+                    "description": "该文件的过滤强度；不写则沿用外层 filter_level 或 none。"
                 }
             }
         }
@@ -339,7 +339,7 @@ pub(crate) fn read_file_tool_definition() -> ToolDefinition {
         id: READ_FILE_TOOL_ID,
         namespace: crate::AGENT_TOOL_NAMESPACE.to_owned(),
         name: READ_FILE_TOOL_NAME.to_owned(),
-        description: "读取一个或多个本地文件。单文件模式传 path（可选 offset、limit、filter_level）；需要一次查看多个不连续切片或独立文本/文档文件时改传 files 数组（最多 8 项，与 path 二选一，节省往返轮次）。文本与受支持文档返回带原始行号的文本页、标签和 nextOffset；PNG/JPEG/WebP/GIF 图片仅支持单文件 path 模式，返回图片本身并自动归一化为单帧 8-bit sRGB、按像素与字节预算降采样（源图上限 50 MiB、6400 万像素、长边 65535 px）。支持绝对路径和包含 .. 的路径。".to_owned(),
+        description: "读取本地文件内容。要读一个文件或其中一段，只传 path；要一轮读多个互不相关的文件或片段，只传 files 数组（1 到 8 项）。两种模式只选一种，不要混写；万一同时传了 path 和 files 也不会报错，以 path 为准、files 被忽略。返回带行号的文本页、hashline 标签与 nextOffset，nextOffset 非空说明还没读完，按它接着读。图片（PNG/JPEG/WebP/GIF）只能走 path，直接返回图片本身并按像素与字节预算降采样（单图上限 50 MiB、6400 万像素、长边 65535 px）。路径支持绝对路径与含 .. 的相对路径。".to_owned(),
         schema,
         enabled: true,
         concurrency_policy: axon_domain::ToolConcurrencyPolicy::ParallelSafe,

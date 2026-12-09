@@ -413,7 +413,7 @@ fn execute_read_file_batch_reads_multiple_slices_and_records_hashlines() {
     assert!(meta["files"][0]["hashline"]["header"].is_string());
     assert!(meta["files"][1]["hashline"]["header"].is_string());
 
-    let err_receipt = execute_read_file(
+    let conflict_receipt = execute_read_file(
         &tool_call(
             "read-batch-conflict",
             &serde_json::json!({
@@ -424,7 +424,33 @@ fn execute_read_file_batch_reads_multiple_slices_and_records_hashlines() {
         ),
         &ctx,
     );
-    assert_eq!(err_receipt.status, "failed");
+    assert_eq!(
+        conflict_receipt.status, "completed",
+        "path 与 files 同时给出时不得报错"
+    );
+    assert!(
+        conflict_receipt.summary.contains("1:a1"),
+        "path 与 files 同时给出时应按 path 读取，实际: {}",
+        conflict_receipt.summary
+    );
+
+    let empty_path_receipt = execute_read_file(
+        &tool_call(
+            "read-batch-empty-path",
+            &serde_json::json!({
+                "path": "",
+                "files": [{ "path": "b.txt" }]
+            }),
+            "builtin.read_file",
+        ),
+        &ctx,
+    );
+    assert_eq!(empty_path_receipt.status, "completed");
+    assert!(
+        empty_path_receipt.summary.contains("1:b1"),
+        "path 为空时应回退到 files 批量模式，实际: {}",
+        empty_path_receipt.summary
+    );
 
     let null_files_receipt = execute_read_file(
         &tool_call(

@@ -469,7 +469,7 @@ fn assert_same_path(actual: &Path, expected: &Path) {
 }
 
 #[test]
-fn parses_batch_read_file_requests_and_rejects_conflicting_modes() {
+fn parses_batch_read_file_requests_and_prefers_path_when_conflicting_modes() {
     let workspace = temp_workspace("read-file-batch-args");
     let requests = agent_run_read_file_tool_requests_from_provider_args(
         &workspace,
@@ -482,13 +482,20 @@ fn parses_batch_read_file_requests_and_rejects_conflicting_modes() {
     assert_eq!(requests[1].path, PathBuf::from("src/b.rs"));
     assert_eq!(requests[1].filter_level, Some(LspFilterLevel::Minimal));
 
+    let requests = agent_run_read_file_tool_requests_from_provider_args(
+        &workspace,
+        r#"{"path":"src/a.rs","files":[{"path":"src/b.rs"}]}"#,
+    )
+    .expect("path 与 files 同时提供时应以 path 为准，不得报错");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, PathBuf::from("src/a.rs"));
     assert!(
         agent_run_read_file_tool_requests_from_provider_args(
             &workspace,
-            r#"{"path":"src/a.rs","files":[{"path":"src/b.rs"}]}"#,
+            r#"{"path":"src/a.rs","files":null}"#,
         )
-        .is_err(),
-        "path 与 files 不得同时提供"
+        .is_ok(),
+        "files 为 null 时应回退到单文件 path 模式"
     );
     assert!(
         agent_run_read_file_tool_requests_from_provider_args(&workspace, r#"{"files":[]}"#)

@@ -117,13 +117,23 @@ pub fn agent_run_read_file_tool_requests_from_provider_args(
     arguments_json: &str,
 ) -> Result<Vec<ReadFileToolExecutionInput>, String> {
     let value = parse_arguments(arguments_json, "builtin.read_file")?;
-    let Some(raw_files) = value.get(crate::READ_FILE_TOOL_FILES_FIELD) else {
+    // path 优先：单文件语义更具体（图片只能走 path）。两者同时给出时忽略 files 而不是报错，
+    // 避免模型因冗余参数把整次读取打回。
+    let has_explicit_path = value
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    if has_explicit_path {
+        return agent_run_read_file_tool_input_from_provider_args(cwd, arguments_json)
+            .map(|single| vec![single]);
+    }
+    let Some(raw_files) = value
+        .get(crate::READ_FILE_TOOL_FILES_FIELD)
+        .filter(|files| !files.is_null())
+    else {
         return agent_run_read_file_tool_input_from_provider_args(cwd, arguments_json)
             .map(|single| vec![single]);
     };
-    if value.get("path").is_some() {
-        return Err("builtin.read_file 不能同时提供 path 与 files，请二选一".to_owned());
-    }
     if value.get("offset").is_some() || value.get("limit").is_some() {
         return Err("builtin.read_file files 批量模式请在每一项内指定 offset/limit".to_owned());
     }

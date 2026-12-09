@@ -22,14 +22,20 @@ pub(crate) fn execute_read_file(
     context: &ToolOrchestratorContext,
 ) -> ToolReceipt {
     let canonical_input = tool_call.canonical_input();
-    if serde_json::from_str::<serde_json::Value>(&canonical_input)
-        .ok()
-        .is_some_and(|value| {
-            value
-                .get(axon_agent_runtime::READ_FILE_TOOL_FILES_FIELD)
-                .is_some_and(|field| !field.is_null())
-        })
-    {
+    let parsed = serde_json::from_str::<serde_json::Value>(&canonical_input).ok();
+    let has_explicit_path = parsed.as_ref().is_some_and(|value| {
+        value
+            .get(axon_agent_runtime::READ_FILE_TOOL_PATH_FIELD)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| !path.trim().is_empty())
+    });
+    let has_files = parsed.as_ref().is_some_and(|value| {
+        value
+            .get(axon_agent_runtime::READ_FILE_TOOL_FILES_FIELD)
+            .is_some_and(|field| !field.is_null())
+    });
+    // path 优先：同时给出 path 与 files 时按单文件读取（含图片分支），忽略 files 而不是报错。
+    if !has_explicit_path && has_files {
         return execute_read_file_batch(tool_call, context, &canonical_input);
     }
     // 图片是 read_file 的内容分支：命中即绕开文本分页与 Hashline 快照。
