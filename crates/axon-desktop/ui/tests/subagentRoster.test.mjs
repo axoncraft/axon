@@ -5,6 +5,11 @@ import {
   reconciledSubagentStatus,
   shouldPollSubagentRoster,
 } from '../src/conversation/subagentRoster.ts';
+import {
+  activeGoalCount,
+  isRunningGoal,
+  shouldPollSessionGoals,
+} from '../src/conversation/runtimeFacts.ts';
 
 /** 转录里的一行：合并只读标识与展示字段，其余按缺省给。 */
 const row = (agentId, overrides = {}) => ({
@@ -138,4 +143,35 @@ test('roster_active_does_not_override_settled_transcript：转录收口后名册
     ['running', 'starting', 'waiting'].includes(reconciledSubagentStatus(item, activeIdle, true)),
   );
   assert.deepEqual(countedRunning, []);
+});
+
+test('目标运行中计数只统计进行中与等待中，空闲且全终态目标时停止轮询', () => {
+  assert.equal(isRunningGoal('active'), true);
+  assert.equal(isRunningGoal('waiting'), true);
+  for (const status of ['proposed', 'paused', 'completed', 'failed', 'cancelled']) {
+    assert.equal(isRunningGoal(status), false);
+  }
+
+  const mixedGoals = [
+    { status: 'active' },
+    { status: 'waiting' },
+    { status: 'paused' },
+    { status: 'completed' },
+    { status: 'failed' },
+    { status: 'cancelled' },
+  ];
+  assert.equal(activeGoalCount(mixedGoals), 2);
+
+  const terminalGoals = [
+    { status: 'completed' },
+    { status: 'failed' },
+    { status: 'cancelled' },
+  ];
+  assert.equal(activeGoalCount(terminalGoals), 0);
+  assert.equal(shouldPollSessionGoals(false, terminalGoals), false);
+  assert.equal(shouldPollSessionGoals(false, []), false);
+  assert.equal(shouldPollSessionGoals(true, terminalGoals), true);
+  for (const status of ['proposed', 'active', 'waiting', 'paused']) {
+    assert.equal(shouldPollSessionGoals(false, [{ status }]), true);
+  }
 });

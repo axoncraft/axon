@@ -5,7 +5,8 @@ import {
 } from '@axon/ui-core/conversation/useConversation';
 import { useConversationObservations } from '@axon/ui-core/conversation/useConversationObservations';
 import { reflectionNoticeText } from '@axon/ui-core/conversation/reflectionNotice';
-import { lastRunningTurnIndex, workingLineOf, type AttachmentRef } from '@axon/ui-core/conversation/transcript';
+import { lastRunningTurnIndex, workingLineOf, type AttachmentRef, type JobRow, type SubagentRow } from '@axon/ui-core/conversation/transcript';
+import { activeGoalCount } from '@axon/ui-core/conversation/runtimeFacts';
 import { coverFace, showsHero, type StageFrame } from '@axon/ui-core/conversation/stage';
 import { useConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
 import { effectiveSessionModelHint, resolveEffectiveModel } from '@axon/ui-core/conversation/viewConfig';
@@ -24,6 +25,7 @@ import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpenin
 import { useReflectionNotice } from '@axon/ui-core/components/conversation/useReflectionNotice';
 import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/useRuntimeFactsReport';
 import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
+import { useSubagentRoster } from '@axon/ui-core/components/conversation/useSubagentRoster';
 import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
 import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
 import { Banner } from '@axon/ui-core/components/ui/surfaces';
@@ -48,6 +50,8 @@ export type {
 
 const CRON_DESTINATION_PREFIX = 'cron-';
 const NO_COMPOSER_MODELS: string[] = [];
+const EMPTY_SUBAGENTS: SubagentRow[] = [];
+const EMPTY_JOBS: JobRow[] = [];
 
 /** 移动端对话舞台主体：协同对话控制器、运行指标与底部停靠区，并装配右侧/底部检视面板。 */
 export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
@@ -136,6 +140,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const [followToken, setFollowToken] = useState(0);
   const [questionReopenToken, setQuestionReopenToken] = useState(0);
   const [previewAddress, setPreviewAddress] = useState<string | null>(null);
+  const [runtimeReloadNonce, setRuntimeReloadNonce] = useState(0);
 
   useEffect(() => {
     if (goalsOpen || subagentsOpen || jobsOpen) {
@@ -173,7 +178,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   conversationRef.current = conversation;
   /* 整页重开交给宿主：顶栏刷新键与「回到前台」共用，回调始终读最新控制器。 */
   useEffect(() => {
-    reloadSessionHook?.(() => conversationRef.current.reloadSession());
+    reloadSessionHook?.(() => {
+      conversationRef.current.reloadSession();
+      setRuntimeReloadNonce((value) => value + 1);
+    });
     return () => reloadSessionHook?.(() => {});
   }, [reloadSessionHook]);
 
@@ -217,13 +225,6 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   useExpiringNotice(conversation.submitError, conversation.clearSubmitError);
   useExpiringNotice(createError, clearCreateError);
 
-  const { openSubagentSession } = useRuntimeFactsReport({
-    conversation,
-    selection,
-    onSelectSession,
-    onRuntimeFacts,
-  });
-
   const shown = useSettledValue<StageFrame>({ key: sessionKey, turns: conversation.state.turns }, settling);
   const heroVisible = showsHero({
     noSelection: selection === null,
@@ -257,9 +258,27 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const inSessionDetail = selection !== null && !heroVisible;
   useScreenWakeLock(inSessionDetail);
 
-  const { stageHostRef, inspectorPlacement, sessionGoals, headerMetrics } =
+  const activeSessionId = inSessionDetail && selection.draft !== true ? selection.sessionId : null;
+  const sessionSubagents = settling ? EMPTY_SUBAGENTS : conversation.state.subagents;
+  const sessionJobs = settling ? EMPTY_JOBS : conversation.jobs;
+  const { openSubagentSession, sessionGoals, activeJobs } = useRuntimeFactsReport({
+    conversation,
+    selection,
+    onSelectSession,
+    onRuntimeFacts,
+    settling,
+    reloadNonce: runtimeReloadNonce,
+  });
+  const subagentRoster = useSubagentRoster({
+    sessionId: activeSessionId,
+    subagents: sessionSubagents,
+    working: conversation.working,
+    reloadNonce: runtimeReloadNonce,
+  });
+  const goalRunningCount = useMemo(() => activeGoalCount(sessionGoals), [sessionGoals]);
+
+  const { stageHostRef, inspectorPlacement, headerMetrics } =
     useMobileConversationMetrics({
-      selectionSessionId: inSessionDetail ? selection.sessionId : null,
       inSessionDetail,
       working: conversation.working,
       turns: conversation.state.turns,
@@ -270,8 +289,12 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
       sessionCumulative: conversation.sessionCumulative,
       lspActiveCount: conversation.state.lspActiveCount,
       plan: conversation.state.plan,
-      subagentCount: conversation.state.subagents.length,
-      jobCount: conversation.jobs.length,
+      goalCount: sessionGoals.length,
+      goalRunningCount,
+      subagentCount: subagentRoster.ordered.length,
+      subagentRunningCount: subagentRoster.runningCount,
+      jobCount: sessionJobs.length,
+      jobRunningCount: activeJobs,
       onMetaChange,
     });
 
@@ -404,11 +427,15 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
           sessionGoals={sessionGoals}
           onCloseGoals={onCloseGoals}
           subagentsOpen={subagentsOpen}
-          subagents={conversation.state.subagents}
+          subagents={subagentRoster.ordered}
+          subagentStatusOf={subagentRoster.statusOf}
+          subagentRoster={subagentRoster.roster}
+          working={conversation.working}
+          onReloadSubagents={subagentRoster.reload}
           onCloseSubagents={onCloseSubagents}
           onOpenSubagentSession={openSubagentSession}
           jobsOpen={jobsOpen}
-          jobs={conversation.jobs}
+          jobs={sessionJobs}
           onCloseJobs={onCloseJobs}
           onSelectSession={onSelectSession}
         />

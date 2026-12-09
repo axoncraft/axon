@@ -17,12 +17,18 @@ export interface MobileConversationMeta {
   working: boolean;
   /** 是否已进入具体会话详情（首屏或空白草稿为 false）。 */
   inSessionDetail: boolean;
-  /** 本会话产生的目标数量。 */
+  /** 本会话产生的目标总数（含已结束，用于常驻展示判断）。 */
   goalCount: number;
-  /** 已派生的子代理数量。 */
+  /** 当前仍处于运行中/等待中的目标数量（用于数字角标）。 */
+  goalRunningCount: number;
+  /** 已派生的子代理总数（含历史名册补齐，用于常驻展示判断）。 */
   subagentCount: number;
-  /** 本会话后台任务数量。 */
+  /** 当前仍在运行中的子代理数量（用于数字角标）。 */
+  subagentRunningCount: number;
+  /** 本会话后台任务总数（含已结束，用于常驻展示判断）。 */
   jobCount: number;
+  /** 当前仍在运行中的后台任务数量（用于数字角标）。 */
+  jobRunningCount: number;
 }
 
 import type { MobileWindowClass } from '../layout/windowClass';

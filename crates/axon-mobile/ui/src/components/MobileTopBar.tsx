@@ -16,6 +16,13 @@ import {
 import type { MobileWindowClass } from '../layout/windowClass';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import { PhoneHandsetIcon } from './MobileIncomingCall';
+import {
+  entryAriaLabel,
+  formatEntryBadgeCount,
+  moreAriaLabel,
+  resolveTopBarSessionEntries,
+  type SessionEntryKey,
+} from './mobileTopBarEntries';
 
 export interface MobileTopBarProps {
   windowClass: MobileWindowClass;
@@ -38,8 +45,11 @@ export interface MobileTopBarProps {
   onStartCall?: () => void;
   inSessionDetail: boolean;
   goalCount: number;
+  goalRunningCount?: number;
   subagentCount: number;
+  subagentRunningCount?: number;
   jobCount: number;
+  jobRunningCount?: number;
   refreshBusy: boolean;
   onCreateDraft: () => void;
   onOpenGoals: () => void;
@@ -51,21 +61,25 @@ export interface MobileTopBarProps {
   onReloadSession?: () => void;
 }
 
-/** 会话详情右上角可收敛的入口。 */
-interface SessionEntry {
-  key: string;
-  label: string;
-  count: number;
-  icon: React.ReactNode;
-  onOpen: () => void;
-}
+/** 叠在右上角入口图标上的运行中数量角标；没有运行中任务时不渲染。 */
+const EntryBadge: React.FC<{ count: number }> = ({ count }) => {
+  const text = formatEntryBadgeCount(count);
+  if (text === null) return null;
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-white text-[10px] leading-4 text-center tabular-nums"
+    >
+      {text}
+    </span>
+  );
+};
 
-/** 直接展示单一入口时叠在图标上的数量角标。 */
-const EntryBadge: React.FC<{ count: number }> = ({ count }) => (
-  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-white text-[10px] leading-4 text-center tabular-nums">
-    {count}
-  </span>
-);
+const ENTRY_ICON: Record<SessionEntryKey, React.ReactNode> = {
+  jobs: <TerminalIcon size={18} />,
+  subagents: <AgentIcon size={18} />,
+  goals: <ChecklistIcon size={18} />,
+};
 
 /** 移动端唯一 52px 原生顶部应用栏：左侧合并侧栏切换与新建撰写，右侧按需展示角标或刷新。 */
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
@@ -83,8 +97,11 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onStartCall,
   inSessionDetail,
   goalCount,
+  goalRunningCount = 0,
   subagentCount,
+  subagentRunningCount = 0,
   jobCount,
+  jobRunningCount = 0,
   refreshBusy,
   onCreateDraft,
   onOpenGoals,
@@ -96,15 +113,21 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
 }) => {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const moreRootRef = React.useRef<HTMLDivElement | null>(null);
-  const entries: SessionEntry[] = showSessionBadges && inSessionDetail
-    ? [
-        { key: 'jobs', label: '后台任务', count: jobCount, icon: <TerminalIcon size={18} />, onOpen: onOpenJobs },
-        { key: 'subagents', label: '子代理', count: subagentCount, icon: <AgentIcon size={18} />, onOpen: onOpenSubagents },
-        { key: 'goals', label: '目标', count: goalCount, icon: <ChecklistIcon size={18} />, onOpen: onOpenGoals },
-      ].filter((entry) => entry.count > 0)
-    : [];
-  const onlyEntry = entries.length === 1 ? entries[0] : null;
-  const showMore = entries.length >= 2;
+  const entryPlan = resolveTopBarSessionEntries(showSessionBadges && inSessionDetail, {
+    goalCount,
+    goalRunningCount,
+    subagentCount,
+    subagentRunningCount,
+    jobCount,
+    jobRunningCount,
+  });
+  const onOpenByKey: Record<SessionEntryKey, () => void> = {
+    jobs: onOpenJobs,
+    subagents: onOpenSubagents,
+    goals: onOpenGoals,
+  };
+  const onlyEntry = entryPlan.singleEntry;
+  const showMore = entryPlan.mode === 'more';
 
   React.useEffect(() => {
     if (!moreOpen) return undefined;
@@ -233,57 +256,67 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       )}
       {onlyEntry !== null && (
         <IconButton
-          label={onlyEntry.label}
+          label={entryAriaLabel(onlyEntry.label, onlyEntry.runningCount, onlyEntry.totalCount)}
           className="relative min-w-[44px] min-h-[44px] mobile-pressable"
           onClick={() => {
             triggerHaptic('selection');
-            onlyEntry.onOpen();
+            onOpenByKey[onlyEntry.key]();
           }}
         >
-          {onlyEntry.icon}
-          <EntryBadge count={onlyEntry.count} />
+          {ENTRY_ICON[onlyEntry.key]}
+          <EntryBadge count={onlyEntry.runningCount} />
         </IconButton>
       )}
       {showMore && (
         <div ref={moreRootRef} className="relative">
           <IconButton
-            label="更多会话入口"
+            label={moreAriaLabel(entryPlan.totalRunningCount, entryPlan.entries.length)}
             aria-haspopup="menu"
             aria-expanded={moreOpen}
-            className="min-w-[44px] min-h-[44px] mobile-pressable"
+            className="relative min-w-[44px] min-h-[44px] mobile-pressable"
             onClick={() => {
               triggerHaptic('selection');
               setMoreOpen((open) => !open);
             }}
           >
             <MoreIcon size={18} />
+            <EntryBadge count={entryPlan.totalRunningCount} />
           </IconButton>
           {moreOpen && (
             <div
               role="menu"
               className="absolute right-0 top-[calc(100%+4px)] z-[900] w-48 rounded-xl border border-border-hairline bg-surface p-1 shadow-panel"
             >
-              {entries.map((entry) => (
-                <button
-                  key={entry.key}
-                  type="button"
-                  role="menuitem"
-                  className="w-full min-h-[44px] px-2.5 py-2 flex items-center gap-2 rounded-lg text-left transition-colors duration-100 hover:bg-hover mobile-pressable"
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    setMoreOpen(false);
-                    entry.onOpen();
-                  }}
-                >
-                  <span className="shrink-0 text-text-secondary">{entry.icon}</span>
-                  <Text size="sm" className="min-w-0 flex-1 truncate">
-                    {entry.label}
-                  </Text>
-                  <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-surface-sunken text-[11px] leading-5 text-center tabular-nums text-text-secondary">
-                    {entry.count}
-                  </span>
-                </button>
-              ))}
+              {entryPlan.entries.map((entry) => {
+                const badgeText = formatEntryBadgeCount(entry.runningCount);
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    role="menuitem"
+                    aria-label={entryAriaLabel(entry.label, entry.runningCount, entry.totalCount)}
+                    className="w-full min-h-[44px] px-2.5 py-2 flex items-center gap-2 rounded-lg text-left transition-colors duration-100 hover:bg-hover mobile-pressable"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setMoreOpen(false);
+                      onOpenByKey[entry.key]();
+                    }}
+                  >
+                    <span className="shrink-0 text-text-secondary">{ENTRY_ICON[entry.key]}</span>
+                    <Text size="sm" className="min-w-0 flex-1 truncate">
+                      {entry.label}
+                    </Text>
+                    {badgeText !== null && (
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-white text-[11px] leading-5 text-center tabular-nums"
+                      >
+                        {badgeText}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

@@ -207,8 +207,11 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           showRefresh={!isConnected || (section !== 'chat' && section !== 'settings')}
           inSessionDetail={section === 'chat' && isConnected && chatMeta.inSessionDetail}
           goalCount={chatMeta.goalCount}
+          goalRunningCount={chatMeta.goalRunningCount}
           subagentCount={chatMeta.subagentCount}
+          subagentRunningCount={chatMeta.subagentRunningCount}
           jobCount={chatMeta.jobCount}
+          jobRunningCount={chatMeta.jobRunningCount}
           onOpenJobs={() => onSetJobsOpen(true)}
           onOpenMetrics={() => metricsOpenRef.current?.()}
           refreshBusy={factBusy}

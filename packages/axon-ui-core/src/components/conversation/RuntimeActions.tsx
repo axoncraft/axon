@@ -7,12 +7,11 @@ import {
   formatDurationPadded,
 } from '../../conversation/format';
 import type { JobRow, SubagentRow } from '../../conversation/transcript';
-import { canonicalAgentId, mergeSubagentRoster, reconciledSubagentStatus, shouldPollSubagentRoster } from '../../conversation/subagentRoster';
-import type { SessionSubagentSummary } from '../../types';
 import { Dropdown } from '../ui/overlays';
 import { StateDot, type StateDotState } from '../ui/surfaces';
 import { JobLine, SectionHeader } from './JobPanel';
 import { useJobLedger } from './useJobLedger';
+import { useSubagentRoster } from './useSubagentRoster';
 
 /*
  * 会话 header 里的运行时控件：子代理与后台任务。
@@ -26,9 +25,6 @@ import { useJobLedger } from './useJobLedger';
 
 /** 停止确认窗口：首击武装，窗口内再击一次才真的停。 */
 const STOP_CONFIRM_MS = 3000;
-
-/** 子代理会话状态的对账间隔。 */
-const SUBAGENT_ROSTER_REFRESH_MS = 10000;
 
 /**
  * 已结束作业的行数上限。
@@ -264,113 +260,11 @@ export const RuntimeActions: React.FC<RuntimeActionsProps> = ({
     setExpandedId(null);
   }, [jobs, expandedId]);
 
-  /** 车道子代理名册；`null` 表示还没对过账。 */
-  const [roster, setRoster] = React.useState<SessionSubagentSummary[] | null>(null);
-  /** 拉一次名册的最新入口；轮询与收口补齐都经它，避免两处各写一份请求。 */
-  const loadRosterRef = React.useRef<() => void>(() => undefined);
-
-  /*
-   * 名册的首次读取。
-   *
-   * 转录里的阶段来自轮次事件流，轮次结束后不再产生；名册来自线程存储，是持久事实。
-   * 名册不能只在转录已经有行时才拉：历史轮折叠之后转录没有行，入口会整块消失，
-   * 而这时名册里恰好还记着那些跑过的子代理。
-   */
-  React.useEffect(() => {
-    if (sessionId === null) {
-      setRoster(null);
-      loadRosterRef.current = () => undefined;
-      return undefined;
-    }
-    let cancelled = false;
-    loadRosterRef.current = () => {
-      void ipc
-        .conversationSessionSubagents(sessionId)
-        .then((list) => {
-          if (cancelled) return;
-          setRoster(list.subagents);
-        })
-        .catch(() => {
-          // 对账失败保留上一次结论：宁可短暂显示旧状态，也不要误判成已结束。
-        });
-    };
-    // 名册是一次索引查询，打开车道就读，不做本地缓存：缓存只会掩盖后端的成本。
-    loadRosterRef.current();
-    return () => {
-      cancelled = true;
-      loadRosterRef.current = () => undefined;
-    };
-  }, [sessionId]);
-
-  /** 名册按规范代理标识索引的实时状态。 */
-  const liveSubagents = React.useMemo(() => {
-    if (roster === null) return null;
-    const map = new Map<string, { status: string; lastTurnStatus: string | null }>();
-    for (const item of roster) {
-      const agentId = canonicalAgentId(item.agentId);
-      if (agentId.length === 0) continue;
-      map.set(agentId, {
-        status: item.status ?? 'notLoaded',
-        lastTurnStatus: item.lastTurnStatus ?? null,
-      });
-    }
-    return map;
-  }, [roster]);
-
-  /**
-   * 后端对账后的真实状态。
-   *
-   * 名册只提供 `active / idle` 线索，最终状态以运行态为准：本视图还有在跑的轮次时
-   * 才沿用行内状态，转录已经收口时名册的 `active` 不得把行留在运行中（否则计数与
-   * 状态点永远不会回落）。判定本身在 `conversation/subagentRoster` 里，便于单测。
-   */
-  const statusOf = React.useCallback(
-    (row: SubagentRow): SubagentRow['status'] =>
-      reconciledSubagentStatus(row, liveSubagents?.get(canonicalAgentId(row.agentId)), !working),
-    [liveSubagents, working],
-  );
-
-  /*
-   * 入口里的子代理行：转录行加名册补齐的历史行。
-   *
-   * 历史轮折叠后转录不再有那些行，名册仍然记着它们，因此入口在会话重开后照常
-   * 数得出来（判定见 conversation/subagentRoster）。
-   */
-  const ordered = React.useMemo(
-    () =>
-      mergeSubagentRoster(subagents, roster).sort(
-        (left, right) => right.lastSeenAtMs - left.lastSeenAtMs || left.order - right.order,
-      ),
-    [subagents, roster],
-  );
-
-  /** 仍在运行中的子代理数：触发标签上的计数必须与行内状态同源。 */
-  const runningCount = React.useMemo(
-    () =>
-      ordered.filter((row) => {
-        const status = statusOf(row);
-        return status === 'running' || status === 'starting' || status === 'waiting';
-      }).length,
-    [ordered, statusOf],
-  );
-
-  /*
-   * 名册轮询只在「还会变」的时候开：一轮在跑，或行里还挂着未结束。收口且全部
-   * 终态之后不再请求，历史行是持久事实，不会自己变（判定见 subagentRoster）。
-   */
-  const rosterPolling = shouldPollSubagentRoster(working, ordered);
-  React.useEffect(() => {
-    if (sessionId === null || !rosterPolling) return undefined;
-    const timer = window.setInterval(() => loadRosterRef.current(), SUBAGENT_ROSTER_REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [sessionId, rosterPolling]);
-
-  /** 一轮收口的这一刻补一次：终态只能由名册给出，等下一次轮询会多挂十秒。 */
-  const previousWorkingRef = React.useRef(working);
-  React.useEffect(() => {
-    if (previousWorkingRef.current && !working) loadRosterRef.current();
-    previousWorkingRef.current = working;
-  }, [working]);
+  const { ordered, statusOf, runningCount } = useSubagentRoster({
+    sessionId,
+    subagents,
+    working,
+  });
 
   if (ordered.length === 0 && jobs.length === 0) return null;
 

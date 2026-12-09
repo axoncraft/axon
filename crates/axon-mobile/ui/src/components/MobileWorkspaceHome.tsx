@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { loadConnectionState, switchProfile } from '@axon/ui-core/connectionState';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import * as ipc from '@axon/ui-core/ipc';
@@ -11,6 +11,7 @@ import {
   type ViewportState,
 } from '../layout/windowClass';
 import type { MobileConversationMeta } from './MobileConversationView';
+import { sameMobileConversationMeta } from './mobileTopBarEntries';
 import { type MobileNavSection } from './MobileNavDrawer';
 import { MobileWorkspaceLayout } from './MobileWorkspaceLayout';
 import { useMobileWorkspaceLifecycle } from './useMobileWorkspaceLifecycle';
@@ -61,9 +62,15 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     working: false,
     inSessionDetail: false,
     goalCount: 0,
+    goalRunningCount: 0,
     subagentCount: 0,
+    subagentRunningCount: 0,
     jobCount: 0,
+    jobRunningCount: 0,
   });
+  const handleChatMetaChange = useCallback((next: MobileConversationMeta) => {
+    setChatMeta((previous) => (sameMobileConversationMeta(previous, next) ? previous : next));
+  }, []);
 
   const snapshot = fact.snapshot;
   const health = snapshot?.health;
@@ -217,7 +224,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       jobsOpen={jobsOpen}
       onSetJobsOpen={setJobsOpen}
       chatMeta={chatMeta}
-      onChatMetaChange={setChatMeta}
+      onChatMetaChange={handleChatMetaChange}
       configRevision={configRevision}
       onBumpConfigRevision={() => setConfigRevision((value) => value + 1)}
       switchingId={switchingId}

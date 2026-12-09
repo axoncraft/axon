@@ -4,7 +4,7 @@ import { jobRowOf, jobElapsedMs } from '../src/conversation/transcript/derive.ts
 import { settlementAskOf } from '../src/conversation/jobRoster.ts';
 import { conversationReducer } from '../src/conversation/transcript/reducer.ts';
 import { INITIAL_CONVERSATION } from '../src/conversation/transcript/state.ts';
-import { activeJobCount } from '../src/conversation/runtimeFacts.ts';
+import { activeJobCount, activeJobSnapshotKey, shouldPollLiveJobs } from '../src/conversation/runtimeFacts.ts';
 import { jobDotState, jobRowConclusion, jobStatusLabel } from '../src/components/conversation/jobRowStatus.ts';
 
 /** 工具单元的最小事实：作业行只读这些字段。 */
@@ -313,6 +313,50 @@ test('进行中计数以活作业名册为权威，启动快照不会把已收�
     assert.equal(activeJobCount([{ status: 'running', jobId: null }], new Set()), 1);
     // 名册清空即全部收口。
     assert.equal(activeJobCount(rows, new Set()), 0);
+});
+
+test('作业标识重用时进行中计数仅认最后一行，避免重复计数', () => {
+    const reusedRows = [
+        { status: 'running', jobId: '7' },
+        { status: 'running', jobId: '7' },
+    ];
+    assert.equal(activeJobCount(reusedRows, new Set(['7'])), 1);
+
+    const replacedByCompleted = [
+        { status: 'running', jobId: '7' },
+        { status: 'completed', jobId: '7' },
+    ];
+    assert.equal(activeJobCount(replacedByCompleted, new Set(['7'])), 0);
+});
+
+test('活作业名册按需轮询：全终态零请求，对账全部收口后立即停表，新作业加入重新触发', () => {
+    const settledOnly = [
+        ledgerRow({ id: 'cell-1', jobId: '1', status: 'completed' }),
+        ledgerRow({ id: 'cell-2', jobId: '2', status: 'failed' }),
+    ];
+    assert.equal(activeJobSnapshotKey(settledOnly), '');
+    assert.equal(shouldPollLiveJobs(settledOnly, null, false), false);
+
+    const oneRunning = [
+        ...settledOnly,
+        ledgerRow({ id: 'cell-3', jobId: '3', status: 'running' }),
+    ];
+    const firstKey = activeJobSnapshotKey(oneRunning);
+    assert.notEqual(firstKey, '');
+    // 尚未对账时保持轮询
+    assert.equal(shouldPollLiveJobs(oneRunning, null, false), true);
+    // 已对账且后端仍在跑时保持轮询
+    assert.equal(shouldPollLiveJobs(oneRunning, new Set(['3']), true), true);
+    // 后端名册清空且已完成当前快照对账时立即停表
+    assert.equal(shouldPollLiveJobs(oneRunning, new Set(), true), false);
+
+    // 新一轮再启动新作业时快照键变化，未对该键对账前重新开启轮询
+    const nextTurnRunning = [
+        ...oneRunning,
+        ledgerRow({ id: 'cell-4', jobId: '4', status: 'running' }),
+    ];
+    assert.notEqual(activeJobSnapshotKey(nextTurnRunning), firstKey);
+    assert.equal(shouldPollLiveJobs(nextTurnRunning, new Set(), false), true);
 });
 
 test('状态点只在作业确实在跑时转圈', () => {

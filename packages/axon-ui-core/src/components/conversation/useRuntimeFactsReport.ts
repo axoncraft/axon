@@ -17,9 +17,11 @@ import {
   type SessionRuntimeFacts,
 } from '../../conversation/runtimeFacts';
 import type { ConversationController, SessionSelection } from '../../conversation/useConversation';
-import type { SubagentRow } from '../../conversation/transcript';
+import type { JobRow, SubagentRow } from '../../conversation/transcript';
 import { useLiveJobIds } from './useLiveJobIds';
 import { useSessionGoals } from './useSessionGoals';
+
+const EMPTY_JOBS: JobRow[] = [];
 
 export interface RuntimeFactsOptions {
   conversation: ConversationController;
@@ -28,6 +30,10 @@ export interface RuntimeFactsOptions {
   onSelectSession: (next: SessionSelection) => void;
   /** 上报入口；没有消费方时整段不做。 */
   onRuntimeFacts?: (facts: SessionRuntimeFacts) => void;
+  /** 会话切换过渡窗口期：冻结期间不把上一条会话的作业传给新目标。 */
+  settling?: boolean;
+  /** 外部刷新令牌（如手动重加载或回到前台）。 */
+  reloadNonce?: number;
 }
 
 export interface RuntimeFacts {
@@ -35,6 +41,10 @@ export interface RuntimeFacts {
   openSubagentSession: (row: SubagentRow) => void;
   /** 本会话创建的目标清单。 */
   sessionGoals: ReturnType<typeof useSessionGoals>;
+  /** 对账后的进行中后台任务数量（已结束不计入）。 */
+  activeJobs: number;
+  /** 后端此刻持有的活作业标识；未对账时为 null。 */
+  liveJobIds: Set<string> | null;
 }
 
 export function useRuntimeFactsReport({
@@ -42,6 +52,8 @@ export function useRuntimeFactsReport({
   selection,
   onSelectSession,
   onRuntimeFacts,
+  settling = false,
+  reloadNonce = 0,
 }: RuntimeFactsOptions): RuntimeFacts {
   /*
    * 子代理与主会话同一条路径：直接把它当成一条会话选中，历史索引、分页、过程折叠与
@@ -75,11 +87,16 @@ export function useRuntimeFactsReport({
   const activeSubagents = conversation.state.subagents.filter((row) =>
     isActiveSubagent(row.status),
   ).length;
-  const selectedSessionId = selection?.sessionId ?? null;
-  const liveJobIds = useLiveJobIds(selectedSessionId);
-  const activeJobs = activeJobCount(conversation.jobs, liveJobIds);
+  const selectedSessionId =
+    selection !== null && selection.draft !== true ? selection.sessionId : null;
+  const scopedJobs = settling ? EMPTY_JOBS : conversation.jobs;
+  const liveJobIds = useLiveJobIds(selectedSessionId, scopedJobs, reloadNonce);
+  const activeJobs = activeJobCount(scopedJobs, liveJobIds);
   /** 本会话创建的目标清单；点其中的一行进入它的执行会话。 */
-  const sessionGoals = useSessionGoals(selectedSessionId);
+  const sessionGoals = useSessionGoals(selectedSessionId, {
+    working: conversation.working,
+    reloadNonce,
+  });
 
   React.useEffect(() => {
     onRuntimeFacts?.({
@@ -101,5 +118,5 @@ export function useRuntimeFactsReport({
     stopRunning,
   ]);
 
-  return { openSubagentSession, sessionGoals };
+  return { openSubagentSession, sessionGoals, activeJobs, liveJobIds };
 }

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HeaderMetricsInput } from '@axon/ui-core/conversation/metrics';
 import { sessionGenerationMetrics } from '@axon/ui-core/conversation/sessionGeneration';
 import type { TurnState } from '@axon/ui-core/conversation/transcript';
-import { useSessionGoals } from '@axon/ui-core/components/conversation/useSessionGoals';
 import {
   resolveInspectorPlacement,
   type InspectorPlacement,
@@ -10,7 +9,6 @@ import {
 import type { MobileConversationMeta } from './mobileConversationViewTypes';
 
 export interface UseMobileConversationMetricsInput {
-  selectionSessionId: string | null;
   inSessionDetail: boolean;
   working: boolean;
   turns: TurnState[];
@@ -21,14 +19,17 @@ export interface UseMobileConversationMetricsInput {
   sessionCumulative: HeaderMetricsInput['sessionCumulative'];
   lspActiveCount: number;
   plan: HeaderMetricsInput['plan'];
+  goalCount: number;
+  goalRunningCount: number;
   subagentCount: number;
+  subagentRunningCount: number;
   jobCount: number;
+  jobRunningCount: number;
   onMetaChange?: (meta: MobileConversationMeta) => void;
 }
 
 /** 测量对话宿主宽度决定 Split Inspector 停靠方式，并汇总运行指标条与顶栏角标计数。 */
 export function useMobileConversationMetrics({
-  selectionSessionId,
   inSessionDetail,
   working,
   turns,
@@ -39,8 +40,12 @@ export function useMobileConversationMetrics({
   sessionCumulative,
   lspActiveCount,
   plan,
+  goalCount,
+  goalRunningCount,
   subagentCount,
+  subagentRunningCount,
   jobCount,
+  jobRunningCount,
   onMetaChange,
 }: UseMobileConversationMetricsInput) {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
@@ -58,7 +63,6 @@ export function useMobileConversationMetrics({
     return () => observer.disconnect();
   }, []);
 
-  const sessionGoals = useSessionGoals(inSessionDetail ? selectionSessionId : null);
   const sessionGeneration = useMemo(() => sessionGenerationMetrics(turns), [turns]);
 
   const headerMetrics = useMemo(
@@ -94,9 +98,12 @@ export function useMobileConversationMetrics({
       modelLabel: modelLabel || firstModel,
       working,
       inSessionDetail,
-      goalCount: sessionGoals.length,
+      goalCount,
+      goalRunningCount,
       subagentCount,
+      subagentRunningCount,
       jobCount,
+      jobRunningCount,
     });
   }, [
     onMetaChange,
@@ -104,15 +111,17 @@ export function useMobileConversationMetrics({
     firstModel,
     working,
     inSessionDetail,
-    sessionGoals.length,
+    goalCount,
+    goalRunningCount,
     subagentCount,
+    subagentRunningCount,
     jobCount,
+    jobRunningCount,
   ]);
 
   return {
     stageHostRef,
     inspectorPlacement,
-    sessionGoals,
     headerMetrics,
   };
 }

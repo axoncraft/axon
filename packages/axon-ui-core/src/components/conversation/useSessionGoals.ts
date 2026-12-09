@@ -1,5 +1,6 @@
 import React from 'react';
 import * as goalIpc from '../../goalIpc';
+import { shouldPollSessionGoals } from '../../conversation/runtimeFacts';
 import type { GoalCardView } from '../../goalTypes';
 
 /*
@@ -16,32 +17,85 @@ import type { GoalCardView } from '../../goalTypes';
 
 /** 静默刷新间隔。 */
 const GOAL_LIST_REFRESH_MS = 15_000;
+const EMPTY_GOALS: GoalCardView[] = [];
 
-export function useSessionGoals(sessionId: string | null): GoalCardView[] {
-  const [goals, setGoals] = React.useState<GoalCardView[]>([]);
+export interface UseSessionGoalsOptions {
+  /** 当前会话是否在运行中；传入后空闲且全终态目标时自动停表。 */
+  working?: boolean;
+  /** 外部刷新令牌（如手动重加载或回到前台）。 */
+  reloadNonce?: number;
+}
+
+interface GoalsState {
+  sessionId: string;
+  items: GoalCardView[];
+}
+
+export function useSessionGoals(
+  sessionId: string | null,
+  options?: UseSessionGoalsOptions,
+): GoalCardView[] {
+  const working = options?.working;
+  const reloadNonce = options?.reloadNonce ?? 0;
+  const [goalsState, setGoalsState] = React.useState<GoalsState | null>(null);
+  const sessionIdRef = React.useRef<string | null>(sessionId);
+  sessionIdRef.current = sessionId;
+  const requestSeqRef = React.useRef(0);
+
+  const goals =
+    sessionId !== null && goalsState !== null && goalsState.sessionId === sessionId
+      ? goalsState.items
+      : EMPTY_GOALS;
+
+  const refresh = React.useCallback(() => {
+    const targetSessionId = sessionIdRef.current;
+    if (targetSessionId === null) return;
+    const seq = ++requestSeqRef.current;
+    void goalIpc
+      .goalList()
+      .then((view) => {
+        if (sessionIdRef.current !== targetSessionId || seq !== requestSeqRef.current) return;
+        setGoalsState({
+          sessionId: targetSessionId,
+          items: view.goals.filter((goal) => goal.createdFromSessionId === targetSessionId),
+        });
+      })
+      .catch(() => {
+        // 读不到就保留上一次清单。
+      });
+  }, []);
+
   React.useEffect(() => {
     if (sessionId === null) {
-      setGoals([]);
+      requestSeqRef.current += 1;
+      setGoalsState(null);
       return undefined;
     }
-    let cancelled = false;
-    const refresh = () => {
-      void goalIpc
-        .goalList()
-        .then((view) => {
-          if (cancelled) return;
-          setGoals(view.goals.filter((goal) => goal.createdFromSessionId === sessionId));
-        })
-        .catch(() => {
-          // 读不到就保留上一次清单。
-        });
-    };
     refresh();
-    const timer = window.setInterval(refresh, GOAL_LIST_REFRESH_MS);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      requestSeqRef.current += 1;
     };
-  }, [sessionId]);
+  }, [sessionId, reloadNonce, refresh]);
+
+  const previousWorkingRef = React.useRef(working);
+  const previousSessionRef = React.useRef(sessionId);
+  React.useEffect(() => {
+    const sameSession = previousSessionRef.current === sessionId;
+    if (sameSession && previousWorkingRef.current === true && working === false && sessionId !== null) {
+      refresh();
+    }
+    previousWorkingRef.current = working;
+    previousSessionRef.current = sessionId;
+  }, [working, sessionId, refresh]);
+
+  const polling =
+    sessionId !== null && (working === undefined ? true : shouldPollSessionGoals(working, goals));
+
+  React.useEffect(() => {
+    if (!polling) return undefined;
+    const timer = window.setInterval(refresh, GOAL_LIST_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [polling, sessionId, refresh]);
+
   return goals;
 }

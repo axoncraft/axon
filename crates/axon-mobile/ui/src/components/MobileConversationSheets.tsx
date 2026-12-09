@@ -2,7 +2,9 @@ import React from 'react';
 import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import type { JobRow, SubagentRow, TurnState } from '@axon/ui-core/conversation/transcript';
+import type { SubagentRosterReloadOptions } from '@axon/ui-core/components/conversation/useSubagentRoster';
 import type { GoalCardView } from '@axon/ui-core/goalTypes';
+import type { SessionSubagentSummary } from '@axon/ui-core/subagentTypes';
 import type { WorkspaceItem } from '@axon/ui-core/types';
 import type { InspectorPlacement } from '../layout/inspectorPlacement';
 import { MobileAttachSheet } from './MobileAttachSheet';
@@ -30,6 +32,10 @@ export interface MobileConversationSheetsProps {
   onCloseGoals: () => void;
   subagentsOpen: boolean;
   subagents: SubagentRow[];
+  subagentStatusOf: (row: SubagentRow) => SubagentRow['status'];
+  subagentRoster: SessionSubagentSummary[] | null;
+  working: boolean;
+  onReloadSubagents: (options?: SubagentRosterReloadOptions) => Promise<void>;
   onCloseSubagents: () => void;
   onOpenSubagentSession: (item: SubagentRow) => void;
   jobsOpen: boolean;
@@ -59,6 +65,10 @@ export const MobileConversationSheets: React.FC<MobileConversationSheetsProps> =
   onCloseGoals,
   subagentsOpen,
   subagents,
+  subagentStatusOf,
+  subagentRoster,
+  working,
+  onReloadSubagents,
   onCloseSubagents,
   onOpenSubagentSession,
   jobsOpen,
@@ -135,26 +145,14 @@ export const MobileConversationSheets: React.FC<MobileConversationSheetsProps> =
         placement={placement}
         sessionId={selection?.sessionId ?? null}
         subagents={subagents}
+        statusOf={subagentStatusOf}
+        roster={subagentRoster}
+        working={working}
+        onReload={onReloadSubagents}
         onClose={onCloseSubagents}
-        onOpenSubagent={(item) => {
+        onOpenSubagent={(row) => {
           onCloseSubagents();
-          if (item.sessionId === null) return;
-          const matched = subagents.find(
-            (row) => row.sessionId === item.sessionId || row.agentId === item.agentId,
-          );
-          if (matched !== undefined) {
-            onOpenSubagentSession(matched);
-            return;
-          }
-          onSelectSession({
-            workspaceId: selection?.workspaceId ?? workspace?.id ?? '',
-            workspacePath: selection?.workspacePath ?? workspace?.path ?? '',
-            sessionId: item.sessionId,
-            destination: '',
-            title: item.title?.trim() || item.agentId || '子代理会话',
-            channel: 'subagent',
-            backTo: selection === null ? null : { ...selection, backTo: null },
-          });
+          onOpenSubagentSession(row);
         }}
       />
 

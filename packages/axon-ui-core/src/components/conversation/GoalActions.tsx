@@ -3,6 +3,7 @@ import { ChecklistIcon, ChevronDownIcon } from '../../icons';
 import { Dropdown } from '../ui/overlays';
 import { SectionHeader } from './JobPanel';
 import { StateDot, type StateDotState } from '../ui/surfaces';
+import { isRunningGoal } from '../../conversation/runtimeFacts';
 import type { GoalCardView, GoalStatus } from '../../goalTypes';
 
 /*
@@ -90,7 +91,7 @@ export const GoalActions: React.FC<{
 }> = ({ goals, onOpenGoal }) => {
   const now = Date.now();
   if (goals.length === 0) return null;
-  const active = goals.filter((goal) => goal.status === 'active' || goal.status === 'waiting');
+  const active = goals.filter((goal) => isRunningGoal(goal.status));
   return (
     <Dropdown
       align="end"

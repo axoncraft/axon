@@ -1,3 +1,5 @@
+import type { GoalStatus } from '../goalTypes';
+
 /**
  * 当前选中会话的运行时事实。
  *
@@ -70,13 +72,21 @@ export const JOB_ROSTER_REFRESH_MS = 10_000;
  * 转录里的 `jobStatus` 是启动那一刻的快照：作业结束后这一行不会自己更新，
  * 只看状态会把已经收口的任务永久算成进行中。后端名册才是权威判据；
  * 名册尚未对账（`null`）时退回状态判断，宁可多算一次也不误判成「没有任务」。
+ * 同一个 `jobId` 在进程重启后可能被重用，仅认最后一次出现的那一行，防止重复计数。
  */
 export function activeJobCount(
   jobs: ReadonlyArray<{ status: string; jobId: string | null }>,
-  liveJobIds: Set<string> | null,
+  liveJobIds: ReadonlySet<string> | null,
 ): number {
+  const lastIndexByJobId = new Map<string, number>();
+  for (let index = 0; index < jobs.length; index += 1) {
+    const jobId = jobs[index].jobId;
+    if (jobId !== null) lastIndexByJobId.set(jobId, index);
+  }
   let active = 0;
-  for (const job of jobs) {
+  for (let index = 0; index < jobs.length; index += 1) {
+    const job = jobs[index];
+    if (job.jobId !== null && lastIndexByJobId.get(job.jobId) !== index) continue;
     if (!isActiveJob(job.status)) continue;
     if (job.jobId === null || liveJobIds === null) {
       active += 1;
@@ -87,7 +97,74 @@ export function activeJobCount(
   return active;
 }
 
+/**
+ * 计算仍声称进行中的作业稳定签名。
+ *
+ * 仅在有新的活跃作业加入或状态变化时变化，流式输出正文时保持恒定，
+ * 用于驱动按需对账而不被增量输出帧反复触发。
+ */
+export function activeJobSnapshotKey(
+  jobs: ReadonlyArray<{ id?: string; status: string; jobId: string | null }>,
+): string {
+  const lastIndexByJobId = new Map<string, number>();
+  for (let index = 0; index < jobs.length; index += 1) {
+    const jobId = jobs[index].jobId;
+    if (jobId !== null) lastIndexByJobId.set(jobId, index);
+  }
+  const tokens: string[] = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    const job = jobs[index];
+    if (job.jobId !== null && lastIndexByJobId.get(job.jobId) !== index) continue;
+    if (!isActiveJob(job.status)) continue;
+    tokens.push(`${job.id ?? String(index)}:${job.jobId ?? ''}:${job.status}`);
+  }
+  return tokens.join('|');
+}
+
+/**
+ * 是否需要继续轮询活作业名册。
+ *
+ * 没有活跃作业或当前快照已经完成对账且后端无活作业时停表，避免历史会话空转打接口。
+ */
+export function shouldPollLiveJobs(
+  jobs: ReadonlyArray<{ status: string; jobId: string | null }>,
+  liveJobIds: ReadonlySet<string> | null,
+  reconciledForKey: boolean,
+): boolean {
+  const hasActiveSnapshot = jobs.some((job) => isActiveJob(job.status));
+  if (!hasActiveSnapshot) return false;
+  if (!reconciledForKey || liveJobIds === null) return true;
+  return activeJobCount(jobs, liveJobIds) > 0;
+}
+
 /** 子代理是否仍在进行。 */
 export function isActiveSubagent(status: string): boolean {
   return status === 'starting' || status === 'running' || status === 'waiting';
+}
+
+/** 目标是否处于运行中（进行中或等待中）。 */
+export function isRunningGoal(status: GoalStatus): boolean {
+  return status === 'active' || status === 'waiting';
+}
+
+/** 仍在运行中的目标数量，已结束与暂停不计入。 */
+export function activeGoalCount(goals: ReadonlyArray<{ status: GoalStatus }>): number {
+  let count = 0;
+  for (const goal of goals) {
+    if (isRunningGoal(goal.status)) count += 1;
+  }
+  return count;
+}
+
+/** 目标是否尚未落入终态（完成/失败/取消），存在推进可能时需要继续轮询。 */
+function isNonTerminalGoal(status: GoalStatus): boolean {
+  return status === 'proposed' || status === 'active' || status === 'waiting' || status === 'paused';
+}
+
+/** 会话空闲且全部目标已收口时停止轮询目标列表。 */
+export function shouldPollSessionGoals(
+  working: boolean,
+  goals: ReadonlyArray<{ status: GoalStatus }>,
+): boolean {
+  return working || goals.some((goal) => isNonTerminalGoal(goal.status));
 }
