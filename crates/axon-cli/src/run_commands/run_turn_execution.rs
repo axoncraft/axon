@@ -151,8 +151,7 @@ fn cancel_all_running_subagents(cancel_tokens: &Arc<Mutex<HashMap<AgentPath, Run
 /// 后续 `job_kill` / 会话级显式终止才能按路径找到它。
 /// 条目由子代理自己的完成回写清理（`remove_execution_cancel_token` 只在条目仍
 /// 属于本次执行时移除），不摘不会泄漏。
-fn release_running_subagents(_cancel_tokens: &Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>) {
-}
+fn release_running_subagents(_cancel_tokens: &Arc<Mutex<HashMap<AgentPath, RunCancelToken>>>) {}
 
 #[cfg(test)]
 mod tests {

@@ -26,8 +26,7 @@ const LIVE_PROJECTION_WORKER_PANIC: &str = "Daemon 实时投影批处理 worker 
 /// 子代理的生命周期可以长于父 run：父 run 收口时发送端被摘除，此后每条尾随事件
 /// 都会命中这个原因。它只表示父会话视图不再接收；事件不丢，由作业通道与子代理
 /// 自己的会话流继续呈报。
-pub(super) const PARENT_RUN_CLOSED_REASON: &str =
-    "父 run 已收口，子代理事件转由作业通道呈报";
+pub(super) const PARENT_RUN_CLOSED_REASON: &str = "父 run 已收口，子代理事件转由作业通道呈报";
 
 /// 执行 Provider turn，并把实时事件交给有界批处理 worker。
 pub(super) fn run_with_progress(
