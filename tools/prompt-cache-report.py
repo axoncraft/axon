@@ -6,7 +6,9 @@ provider 请求的缓存形状与实测用量。脚本只做聚合，不写任�
 
 * 累计命中率 = Σ cachedInputTokens / Σ totalInputTokens（口径与 usage 归一化一致）；
 * 前缀稳定率 = 非断裂原因（first_request / history_appended / exact_replay）的请求占比；
-* 断点覆盖 = cacheBreakpointCoverageBasisPoints 的均值，反映有多少历史落在断点之前。
+* 断点覆盖 = cacheBreakpointCoverageBasisPoints 的均值，反映有多少历史落在断点之前；
+* 首调命中也 = 会话最早一次请求的 cachedInputTokens / totalInputTokens，对应
+  `first_call_warm_ratio`：3 到 5 步的短会话如果首调全冷，累计命中率有固定上限。
 
 会话按 `sessionFingerprint` 聚合（16 位指纹，原文不落盘）；没有该字段的旧样本归入
 "(无会话指纹)" 一组，仍参与总计。
@@ -62,14 +64,24 @@ def new_bucket() -> dict:
         "stable_requests": 0,
         "coverage_basis_points_sum": 0,
         "coverage_rows": 0,
+        "first_sampled_at_ms": None,
+        "first_total_input_tokens": 0,
+        "first_cached_input_tokens": 0,
         "breaks": defaultdict(int),
     }
 
 
 def add_sample(bucket: dict, sample: dict) -> None:
     bucket["requests"] += 1
-    bucket["total_input_tokens"] += int(sample.get("totalInputTokens") or 0)
-    bucket["cached_input_tokens"] += int(sample.get("cachedInputTokens") or 0)
+    total_input_tokens = int(sample.get("totalInputTokens") or 0)
+    cached_input_tokens = int(sample.get("cachedInputTokens") or 0)
+    bucket["total_input_tokens"] += total_input_tokens
+    bucket["cached_input_tokens"] += cached_input_tokens
+    sampled_at_ms = int(sample.get("sampledAtMs") or 0)
+    if bucket["first_sampled_at_ms"] is None or sampled_at_ms < bucket["first_sampled_at_ms"]:
+        bucket["first_sampled_at_ms"] = sampled_at_ms
+        bucket["first_total_input_tokens"] = total_input_tokens
+        bucket["first_cached_input_tokens"] = cached_input_tokens
     reason = str(sample.get("cacheBreakReason") or "unknown")
     bucket["breaks"][reason] += 1
     if reason in STABLE_REASONS:
@@ -95,6 +107,11 @@ def coverage_rate(bucket: dict) -> float:
     return 0.0 if rows <= 0 else bucket["coverage_basis_points_sum"] / rows / 100.0
 
 
+def first_call_warm(bucket: dict) -> float:
+    total = bucket["first_total_input_tokens"]
+    return 0.0 if total <= 0 else bucket["first_cached_input_tokens"] * 100.0 / total
+
+
 def break_summary(bucket: dict) -> str:
     items = sorted(bucket["breaks"].items(), key=lambda item: (-item[1], item[0]))
     return ", ".join(f"{reason}={count}" for reason, count in items)
@@ -103,18 +120,20 @@ def break_summary(bucket: dict) -> str:
 def render(sessions: dict, total: dict) -> None:
     print(
         f"{'会话':<20}{'请求':>6}{'输入token':>14}{'缓存token':>14}"
-        f"{'累计命中':>10}{'前缀稳定':>10}{'断点覆盖':>10}"
+        f"{'累计命中':>10}{'首调命中也':>12}{'前缀稳定':>10}{'断点覆盖':>10}"
     )
     for name in sorted(sessions):
         bucket = sessions[name]
         print(
             f"{name:<20}{bucket['requests']:>6}{bucket['total_input_tokens']:>14}"
             f"{bucket['cached_input_tokens']:>14}{hit_rate(bucket):>9.2f}%"
+            f"{first_call_warm(bucket):>11.2f}%"
             f"{stability_rate(bucket):>9.2f}%{coverage_rate(bucket):>9.2f}%"
         )
     print(
         f"{'合计':<20}{total['requests']:>6}{total['total_input_tokens']:>14}"
         f"{total['cached_input_tokens']:>14}{hit_rate(total):>9.2f}%"
+        f"{'-':>12}"
         f"{stability_rate(total):>9.2f}%{coverage_rate(total):>9.2f}%"
     )
     print()
