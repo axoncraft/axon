@@ -56,38 +56,30 @@ pub(super) fn build_execution_evidence(receipts: &[RunToolReceipt]) -> Execution
         .enumerate()
         .map(|(index, receipt)| evidence_record(index, receipt))
         .collect::<Vec<_>>();
-    for index in 0..records.len() {
-        if records[index].kind != ExecutionEvidenceKind::ArtifactWrite
-            || !records[index].runtime_verified
-        {
-            continue;
+    // 单次倒序扫描累积「后续验证」：每条写入回执直接复用累积结果，不再为每个下标重扫
+    // 全表。原实现是 O(n²)：外层遍历每条回执，内层再遍历一次全表找后续验证。
+    let mut later_verified: Vec<String> = Vec::new();
+    let mut later_failed_validation = false;
+    for record in records.iter_mut().rev() {
+        if record.kind == ExecutionEvidenceKind::ArtifactWrite && record.runtime_verified {
+            record.status = if later_verified.is_empty() && later_failed_validation {
+                ExecutionEvidenceStatus::Contradicted
+            } else if later_verified.is_empty() {
+                ExecutionEvidenceStatus::Executed
+            } else {
+                ExecutionEvidenceStatus::Verified
+            };
+            record.verification_refs = later_verified.iter().rev().cloned().collect();
         }
-        let verification_refs = records
-            .iter()
-            .enumerate()
-            .filter(|(validation_index, record)| {
-                *validation_index > index
-                    && record.kind == ExecutionEvidenceKind::Validation
-                    && record.status == ExecutionEvidenceStatus::Verified
-            })
-            .map(|(_, record)| record.evidence_ref.clone())
-            .collect::<Vec<_>>();
-        let has_failed_validation = records
-            .iter()
-            .enumerate()
-            .any(|(validation_index, record)| {
-                validation_index > index
-                    && record.kind == ExecutionEvidenceKind::Validation
-                    && record.status == ExecutionEvidenceStatus::Attempted
-            });
-        records[index].status = if verification_refs.is_empty() && has_failed_validation {
-            ExecutionEvidenceStatus::Contradicted
-        } else if verification_refs.is_empty() {
-            ExecutionEvidenceStatus::Executed
-        } else {
-            ExecutionEvidenceStatus::Verified
-        };
-        records[index].verification_refs = verification_refs;
+        match (record.kind, record.status) {
+            (ExecutionEvidenceKind::Validation, ExecutionEvidenceStatus::Verified) => {
+                later_verified.push(record.evidence_ref.clone());
+            }
+            (ExecutionEvidenceKind::Validation, ExecutionEvidenceStatus::Attempted) => {
+                later_failed_validation = true;
+            }
+            _ => {}
+        }
     }
     ExecutionEvidenceIndex { records }
 }

@@ -6,7 +6,11 @@
 use axon_domain::{CronJob, CronRunRecord};
 
 use super::{
-    execution::{CronExecutionAdapter, execute_cron_job},
+    execution::{
+        CronAgentOutcome, CronExecutionAdapter, cron_source_key, finish_cron_job, next_job_after,
+        run_cron_job, run_id,
+    },
+    inflight::{CRON_INFLIGHT_HOLD_MS, CronInflight},
     now_ms,
     repository::{CronClaim, CronRepository},
     schedule::{next_run_from, parse_schedule},
@@ -28,6 +32,10 @@ pub(super) struct CronTickBatch {
     pub(super) runs: Vec<CronRunRecord>,
     /// 本轮判定为已经错过、只顺延未执行的数量。
     pub(super) skipped: usize,
+    /// 已转入在途跟踪、尚未收口的数量。
+    pub(super) deferred: usize,
+    /// 因已有在途回合而保持认领、本轮不执行的数量。
+    pub(super) held: usize,
 }
 
 /// 一次 tick 的领取结果：只认领，不执行。
@@ -37,6 +45,8 @@ pub(super) struct CronClaimBatch {
     pub(super) claims: Vec<CronClaim>,
     /// 本轮判定为已经错过、只顺延未执行的数量。
     pub(super) skipped: usize,
+    /// 因已有在途回合而保持认领、本轮不执行的数量。
+    pub(super) held: usize,
 }
 
 /// 本轮派发结果：tick 只回摘要，执行由执行侧继续推进。
@@ -76,7 +86,7 @@ fn claim_due_jobs(
     mut has_capacity: impl FnMut(usize) -> bool,
 ) -> Result<CronClaimBatch, String> {
     let mut batch = CronClaimBatch::default();
-    while batch.claims.len() + batch.skipped < limit {
+    while batch.claims.len() + batch.skipped + batch.held < limit {
         if !has_capacity(batch.claims.len()) {
             break;
         }
@@ -97,6 +107,13 @@ fn claim_due_jobs(
             batch.skipped += 1;
             continue;
         }
+        // 已有在途回合（前台等待到期、Daemon 仍在执行）：在途期间还没有运行记录，
+        // 只能按在途行判重。保持认领但不推进计划，等观察者按真实终态收口。
+        if repository.inflight_for_job(&claim.job.job_id)?.is_some() {
+            repository.hold_claim(&claim, now.saturating_add(CRON_INFLIGHT_HOLD_MS))?;
+            batch.held += 1;
+            continue;
+        }
         batch.claims.push(claim);
     }
     Ok(batch)
@@ -115,13 +132,23 @@ pub(super) fn execute_due_jobs(
     let claims = claim_due_jobs(&repository, limit, scheduler_alive_since_ms, |_| true)?;
     let mut batch = CronTickBatch {
         skipped: claims.skipped,
+        held: claims.held,
         ..CronTickBatch::default()
     };
     for claim in claims.claims {
-        batch.jobs.push(claim.job.clone());
-        batch
-            .runs
-            .push(execute_and_persist(adapter, &repository, &claim, true)?);
+        match execute_and_persist(adapter, &repository, &claim, true)? {
+            CronRunAttempt::Settled(run) => {
+                batch.jobs.push(claim.job.clone());
+                batch.runs.push(*run);
+            }
+            CronRunAttempt::Deferred => batch.deferred += 1,
+        }
+    }
+    if batch.deferred > 0 || batch.held > 0 {
+        axon_logger::info(&format!(
+            "cron tick 在途回合：deferred={} held={}",
+            batch.deferred, batch.held
+        ));
     }
     Ok(batch)
 }
@@ -134,6 +161,15 @@ pub(crate) fn dispatch_due_jobs(
     scheduler_alive_since_ms: u64,
 ) -> Result<CronTickDispatch, String> {
     let repository = CronRepository::open(adapter.axon_root())?;
+    // 进程重启后，上一个进程留下的在途回合必须先被收养：否则租约到期会把它当成
+    // 「没跑过」再执行一遍。收养只起观察线程，不阻塞调度。
+    match adapter.adopt_agent_runs() {
+        Ok(adopted) if adopted > 0 => {
+            axon_logger::info(&format!("cron 已收养 {adopted} 个在途回合，等待真实终态"))
+        }
+        Ok(_) => {}
+        Err(error) => axon_logger::warning(&format!("cron 收养在途回合失败：{error}")),
+    }
     let claims = claim_due_jobs(&repository, limit, scheduler_alive_since_ms, |reserved| {
         pool.has_capacity_with(reserved)
     })?;
@@ -185,32 +221,71 @@ fn reschedule_missed(
 ///
 /// `scheduled` 为真表示这是一次计划触发，需要推进 `next_run_at_ms`；手动执行只写
 /// 执行事实，不消费一次性计划，也不推迟下一次定时执行。
+/// 一次认领的执行结果：已收口，或已转入在途跟踪。
+#[derive(Debug)]
+pub(crate) enum CronRunAttempt {
+    Settled(Box<CronRunRecord>),
+    /// 前台等待到期、Daemon 仍在执行：在途事实已落库，没有运行记录。
+    Deferred,
+}
+
 pub(crate) fn execute_and_persist(
     adapter: &dyn CronExecutionAdapter,
     repository: &CronRepository,
     claim: &CronClaim,
     scheduled: bool,
-) -> Result<CronRunRecord, String> {
+) -> Result<CronRunAttempt, String> {
     let started_at_ms = now_ms();
     let heartbeat = repository.start_heartbeat(claim.claim_id.clone());
-    let run = execute_cron_job(adapter, &claim.job, started_at_ms);
-    let finished_at_ms = now_ms();
-    let next_job = if scheduled {
-        let schedule = parse_schedule(&claim.job.schedule)?;
-        let scheduled_at_ms = claim.job.next_run_at_ms.unwrap_or(finished_at_ms);
-        claim.job.after_run(
-            finished_at_ms,
-            next_run_from(&schedule, scheduled_at_ms, finished_at_ms),
-            schedule.is_one_shot(),
-        )
-    } else {
-        claim
-            .job
-            .after_run(finished_at_ms, claim.job.next_run_at_ms, false)
+    // 提交幂等键必须先于执行确定：进程在「提交成功、在途事实落库」之间崩溃时，
+    // 重试必须命中同一回合，而不是把同一触发点再执行一遍。
+    let source_key = cron_source_key(
+        &claim.job.job_id,
+        scheduled,
+        claim.job.next_run_at_ms.unwrap_or(started_at_ms),
+        started_at_ms,
+    );
+    let outcome = match run_cron_job(adapter, &claim.job, &source_key) {
+        CronAgentOutcome::PendingRun(interaction) => {
+            let pending = CronInflight {
+                job_id: claim.job.job_id.clone(),
+                run_id: run_id(&claim.job.job_id, started_at_ms),
+                job_revision: claim.job.revision,
+                job: claim.job.clone(),
+                interaction,
+                started_at_ms,
+                trigger_at_ms: claim.job.next_run_at_ms.unwrap_or(started_at_ms),
+                scheduled,
+            };
+            match adapter.defer_agent_run(pending) {
+                Ok(()) => {
+                    repo_hold(repository, claim)?;
+                    heartbeat.finish()?;
+                    return Ok(CronRunAttempt::Deferred);
+                }
+                // 跟踪不可用必须显式降级：宁可如实记一次失败，也不能假装它已经成功。
+                Err(error) => CronAgentOutcome::Failed(format!(
+                    "在途回合无法跟踪（{error}）；Daemon 中这一轮可能仍在执行"
+                )),
+            }
+        }
+        outcome => outcome,
     };
+    let run = finish_cron_job(adapter, &claim.job, started_at_ms, outcome);
+    let next_job = next_job_after(
+        &claim.job,
+        scheduled,
+        claim.job.next_run_at_ms.unwrap_or(run.finished_at_ms),
+        run.finished_at_ms,
+    )?;
     heartbeat.finish()?;
     repository.complete_claim(claim, &run, &next_job)?;
-    Ok(run)
+    Ok(CronRunAttempt::Settled(Box::new(run)))
+}
+
+/// 保持认领但不推进计划：只把租约续到在途保持窗口。
+fn repo_hold(repository: &CronRepository, claim: &CronClaim) -> Result<(), String> {
+    repository.hold_claim(claim, now_ms().saturating_add(CRON_INFLIGHT_HOLD_MS))
 }
 
 #[cfg(test)]
@@ -259,7 +334,12 @@ mod tests {
             &self.root
         }
 
-        fn execute_agent(&self, _job: &CronJob, _prompt: &str) -> CronAgentOutcome {
+        fn execute_agent(
+            &self,
+            _job: &CronJob,
+            _prompt: &str,
+            _source_key: &str,
+        ) -> CronAgentOutcome {
             self.executed.fetch_add(1, Ordering::SeqCst);
             CronAgentOutcome::Completed(String::new())
         }
@@ -313,7 +393,12 @@ mod tests {
             &self.root
         }
 
-        fn execute_agent(&self, job: &CronJob, _prompt: &str) -> CronAgentOutcome {
+        fn execute_agent(
+            &self,
+            job: &CronJob,
+            _prompt: &str,
+            _source_key: &str,
+        ) -> CronAgentOutcome {
             self.executed
                 .lock()
                 .expect("执行记录锁")
@@ -439,7 +524,12 @@ mod tests {
             &self.root
         }
 
-        fn execute_agent(&self, _job: &CronJob, _prompt: &str) -> CronAgentOutcome {
+        fn execute_agent(
+            &self,
+            _job: &CronJob,
+            _prompt: &str,
+            _source_key: &str,
+        ) -> CronAgentOutcome {
             CronAgentOutcome::Failed(
                 "整体等待超时：Daemon Primary Turn 在 10 分钟内未落终态".to_owned(),
             )

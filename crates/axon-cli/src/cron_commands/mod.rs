@@ -10,6 +10,7 @@ mod execution;
 mod holiday_calendar;
 mod holiday_commands;
 pub(crate) mod holiday_sync;
+mod inflight;
 mod render;
 pub(crate) mod repository;
 mod runtime_cleanup;
@@ -17,6 +18,7 @@ mod runtime_cleanup_counts;
 mod runtime_cleanup_families;
 mod runtime_event_archive;
 pub(crate) mod schedule;
+mod script;
 mod session_binding;
 mod session_cleanup;
 pub(crate) use session_binding::{

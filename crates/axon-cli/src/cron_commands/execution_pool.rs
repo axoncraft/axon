@@ -14,12 +14,10 @@ use std::{
     time::Instant,
 };
 
-use axon_domain::CronRunRecord;
-
 use super::{
     execution::CronExecutionAdapter,
     repository::{CronClaim, CronRepository},
-    tick::execute_and_persist,
+    tick::{CronRunAttempt, execute_and_persist},
 };
 use crate::constants::DAEMON_TURN_WAIT_LIMIT;
 
@@ -195,7 +193,7 @@ fn execute_claim(
     adapter: &dyn CronExecutionAdapter,
     claim: &CronClaim,
     scheduled: bool,
-) -> Result<CronRunRecord, String> {
+) -> Result<CronRunAttempt, String> {
     let repository = CronRepository::open(adapter.axon_root())?;
     execute_and_persist(adapter, &repository, claim, scheduled)
 }

@@ -133,14 +133,17 @@ mod run_tool_benchmark_tests;
 
 pub(crate) use axon_agent_runtime::RunCancelToken;
 pub(crate) use daemon_interaction_client::{
-    execute_daemon_interaction, interaction_ended_interrupted, run_daemon_interaction,
+    daemon_interaction_status, daemon_turn_wait_timed_out, execute_daemon_interaction,
+    interaction_ended_interrupted, interaction_status_in_flight, observe_daemon_interaction,
+    run_daemon_interaction,
 };
 pub(crate) use daemon_interaction_submission::{
     submit_daemon_interaction, submit_prepared_daemon_interaction,
 };
 pub(crate) use interaction_adapter::{
     PreparedInteraction, interaction_store, prepare_background_interaction,
-    prepare_interaction_from_prompt_as, register_workspace, register_workspace_record,
+    prepare_background_interaction_with_source, prepare_interaction_from_prompt_as,
+    register_workspace, register_workspace_record,
 };
 pub(crate) use interactive_tui::run_agent_tui_entry;
 pub(crate) use run_agent_identity::RunAgentIdentity;

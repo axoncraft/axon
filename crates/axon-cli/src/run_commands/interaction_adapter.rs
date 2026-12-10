@@ -46,6 +46,7 @@ pub(crate) fn prepare_interaction_from_prompt_as(
         prompt,
         now_ms,
         client,
+        None,
     )
 }
 
@@ -72,6 +73,34 @@ pub(crate) fn prepare_background_interaction(
     now_ms: u64,
     client: Option<&str>,
 ) -> Result<PreparedInteraction, String> {
+    prepare_background_interaction_with_source(
+        session,
+        cwd,
+        config_path,
+        channel,
+        destination,
+        prompt,
+        now_ms,
+        client,
+        None,
+    )
+}
+
+/// 带来源幂等键的后台提交入口。
+///
+/// 传 `Some(key)` 时，同一键重复提交会命中 Daemon 的既有回合：进程在「提交成功、在途
+/// 事实落库」之间崩溃后，重试不会把同一触发点再执行一遍。传 `None` 时退回一次性 UUID。
+pub(crate) fn prepare_background_interaction_with_source(
+    session: &DaemonSessionId,
+    cwd: &Path,
+    config_path: Option<&Path>,
+    channel: &str,
+    destination: &str,
+    prompt: &str,
+    now_ms: u64,
+    client: Option<&str>,
+    source_key: Option<String>,
+) -> Result<PreparedInteraction, String> {
     prepare_interaction_with(
         SessionKindPolicy::AnyKind,
         Some(session),
@@ -82,6 +111,7 @@ pub(crate) fn prepare_background_interaction(
         prompt,
         now_ms,
         client,
+        source_key,
     )
 }
 
@@ -95,12 +125,13 @@ fn prepare_interaction_with(
     prompt: &str,
     now_ms: u64,
     client: Option<&str>,
+    source_key: Option<String>,
 ) -> Result<PreparedInteraction, String> {
     let cwd_workspace = WorkspaceResolver
         .resolve(cwd, now_ms)
         .map_err(|error| error.to_string())?;
-    // 交互标识由服务端生成（ULID）；来源幂等键仍是一次性的消息标识。
-    let message_id = Uuid::new_v4().to_string();
+    // 交互标识由服务端生成（ULID）；来源幂等键默认一次性，后台触发可换成稳定键。
+    let message_id = source_key.unwrap_or_else(|| Uuid::new_v4().to_string());
     let interaction_id = axon_session::new_interaction_id();
     let mut source =
         InteractionSource::new(channel, message_id).map_err(|error| error.to_string())?;

@@ -432,6 +432,44 @@ impl CronRepository {
             job_id TEXT PRIMARY KEY, model TEXT NOT NULL, reasoning_effort TEXT NOT NULL)",
             )
             .map_err(db_error("创建 Cron 模型配置表"))?;
+        // 在途回合不参与 schema 版本：新表用 IF NOT EXISTS 幂等补齐，老库直接多一张表，
+        // 不做搬迁重建（重建只针对已存在的业务表，缺表时建目标形态即可）。
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS cron_agent_inflight (
+                    job_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    job_revision INTEGER NOT NULL,
+                    job_payload_json TEXT NOT NULL,
+                    interaction_json TEXT NOT NULL,
+                    interaction_id TEXT NOT NULL,
+                    started_at_ms INTEGER NOT NULL,
+                    trigger_at_ms INTEGER NOT NULL,
+                    scheduled INTEGER NOT NULL,
+                    observer_pid INTEGER NOT NULL,
+                    observer_token TEXT NOT NULL DEFAULT '',
+                    observer_until_ms INTEGER NOT NULL,
+                    created_at_ms INTEGER NOT NULL
+                )",
+            )
+            .map_err(db_error("创建 Cron 在途回合表"))?;
+        // 观察者令牌是本轮演进新增的列：老库就地补列，不重建、不丢在途行。
+        let has_observer_token: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('cron_agent_inflight')
+                  WHERE name = 'observer_token'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error("检查 Cron 在途观察者令牌列"))?;
+        if has_observer_token == 0 {
+            connection
+                .execute_batch(
+                    "ALTER TABLE cron_agent_inflight
+                        ADD COLUMN observer_token TEXT NOT NULL DEFAULT ''",
+                )
+                .map_err(db_error("补齐 Cron 在途观察者令牌列"))?;
+        }
         Ok(connection)
     }
 
@@ -599,7 +637,7 @@ fn delete_expired_runs(connection: &mut Connection, cutoff: i64) -> Result<usize
     Ok(deleted)
 }
 
-fn insert_run(connection: &Connection, run: &CronRunRecord) -> Result<(), String> {
+pub(super) fn insert_run(connection: &Connection, run: &CronRunRecord) -> Result<(), String> {
     connection
         .execute(
             "INSERT INTO cron_runs
@@ -639,7 +677,7 @@ fn decode_job(payload: &str) -> Result<CronJob, String> {
     serde_json::from_value(value).map_err(|error| format!("解析 cron job 失败：{error}"))
 }
 
-fn decode_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CronJob> {
+pub(super) fn decode_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CronJob> {
     let payload = row.get::<_, String>(0)?;
     decode_job(&payload).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(

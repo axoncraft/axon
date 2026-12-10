@@ -8,6 +8,16 @@ use crate::run_commands::run_semantic_salience::{
     should_skip_semantic_salience_locally, skip_semantic_assessment,
 };
 
+use axon_agent_runtime::{
+    ExecutionEvidenceKind, ExecutionEvidenceRecord, ExecutionEvidenceStatus, SelectedSkillExecution,
+};
+
+use crate::run_commands::run_semantic_salience::semantic_salience_budget::{
+    SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES, SEMANTIC_SALIENCE_MAX_EVIDENCE_RECORDS,
+    SEMANTIC_SALIENCE_MAX_VERIFICATION_REFS, SEMANTIC_SALIENCE_MESSAGE_PREFIX,
+    budget_semantic_payload,
+};
+
 /// Provider 兼容层不接受数组 schema 上的 `uniqueItems`，去重约束由运行时校验承担。
 #[test]
 fn output_schema_omits_provider_unsupported_unique_items() {
@@ -337,4 +347,274 @@ fn local_pre_filter_skips_only_trivial_zero_tool_and_non_completed_turns() {
     let mut failed_turn = with_verified_tool;
     failed_turn.final_status = TurnFinalStatus::Failed;
     assert!(should_skip_semantic_salience_locally(&failed_turn).is_some());
+}
+/// 解析预算裁剪后的消息，校验前缀并反序列化事实包。
+fn parse_budgeted(payload: &str) -> TurnOutcomeEnvelope {
+    let json = payload
+        .strip_prefix(SEMANTIC_SALIENCE_MESSAGE_PREFIX)
+        .expect("评估消息必须保留固定前缀");
+    serde_json::from_str(json).expect("裁剪后的事实包必须仍是合法 JSON")
+}
+
+fn evidence_record(
+    index: usize,
+    kind: ExecutionEvidenceKind,
+    status: ExecutionEvidenceStatus,
+) -> ExecutionEvidenceRecord {
+    ExecutionEvidenceRecord {
+        evidence_ref: format!("receipt:{}", index + 1),
+        tool_name: "builtin.shell_command".to_owned(),
+        status,
+        kind,
+        runtime_verified: status != ExecutionEvidenceStatus::Attempted,
+        verification_refs: Vec::new(),
+    }
+}
+
+/// 巨大 UTF-8 与超长标识必须被压进 24 KiB，且裁剪后的 JSON 仍可反序列化。
+#[test]
+fn budget_caps_huge_utf8_payload_at_24_kib() {
+    let mut envelope = envelope();
+    envelope.user_intent_summary = format!("{}{}", "汉".repeat(4_000), "😀".repeat(2_000));
+    envelope.assistant_outcome_summary = "\\".repeat(8_000);
+    envelope.conversation_id = "会话".repeat(2_000);
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+
+    assert!(
+        payload.message.len() <= SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES,
+        "实际 {} 字节超过 24 KiB",
+        payload.message.len()
+    );
+    assert!(payload.report.trimmed(), "超预算输入必须留下裁剪痕迹");
+    assert!(payload.report.total_bytes <= SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES);
+    let bounded = parse_budgeted(&payload.message);
+    assert!(!bounded.user_intent_summary.is_empty());
+    assert_eq!(
+        envelope.conversation_id.chars().count(),
+        4_000,
+        "入参不得被就地改写"
+    );
+}
+
+/// 证据条数与单条验证引用都必须收敛到契约上限，且不产生悬空引用。
+#[test]
+fn budget_caps_evidence_records_and_verification_refs_without_dangling_refs() {
+    let mut records = Vec::new();
+    for index in 0..20 {
+        records.push(evidence_record(
+            index,
+            ExecutionEvidenceKind::ArtifactWrite,
+            ExecutionEvidenceStatus::Verified,
+        ));
+    }
+    for index in 20..40 {
+        records.push(evidence_record(
+            index,
+            ExecutionEvidenceKind::Validation,
+            ExecutionEvidenceStatus::Verified,
+        ));
+    }
+    for record in records.iter_mut().take(20) {
+        record.verification_refs = (20..40)
+            .map(|index| format!("receipt:{}", index + 1))
+            .collect();
+    }
+    for index in 40..240 {
+        records.push(evidence_record(
+            index,
+            ExecutionEvidenceKind::ToolExecution,
+            ExecutionEvidenceStatus::Executed,
+        ));
+    }
+    let mut envelope = envelope();
+    envelope.execution_evidence = ExecutionEvidenceIndex { records };
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+    let bounded = parse_budgeted(&payload.message);
+    let kept = &bounded.execution_evidence.records;
+
+    assert_eq!(kept.len(), SEMANTIC_SALIENCE_MAX_EVIDENCE_RECORDS);
+    assert!(
+        payload.message.len() <= SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES,
+        "证据上限本身也必须服从 24 KiB 总预算"
+    );
+    let allowed = bounded.evidence_refs();
+    for record in kept {
+        assert!(
+            record.verification_refs.len() <= SEMANTIC_SALIENCE_MAX_VERIFICATION_REFS,
+            "单条验证引用不得超过 8 条"
+        );
+        for reference in &record.verification_refs {
+            assert!(
+                allowed.contains(reference.as_str()),
+                "不得出现悬空验证引用：{reference}"
+            );
+        }
+    }
+    assert!(
+        kept.iter()
+            .any(|record| record.evidence_ref == "receipt:21"),
+        "保留记录的 receipt 身份必须是原始序号，不能重新编号"
+    );
+    assert_eq!(
+        envelope.execution_evidence.records.len(),
+        240,
+        "原始归档必须保持完整"
+    );
+    assert_eq!(payload.report.dropped_verification_refs, 20 * 12);
+}
+
+/// 边界：引用正好 8 条时不裁剪，第 9 条才触发截断。
+#[test]
+fn budget_boundary_truncates_only_refs_above_eight() {
+    let mut records = vec![evidence_record(
+        0,
+        ExecutionEvidenceKind::ArtifactWrite,
+        ExecutionEvidenceStatus::Verified,
+    )];
+    for index in 1..=8 {
+        records.push(evidence_record(
+            index,
+            ExecutionEvidenceKind::Validation,
+            ExecutionEvidenceStatus::Verified,
+        ));
+    }
+    for record in records.iter_mut().take(1) {
+        record.verification_refs = (1..=8)
+            .map(|index| format!("receipt:{}", index + 1))
+            .collect();
+    }
+    let mut envelope = envelope();
+    envelope.execution_evidence = ExecutionEvidenceIndex { records };
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+    let bounded = parse_budgeted(&payload.message);
+    assert_eq!(
+        bounded.execution_evidence.records[0]
+            .verification_refs
+            .len(),
+        8
+    );
+    assert_eq!(payload.report.dropped_verification_refs, 0);
+    assert_eq!(bounded.execution_evidence.records.len(), 9);
+
+    let mut nine = envelope.clone();
+    nine.execution_evidence.records.push(evidence_record(
+        9,
+        ExecutionEvidenceKind::Validation,
+        ExecutionEvidenceStatus::Verified,
+    ));
+    nine.execution_evidence.records[0]
+        .verification_refs
+        .push("receipt:10".to_owned());
+
+    let payload = budget_semantic_payload(&nine).expect("预算裁剪必须成功");
+    let bounded = parse_budgeted(&payload.message);
+    assert_eq!(
+        bounded.execution_evidence.records[0]
+            .verification_refs
+            .len(),
+        8
+    );
+    assert_eq!(payload.report.dropped_verification_refs, 1);
+}
+
+/// 常规小事实包必须零改动通过，避免预算逻辑改变正常输入。
+#[test]
+fn budget_keeps_small_envelope_byte_identical() {
+    let mut envelope = envelope();
+    envelope.execution_evidence = ExecutionEvidenceIndex {
+        records: vec![evidence_record(
+            0,
+            ExecutionEvidenceKind::Validation,
+            ExecutionEvidenceStatus::Verified,
+        )],
+    };
+    let expected = format!(
+        "{SEMANTIC_SALIENCE_MESSAGE_PREFIX}{}",
+        serde_json::to_string(&envelope).expect("原始事实包可序列化")
+    );
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+
+    assert!(!payload.report.trimmed());
+    assert_eq!(payload.message, expected);
+    assert_eq!(payload.report.kept_records, 1);
+}
+
+/// 转义膨胀最严重的引号、反斜杠与控制字符同样不得突破硬预算。
+#[test]
+fn budget_handles_escape_heavy_text_and_keeps_json_parseable() {
+    let mut envelope = envelope();
+    envelope.user_intent_summary = "\"\\\u{1}\n".repeat(4_000);
+    envelope.assistant_outcome_summary = "\u{7f}".repeat(6_000);
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+
+    assert!(payload.message.len() <= SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES);
+    let bounded = parse_budgeted(&payload.message);
+    assert!(
+        bounded.user_intent_summary.contains("预算裁剪"),
+        "转义膨胀的摘要必须留下可见裁剪标记"
+    );
+    assert!(bounded.assistant_outcome_summary.len() < 6_000);
+}
+
+/// 调用回执被裁掉时，Skill 结论必须退回未验证，不能留下无据可查的引用。
+#[test]
+fn budget_demotes_skill_when_invocation_receipt_is_dropped() {
+    let mut records = Vec::new();
+    for index in 0..70 {
+        records.push(evidence_record(
+            index,
+            ExecutionEvidenceKind::ArtifactWrite,
+            ExecutionEvidenceStatus::Executed,
+        ));
+    }
+    records.push(evidence_record(
+        70,
+        ExecutionEvidenceKind::SkillInvocation,
+        ExecutionEvidenceStatus::Executed,
+    ));
+    records.push(evidence_record(
+        71,
+        ExecutionEvidenceKind::Validation,
+        ExecutionEvidenceStatus::Verified,
+    ));
+    let mut envelope = envelope();
+    envelope.execution_evidence = ExecutionEvidenceIndex { records };
+    envelope.selected_skill = Some(SelectedSkillExecution {
+        skill_name: "release-notes".to_owned(),
+        execution_verified: true,
+        evidence_refs: vec!["receipt:71".to_owned(), "receipt:72".to_owned()],
+    });
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+    let bounded = parse_budgeted(&payload.message);
+    let skill = bounded.selected_skill.expect("Skill 结论仍然保留");
+
+    assert!(!skill.execution_verified, "调用回执不可见时必须退回未验证");
+    assert!(skill.evidence_refs.is_empty());
+    assert!(payload.report.selected_skill_demoted);
+    assert_eq!(payload.report.dropped_skill_refs, 2);
+}
+
+/// 超长标识字段必须被截短而不是撑爆预算，且原始归档保持可核验的完整内容。
+#[test]
+fn budget_bounds_oversized_identifiers_and_preserves_archive() {
+    let mut envelope = envelope();
+    envelope.conversation_id = "c".repeat(50_000);
+    envelope.user_message_ref = format!("message:user:{}", "x".repeat(20_000));
+    let archived = serde_json::to_string(&envelope).expect("原始事实包可序列化");
+
+    let payload = budget_semantic_payload(&envelope).expect("预算裁剪必须成功");
+
+    assert!(payload.message.len() <= SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES);
+    assert!(payload.report.identifiers_truncated >= 2);
+    assert!(
+        serde_json::to_string(&envelope).expect("原始事实包仍可序列化") == archived,
+        "裁剪不得影响原始归档"
+    );
+    assert!(archived.len() > SEMANTIC_SALIENCE_INPUT_BUDGET_BYTES);
 }

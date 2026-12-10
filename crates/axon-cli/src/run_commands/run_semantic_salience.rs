@@ -15,6 +15,9 @@ use super::{
     run_subagent_executor::RunSubagentExecutionStatus,
 };
 
+#[path = "semantic_salience_budget.rs"]
+pub(crate) mod semantic_salience_budget;
+
 /// 评估子任务的标签：会话投影与钩子匹配都靠它。
 pub(super) const SEMANTIC_SALIENCE_LABEL: &str = "semantic_salience";
 /// 轻量评估的单次预算。
@@ -102,10 +105,17 @@ pub(super) fn assess_semantic_salience(
         axon_logger::debug(&format!("语义显著性评估本地快筛跳过：{reason}"));
         return SemanticAssessmentOutcome::default();
     }
-    let Ok(envelope_json) = serde_json::to_string(envelope) else {
-        return skip_semantic_assessment("事实包序列化失败");
+    let payload = match semantic_salience_budget::budget_semantic_payload(envelope) {
+        Ok(payload) => payload,
+        Err(reason) => return skip_semantic_assessment(reason),
     };
-    let message = format!("评估以下有界事实包：\n{envelope_json}");
+    if payload.report.trimmed() {
+        axon_logger::warning(&format!(
+            "语义显著性评估输入已按 24KiB 预算裁剪：{}",
+            payload.report.summary()
+        ));
+    }
+    let message = payload.message;
     let entry = SubagentDelegationEntry {
         dispatch_order: 0,
         label: SEMANTIC_SALIENCE_LABEL.to_owned(),

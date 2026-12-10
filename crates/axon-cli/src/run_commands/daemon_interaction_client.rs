@@ -1,9 +1,11 @@
 //! CLI/TUI 到 Daemon Primary Turn 的执行编排与输出渲染。
 
-use std::{collections::HashMap, io::Write, path::Path, time::Instant};
-
-#[cfg(test)]
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use axon_daemon::primary_session_id_for_interaction;
 use axon_domain::InteractionRecord;
@@ -278,6 +280,65 @@ pub(crate) fn execute_daemon_interaction(
     })
 }
 
+/// 接续观察一条**已经提交**的 Interaction，直到终态或本次等待预算到期。
+///
+/// 与 [`execute_daemon_interaction`] 的分工：这里不提交、不新建回合，供恢复路径使用
+/// （Cron 在途回合）。到期只说明这一轮还在跑，不是失败判据，调用方必须自行区分。
+pub(crate) fn observe_daemon_interaction(
+    interaction: InteractionRecord,
+    config_path: Option<&Path>,
+    wait_limit: Duration,
+    is_cancelled: &dyn Fn() -> bool,
+    on_event: Option<&mut dyn FnMut(DaemonTurnObservation)>,
+) -> Result<DaemonTurnProjection, String> {
+    let endpoint =
+        resolve_daemon_endpoint(crate::runtime_paths::DEFAULT_DAEMON_ENDPOINT, config_path)?;
+    let session_id =
+        primary_session_id_for_interaction(&interaction).map_err(|error| error.to_string())?;
+    let deadline = Some(Instant::now() + wait_limit);
+    let mut state = DaemonTurnState::new(interaction.interaction_id.as_str().to_owned(), on_event);
+    let response = wait_for_daemon_turn(
+        &endpoint,
+        &interaction,
+        session_id.as_str(),
+        deadline,
+        is_cancelled,
+        &mut state,
+    )
+    .map_err(daemon_turn_wait_timeout)?;
+    Ok(DaemonTurnProjection {
+        session_id: session_id.to_string(),
+        response,
+        warnings: lifecycle_warnings(&state.wire_events),
+        wire_events: state.wire_events,
+    })
+}
+
+/// 前台等待预算到期的判定：只用来把「回合还在跑」与「真的失败」分开。
+pub(crate) fn daemon_turn_wait_timed_out(error: &str) -> bool {
+    error.contains("前台等待 Daemon Primary Turn 超时")
+}
+
+/// 只读查询一条 Interaction 的 durable 状态（跨模块入口）。
+pub(crate) fn daemon_interaction_status(
+    interaction_id: &str,
+    config_path: Option<&Path>,
+) -> Result<Option<axon_domain::InteractionStatus>, String> {
+    let endpoint =
+        resolve_daemon_endpoint(crate::runtime_paths::DEFAULT_DAEMON_ENDPOINT, config_path)?;
+    super::daemon_subscription_recovery::query_interaction_status(&endpoint, interaction_id)
+}
+
+/// 该状态是否表示回合仍在推进（既未收口，也未拒绝或中断）。
+pub(crate) fn interaction_status_in_flight(status: axon_domain::InteractionStatus) -> bool {
+    matches!(
+        status,
+        axon_domain::InteractionStatus::Received
+            | axon_domain::InteractionStatus::Processing
+            | axon_domain::InteractionStatus::Understood
+    )
+}
+
 /// 把等待层的中性超时改写成可运维归因的「整体等待超时」。
 ///
 /// 必须与 provider 流空闲超时（`provider 调用阶段超时：阶段=…`）区分：前者说明
@@ -303,13 +364,8 @@ pub(crate) fn interaction_ended_interrupted(
     interaction_id: &str,
     config_path: Option<&Path>,
 ) -> bool {
-    let Ok(endpoint) =
-        resolve_daemon_endpoint(crate::runtime_paths::DEFAULT_DAEMON_ENDPOINT, config_path)
-    else {
-        return false;
-    };
     matches!(
-        super::daemon_subscription_recovery::query_interaction_status(&endpoint, interaction_id),
+        daemon_interaction_status(interaction_id, config_path),
         Ok(Some(axon_domain::InteractionStatus::Interrupted))
     )
 }

@@ -28,7 +28,7 @@ use super::{
     render::render_cron,
     repository::CronRepository,
     schedule::{next_run_after, parse_schedule, require_next_run},
-    tick::{execute_and_persist, execute_due_jobs},
+    tick::{CronRunAttempt, execute_and_persist, execute_due_jobs},
 };
 
 const CRON_DEFAULT_LIMIT: usize = 20;
@@ -58,7 +58,10 @@ pub(super) struct CronReport {
     pub(super) listed_jobs: usize,
     pub(super) executed_jobs: usize,
     /// 到期但已错过触发点、只顺延未执行的任务数。
+    /// 到期但已错过触发点、只顺延未执行的任务数。
     pub(super) skipped_jobs: usize,
+    /// 已提交、Daemon 仍在执行、尚未落运行记录的任务数。
+    pub(super) deferred_runs: usize,
     pub(super) success_runs: usize,
     pub(super) failed_runs: usize,
     pub(super) delivery_executed: bool,
@@ -331,7 +334,15 @@ fn create_job(
         &job,
         created_at_ms,
     )?;
-    report(adapter, CRON_STATUS_CREATED, &[job], Vec::new(), 0, false)
+    report(
+        adapter,
+        CRON_STATUS_CREATED,
+        &[job],
+        Vec::new(),
+        0,
+        0,
+        false,
+    )
 }
 
 fn update_job(
@@ -358,6 +369,7 @@ fn update_job(
         &[updated],
         Vec::new(),
         0,
+        0,
         false,
     )
 }
@@ -370,7 +382,15 @@ fn list_jobs(
     let repository = CronRepository::open(adapter.axon_root())?;
     let mut visible = repository.jobs(command.include_removed)?;
     visible.truncate(limit);
-    report(adapter, CRON_STATUS_READY, &visible, Vec::new(), 0, false)
+    report(
+        adapter,
+        CRON_STATUS_READY,
+        &visible,
+        Vec::new(),
+        0,
+        0,
+        false,
+    )
 }
 
 fn set_status(
@@ -390,6 +410,7 @@ fn set_status(
         &[updated],
         Vec::new(),
         0,
+        0,
         false,
     )
 }
@@ -399,10 +420,41 @@ fn run_job(
     command: &CronRunCommand,
 ) -> Result<CronReport, String> {
     let repository = CronRepository::open(adapter.axon_root())?;
+    // 手动执行同样不能与在途回合并发：同一任务两个回合并行会互相覆盖运行事实。
+    if repository.inflight_for_job(&command.job_id)?.is_some() {
+        return Err("该任务已有在途回合等待收口，暂不重复执行".to_owned());
+    }
     let claim = repository.claim_manual(&command.job_id, now_ms())?;
-    let run = execute_and_persist(adapter, &repository, &claim, false)?;
+    let run = match execute_and_persist(adapter, &repository, &claim, false)? {
+        CronRunAttempt::Settled(run) => *run,
+        CronRunAttempt::Deferred => {
+            // 回合仍在 Daemon 执行：已转入后台跟踪，终态会写进该任务的运行记录。
+            axon_logger::info(&format!(
+                "cron 手动触发已转入在途跟踪：job={}",
+                command.job_id
+            ));
+            let job = required_job(&repository, &command.job_id)?;
+            return report(
+                adapter,
+                CRON_STATUS_RUN_READY,
+                &[job],
+                Vec::new(),
+                0,
+                1,
+                false,
+            );
+        }
+    };
     let job = required_job(&repository, &command.job_id)?;
-    report(adapter, CRON_STATUS_RUN_READY, &[job], vec![run], 0, false)
+    report(
+        adapter,
+        CRON_STATUS_RUN_READY,
+        &[job],
+        vec![run],
+        0,
+        0,
+        false,
+    )
 }
 
 fn tick_jobs(
@@ -417,6 +469,7 @@ fn tick_jobs(
         &batch.jobs,
         batch.runs,
         batch.skipped,
+        batch.deferred,
         false,
     )
 }
@@ -459,6 +512,7 @@ fn report(
     jobs: &[CronJob],
     runs: Vec<CronRunRecord>,
     skipped_jobs: usize,
+    deferred_runs: usize,
     delivery_executed: bool,
 ) -> Result<CronReport, String> {
     let repository = CronRepository::open(adapter.axon_root())?;
@@ -471,6 +525,7 @@ fn report(
         listed_jobs: jobs.len(),
         executed_jobs: runs.len(),
         skipped_jobs,
+        deferred_runs,
         success_runs,
         failed_runs,
         delivery_executed,

@@ -151,8 +151,8 @@ impl CronExecutionAdapter for CronDaemonAdapter {
         &self.config_path
     }
 
-    fn execute_agent(&self, job: &CronJob, prompt: &str) -> CronAgentOutcome {
-        execute_local_cron_agent(&self.config_path, &self.axon_root, job, prompt)
+    fn execute_agent(&self, job: &CronJob, prompt: &str, source_key: &str) -> CronAgentOutcome {
+        execute_local_cron_agent(&self.config_path, &self.axon_root, job, prompt, source_key)
     }
 
     fn wake_session(
@@ -163,6 +163,14 @@ impl CronExecutionAdapter for CronDaemonAdapter {
         now_ms: u64,
     ) -> Result<String, String> {
         self.submit_wake_turn(job, session_id, body, now_ms)
+    }
+
+    fn defer_agent_run(&self, pending: super::inflight::CronInflight) -> Result<(), String> {
+        super::inflight::defer_watchdog(&self.axon_root, &self.config_path, pending)
+    }
+
+    fn adopt_agent_runs(&self) -> Result<usize, String> {
+        super::inflight::adopt_orphans(&self.axon_root, &self.config_path)
     }
 }
 

@@ -1,18 +1,21 @@
-use std::{path::Path, process::Stdio};
+use std::path::Path;
 
 use axon_crypto::sha256_hex_prefix;
 use axon_domain::CronJob;
-use axon_process::non_interactive_command;
 
 use super::{
     MEMORY_CONSOLIDATION_CRON_SCRIPT, SESSION_CLEANUP_CRON_SCRIPT,
-    session_binding::resolve_cron_session, session_cleanup::SESSION_CLEANUP_DRY_RUN_CRON_SCRIPT,
+    schedule::{next_run_from, parse_schedule},
+    session_binding::resolve_cron_session,
+    session_cleanup::SESSION_CLEANUP_DRY_RUN_CRON_SCRIPT,
     wake::dispatch_wake,
 };
 use crate::{
     cron_commands::{run_session_cleanup, run_session_cleanup_once},
     run_commands::{
-        execute_daemon_interaction, interaction_ended_interrupted, prepare_background_interaction,
+        daemon_interaction_status, daemon_turn_wait_timed_out, interaction_ended_interrupted,
+        interaction_status_in_flight, observe_daemon_interaction,
+        prepare_background_interaction_with_source, submit_daemon_interaction,
     },
     runtime_memory_consolidation::run_memory_consolidation_once,
     usage_statistics::{
@@ -26,7 +29,6 @@ pub(crate) const CRON_AGENT_CHANNEL: &str = axon_domain::desktop_session_channel
 /// Cron 按下发送的一端：车道仍走桌面车道，逐轮来源标注为 `cron`。
 pub(crate) const CRON_AGENT_CLIENT: &str = axon_session_runtime::ORIGIN_CHANNEL_CRON;
 
-const CRON_POWERSHELL_UTF8_PREAMBLE: &str = "$utf8 = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8; $OutputEncoding = $utf8;";
 const CRON_AGENT_POLICY: &str = "这是用户级 Agent Cron 定时任务。必须遵守：不得创建、修改、暂停、恢复或删除任何 cron 任务；不得请求交互式澄清；配置、凭证或投递目标缺失时必须失败闭环并说明原因。";
 
 /// 被中断那一轮的运行记录摘要：与唤醒通知同一句话。
@@ -44,6 +46,11 @@ pub(crate) enum CronAgentOutcome {
     Interrupted(String),
     /// 执行失败。
     Failed(String),
+    /// 前台等待到期但 Daemon 仍在推进：这一轮既没失败也没完成。
+    ///
+    /// 带上 canonical Interaction，调用方必须持久化并接续观察。把这种情况记成失败
+    /// 会让运行历史说谎，也会让同一触发点在下一次调度被误判成没跑过。
+    PendingRun(axon_domain::InteractionRecord),
 }
 
 /// 一次运行的结论：成功、已中断或失败。
@@ -91,7 +98,7 @@ pub(crate) trait CronExecutionAdapter: Send + Sync {
     /// 执行 Agent 任务并返回本次运行的结论。
     ///
     /// 结论而不是 `Result`：中断既不是成功也不是失败，必须能被调用方单独认出来。
-    fn execute_agent(&self, job: &CronJob, prompt: &str) -> CronAgentOutcome;
+    fn execute_agent(&self, job: &CronJob, prompt: &str, source_key: &str) -> CronAgentOutcome;
 
     /// 向目标会话提交一次主 turn 注入。
     fn wake_session(
@@ -101,6 +108,19 @@ pub(crate) trait CronExecutionAdapter: Send + Sync {
         body: &str,
         now_ms: u64,
     ) -> Result<String, String>;
+
+    /// 把「仍在 Daemon 中执行」的回合交给在途跟踪。
+    ///
+    /// 默认不支持：测试替身不会产生在途态；返回错误让调用方按「无法跟踪」显式降级，
+    /// 而不是把一轮真实执行静默丢掉。
+    fn defer_agent_run(&self, _pending: super::inflight::CronInflight) -> Result<(), String> {
+        Err("当前 Cron 执行适配器不支持在途回合跟踪".to_owned())
+    }
+
+    /// 收养本机遗留的在途回合（进程重启后由下一个调度者接续）。
+    fn adopt_agent_runs(&self) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 pub(crate) fn local_cron_session_key(job: &CronJob) -> String {
@@ -112,6 +132,7 @@ pub(crate) fn execute_local_cron_agent(
     axon_root: &Path,
     job: &CronJob,
     prompt: &str,
+    source_key: &str,
 ) -> CronAgentOutcome {
     // 任务自己的一轮落进它自己的 cron 会话：绝不落到该 Workspace 最近活跃的 primary
     // 会话（那是用户的对话）。会话标识按 `job_id` 稳定解析，重复运行复用同一条。
@@ -121,7 +142,7 @@ pub(crate) fn execute_local_cron_agent(
         Err(error) => return CronAgentOutcome::Failed(error),
     };
     let cwd = job.workdir.as_deref().map(Path::new).unwrap_or(axon_root);
-    let interaction = match prepare_background_interaction(
+    let interaction = match prepare_background_interaction_with_source(
         &session,
         cwd,
         Some(config_path),
@@ -130,26 +151,57 @@ pub(crate) fn execute_local_cron_agent(
         prompt,
         axon_time::unix_now_ms(),
         Some(CRON_AGENT_CLIENT),
+        Some(source_key.to_owned()),
     ) {
         Ok(prepared) => prepared.interaction,
         Err(error) => return CronAgentOutcome::Failed(error),
     };
-    // 中断判定发生在交互标识被交出去之前：执行完再回查服务端终态。
-    let interaction_id = interaction.interaction_id.as_str().to_owned();
-    let output =
-        execute_daemon_interaction(interaction, cwd, Some(config_path), None, &|| false, None);
+    // 必须按 Daemon 回执的 canonical 标识观察：幂等命中既有行时，提交时的局部标识与
+    // 服务端 durable 事件的 `interactionId` 不是同一个值。
+    let (_, canonical_id) = match submit_daemon_interaction(&interaction, cwd, Some(config_path)) {
+        Ok(receipt) => receipt,
+        Err(error) => return CronAgentOutcome::Failed(error),
+    };
+    let observed = axon_domain::InteractionRecord {
+        interaction_id: canonical_id.clone(),
+        ..interaction
+    };
+    let pending_interaction = observed.clone();
+    let output = observe_daemon_interaction(
+        observed,
+        Some(config_path),
+        crate::constants::DAEMON_TURN_WAIT_LIMIT,
+        &|| false,
+        None,
+    );
     /*
      * 中断以服务端终态为准。
      *
      * 被停下的一轮同样会落 `turn_completed`，订阅回执里带着一句收口正文；只看 `Ok`/`Err`
      * 会把一次没有结果的运行记成成功。终态查询读不到时按未中断处理，沿用既有成败口径。
      */
-    if interaction_ended_interrupted(&interaction_id, Some(config_path)) {
+    if interaction_ended_interrupted(canonical_id.as_str(), Some(config_path)) {
         return CronAgentOutcome::Interrupted(CRON_INTERRUPTED_REASON.to_owned());
     }
     match output {
         Ok(projection) => CronAgentOutcome::Completed(projection.response),
-        Err(error) => CronAgentOutcome::Failed(error),
+        Err(error) => {
+            /*
+             * 前台等待到期不等于执行失败。
+             *
+             * 服务端 durable 状态仍在推进时，这一轮只是还没收口：把它记成失败会让运行
+             * 历史说谎，也可能让同一触发点在下一次调度被当成没跑过。交给在途跟踪。
+             */
+            let still_running = daemon_turn_wait_timed_out(&error)
+                && matches!(
+                    daemon_interaction_status(canonical_id.as_str(), Some(config_path)),
+                    Ok(Some(status)) if interaction_status_in_flight(status)
+                );
+            if still_running {
+                return CronAgentOutcome::PendingRun(pending_interaction);
+            }
+            CronAgentOutcome::Failed(error)
+        }
     }
 }
 
@@ -161,13 +213,54 @@ pub(crate) fn execute_cron_job(
     job: &CronJob,
     started_at_ms: u64,
 ) -> axon_domain::CronRunRecord {
-    let outcome = if job.no_agent {
-        // 脚本任务没有 provider 轮，也就没有「中断」这一种收口。
+    let source_key = cron_source_key(
+        &job.job_id,
+        true,
+        job.next_run_at_ms.unwrap_or(started_at_ms),
+        started_at_ms,
+    );
+    let outcome = run_cron_job(adapter, job, &source_key);
+    finish_cron_job(adapter, job, started_at_ms, outcome)
+}
+
+/// 只执行任务体、不落账：脚本任务没有 provider 轮，也就没有「中断」这一种收口。
+pub(crate) fn run_cron_job(
+    adapter: &dyn CronExecutionAdapter,
+    job: &CronJob,
+    source_key: &str,
+) -> CronAgentOutcome {
+    if job.no_agent {
         execute_no_agent_job(adapter, job)
             .map_or_else(CronAgentOutcome::Failed, CronAgentOutcome::Completed)
     } else {
-        adapter.execute_agent(job, &cron_agent_prompt(job))
-    };
+        adapter.execute_agent(job, &cron_agent_prompt(job), source_key)
+    }
+}
+
+/// 提交幂等键：计划触发按「任务 + 触发点」稳定，崩溃重试命中同一回合；
+/// 手动触发每次唯一，避免两次手动运行串到同一回合。
+pub(super) fn cron_source_key(
+    job_id: &str,
+    scheduled: bool,
+    trigger_at_ms: u64,
+    started_at_ms: u64,
+) -> String {
+    if scheduled {
+        format!("cron-run:{job_id}:{trigger_at_ms}")
+    } else {
+        format!("cron-manual:{job_id}:{started_at_ms}")
+    }
+}
+
+/// 把执行结论变成运行记录并按唤醒目标投递。
+///
+/// 在途结论不在这里落账：调用方必须先持久化在途事实，否则重启后无法接续观察。
+pub(crate) fn finish_cron_job(
+    adapter: &dyn CronExecutionAdapter,
+    job: &CronJob,
+    started_at_ms: u64,
+    outcome: CronAgentOutcome,
+) -> axon_domain::CronRunRecord {
     let finished_at_ms = axon_time::unix_now_ms().max(started_at_ms);
     let run_id = run_id(&job.job_id, started_at_ms);
     let (body, conclusion) = match outcome {
@@ -176,6 +269,11 @@ pub(crate) fn execute_cron_job(
             (String::new(), CronRunConclusion::Interrupted(reason))
         }
         CronAgentOutcome::Failed(error) => (String::new(), CronRunConclusion::Failed(error)),
+        // 兜底：调用方本该先转在途跟踪；真走到这里也不能把「还在跑」写成成功。
+        CronAgentOutcome::PendingRun(_) => (
+            String::new(),
+            CronRunConclusion::Failed("Daemon 回合仍在执行，尚未落终态".to_owned()),
+        ),
     };
     let dispatch = dispatch_wake(adapter, job, &run_id, &body, &conclusion, finished_at_ms);
     let mut dispatch_id = None;
@@ -202,6 +300,24 @@ pub(crate) fn execute_cron_job(
         dispatch_id,
         error_summary,
     }
+}
+
+/// 结算后的下一次计划：计划触发推进 `next_run_at_ms`，手动触发只记执行事实。
+pub(super) fn next_job_after(
+    job: &CronJob,
+    scheduled: bool,
+    trigger_at_ms: u64,
+    finished_at_ms: u64,
+) -> Result<CronJob, String> {
+    if !scheduled {
+        return Ok(job.after_run(finished_at_ms, job.next_run_at_ms, false));
+    }
+    let schedule = parse_schedule(&job.schedule)?;
+    Ok(job.after_run(
+        finished_at_ms,
+        next_run_from(&schedule, trigger_at_ms, finished_at_ms),
+        schedule.is_one_shot(),
+    ))
 }
 
 /// 把执行结论与投递结果并成运行记录上的成败与摘要。
@@ -255,38 +371,9 @@ fn execute_no_agent_job(
 }
 
 fn execute_shell_job(job: &CronJob, script: &str) -> Result<String, String> {
-    let output = script_command(script, job.workdir.as_deref().map(Path::new))?;
-    if !output.status.success() {
-        let stderr = decode_script_output(output.stderr, "stderr")?;
-        return Err(format!("no-agent cron 脚本执行失败：{stderr}"));
-    }
-    let stdout = decode_script_output(output.stdout, "stdout")?;
+    // 有界执行：并发排空、双流字节上限与整棵进程树超时回收都在 script 模块内完成。
+    let stdout = super::script::execute_script(script, job.workdir.as_deref().map(Path::new))?;
     Ok(stdout.trim().to_owned())
-}
-
-fn script_command(script: &str, cwd: Option<&Path>) -> Result<std::process::Output, String> {
-    let mut command = if cfg!(windows) {
-        let mut command = non_interactive_command("pwsh");
-        let utf8_script = format!("{CRON_POWERSHELL_UTF8_PREAMBLE}\n{script}");
-        command.args(["-NoProfile", "-Command", &utf8_script]);
-        command
-    } else {
-        let mut command = non_interactive_command("sh");
-        command.args(["-c", script]);
-        command
-    };
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("no-agent cron 启动脚本失败：{error}"))
-}
-
-fn decode_script_output(bytes: Vec<u8>, stream: &str) -> Result<String, String> {
-    String::from_utf8(bytes)
-        .map_err(|_| format!("no-agent cron {stream} 不是有效 UTF-8，拒绝投递乱码"))
 }
 
 fn cron_agent_prompt(job: &CronJob) -> String {
@@ -308,6 +395,22 @@ pub(super) fn run_id(job_id: &str, started_at_ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// 计划触发的提交幂等键必须只由「任务 + 触发点」决定：进程在提交后、在途事实
+    /// 落库前崩溃时，重试要命中同一回合，而不是把同一触发点再执行一遍。
+    #[test]
+    fn cron_source_key_is_stable_per_scheduled_trigger() {
+        assert_eq!(
+            cron_source_key("job-1", true, 100, 200),
+            cron_source_key("job-1", true, 100, 999),
+            "同一触发点的重试必须复用同一来源键"
+        );
+        assert_ne!(
+            cron_source_key("job-1", false, 100, 200),
+            cron_source_key("job-1", false, 100, 201),
+            "手动触发每次唯一，两次手动运行不得串到同一回合"
+        );
+    }
     use std::sync::Mutex;
 
     use axon_domain::{CronJobInput, CronWakeTarget};
@@ -340,7 +443,12 @@ mod tests {
             &self.root
         }
 
-        fn execute_agent(&self, _job: &CronJob, _prompt: &str) -> CronAgentOutcome {
+        fn execute_agent(
+            &self,
+            _job: &CronJob,
+            _prompt: &str,
+            _source_key: &str,
+        ) -> CronAgentOutcome {
             self.agent_outcome.clone()
         }
 

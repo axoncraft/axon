@@ -367,3 +367,50 @@ fn legacy_payload_version_is_rejected_before_migration() {
     assert!(error.contains("版本为 1"), "{error}");
     assert!(error.contains("迁移"), "错误里必须给出迁移路径：{error}");
 }
+
+/// 在途保持必须真正做到「不重复执行」：保持窗口内重领拿不到，过期后才能重领。
+#[test]
+fn inflight_hold_claim_keeps_the_trigger_from_being_claimed_again() {
+    let root = axon_test_support::test_temp_dir();
+    let repository = CronRepository::open(root.path()).expect("repository 应可打开");
+    let job = test_job(100);
+    repository.save_job(&job).expect("job 应可保存");
+    let claim = repository
+        .claim_due(100)
+        .expect("认领应成功")
+        .expect("应返回到期 job");
+
+    repository
+        .hold_claim(&claim, 5_000)
+        .expect("保持认领应成功");
+    assert!(
+        repository
+            .claim_due(1_000)
+            .expect("保持窗口内的重领应正常返回")
+            .is_none(),
+        "在途保持期间同一任务不得被再次领取执行"
+    );
+    assert!(
+        repository
+            .claim_due(6_000)
+            .expect("保持窗口过期后的重领应正常返回")
+            .is_some(),
+        "保持窗口过期后必须允许重新领取，否则单次在途会永久占住任务"
+    );
+}
+
+/// 在途表必须在打开仓储时就地补齐：老库不升 schema 版本也不能缺这张表。
+#[test]
+fn inflight_table_is_created_without_schema_version_bump() {
+    let root = axon_test_support::test_temp_dir();
+    let repository = CronRepository::open(root.path()).expect("repository 应可打开");
+    let connection = repository.connection().expect("cron 数据库应可打开");
+    let exists: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cron_agent_inflight'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查询在途表应成功");
+    assert_eq!(exists, 1);
+}
