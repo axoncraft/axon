@@ -13,6 +13,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// 空闲连接保留上限；超出的归还连接直接关闭，避免长尾线程堆积文件句柄。
+///
+/// 读写两个池共用这一档：只读连接的页缓存是 32 MiB，上限翻倍等于把最坏常驻内存也翻倍
+/// （16 × 32 MiB 在 18 MiB 的库上约 290 MiB），而并发突刺真正需要的是「用完即还」
+/// 而不是「攒更多闲置连接」。
 const MAX_IDLE_CONNECTIONS: usize = 8;
 /// 单条连接等待写锁的毫秒数；超时返回 Busy 交由上层可观测地失败，而不是无限阻塞。
 ///
@@ -78,6 +82,8 @@ static WAL_AUTOCHECKPOINT_PAGES: std::sync::atomic::AtomicUsize =
 /// 2 MiB 装不下就会在 B 树页之间反复换出：本机实测同一批查询在 2 MiB 下 48 ms，
 /// 放大缓存后 18 ms。取 32 MiB 既覆盖索引本体、又给表页留余量，单条连接上限仍然有界。
 const READ_PAGE_CACHE_KIB: i64 = 32 * 1024;
+/// 只读连接的内存映射上限（64 MiB）：热读取跳过内核读缓冲拷贝，跨平台安全（不支持时 SQLite 自动退化）。
+const READ_MMAP_SIZE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 连接建立时执行的 PRAGMA 批次。
 ///
@@ -85,6 +91,8 @@ const READ_PAGE_CACHE_KIB: i64 = 32 * 1024;
 /// 「读连接被当成写连接用」这种误用在第一次写时就会当场失败，而不是悄悄拿到写锁。
 /// 只读档同时放大页缓存（见 [`READ_PAGE_CACHE_KIB`]）：读路径以扫描为主，缓存大小直接
 /// 决定 B 树页的复用率；写路径保持默认，避免写连接也各自占一份大缓存。
+///
+/// 临时表与 mmap 不在这一批里：它们是可选调优，见 [`ConnectionPool::open`] 的逐条容错。
 fn connection_pragmas(read_only: bool) -> String {
     let base = format!(
         "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
@@ -177,6 +185,14 @@ impl ConnectionPool {
         connection
             .execute_batch(&connection_pragmas(self.read_only))
             .map_err(storage)?;
+        if self.read_only {
+            // 可选调优逐条执行，失败只忽略：mmap 在不支持的平台静默退化为 0，临时表策略在
+            // 部分环境也可能被拒；而 `execute_batch` 是整批失败，绝不能让一句调优把连接
+            // 打开打成失败、让所有读请求一起 500。正确性前提（query_only 与页缓存）在上面的
+            // 必成批次里，不在这里。
+            let _ = connection.execute_batch("PRAGMA temp_store = MEMORY");
+            let _ = connection.execute_batch(&format!("PRAGMA mmap_size = {READ_MMAP_SIZE_BYTES}"));
+        }
         Ok(connection)
     }
 

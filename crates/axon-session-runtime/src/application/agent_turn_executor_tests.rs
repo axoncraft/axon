@@ -508,13 +508,16 @@ fn terminal_payload_gains_tool_names_when_the_sink_reports_them() {
 }
 
 #[test]
-fn terminal_payload_is_unchanged_without_tool_names_or_when_unparseable() {
+fn terminal_payload_marks_an_empty_tool_list_with_an_empty_array() {
     let payload = r#"{"actionId":"a"}"#.to_owned();
+    let marked: serde_json::Value =
+        serde_json::from_str(&with_tool_names(payload.clone(), Vec::new())).expect("仍是 JSON");
     assert_eq!(
-        with_tool_names(payload.clone(), Vec::new()),
-        payload,
-        "没有工具调用时载荷必须原样返回"
+        marked["toolNames"],
+        serde_json::json!([]),
+        "零工具轮必须显式写空数组：投影靠它区分「没有调用工具」与「老记录缺这个字段」"
     );
+    assert_eq!(marked["actionId"], "a", "原有字段不得被改动");
     assert_eq!(
         with_tool_names("not json".to_owned(), vec!["read_file".to_owned()]),
         "not json",

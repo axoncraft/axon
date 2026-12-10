@@ -71,6 +71,29 @@ impl EventBodyTieringReport {
     }
 }
 
+/// 碎片事件日志离线重排的执行结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventLogRepackReport {
+    /// 重排前的物理数据帧数。
+    pub frames_before: usize,
+    /// 重排后的物理数据帧数。
+    pub frames_after: usize,
+    /// 重排前的日志字节数。
+    pub bytes_before: u64,
+    /// 重排后的日志字节数。
+    pub bytes_after: u64,
+    /// 顺带回填事件序号边界的 `turn_activity` 行数。
+    pub backfilled_turns: usize,
+}
+
+impl EventLogRepackReport {
+    /// 日志侧净回收字节数；因帧切分偶发略大时按 0 计。
+    #[must_use]
+    pub fn reclaimed_bytes(&self) -> u64 {
+        self.bytes_before.saturating_sub(self.bytes_after)
+    }
+}
+
 /// 一条待分级交互：交互标识与它那些正文帧在记录集里的下标。
 struct TieredInteraction {
     interaction_id: String,
@@ -187,6 +210,90 @@ impl SqliteRuntimeStore {
             skipped_interactions: stats.skipped_interactions,
         }))
     }
+
+    /// 离线重排碎片事件日志：将单事件小帧与旧版 `tag == 0` 混装帧重排为按交互隔离的
+    /// 256 KiB zstd 帧，并顺带批量回填历史 `turn_activity` 的事件序号边界与 `finalized`。
+    ///
+    /// 读快照在日志写锁之外，写锁内仅做末序号乐观校验；期间被并发追加则安全放弃。
+    pub fn repack_event_log(
+        &self,
+        session_id: &DaemonSessionId,
+    ) -> Result<Option<EventLogRepackReport>, RuntimeStoreError> {
+        let log = self.event_log(session_id);
+        let log_path = log.path();
+        if !log_path.is_file() {
+            return Ok(None);
+        }
+        let bytes_before = std::fs::metadata(&log_path).map_or(0, |meta| meta.len());
+        if bytes_before > MAX_TIERING_LOG_BYTES {
+            axon_logger::warning(&format!(
+                "会话事件日志超过重排上限，跳过本轮: session={} bytes={bytes_before} limit={MAX_TIERING_LOG_BYTES}",
+                session_id.as_str()
+            ));
+            return Ok(None);
+        }
+        let frames_before = axon_eventlog::inspect_index_stats(&log_path)
+            .map_err(log_error)?
+            .map_or(0, |stats| stats.frame_count);
+        let reader = EventLogReader::open(&log_path).map_err(log_error)?;
+        let header = reader.header().clone();
+        let records = reader.records();
+        let Some(expected_tail) = records.last().map(|record| record.sequence) else {
+            return Ok(None);
+        };
+        let Some(outcome) =
+            rewrite_log_if_unchanged(&log, expected_tail, &header, records).map_err(log_error)?
+        else {
+            axon_logger::warning(&format!(
+                "会话事件日志在重排期间被追加，本轮放弃: session={}",
+                session_id.as_str()
+            ));
+            return Ok(None);
+        };
+        // 重排只重划 zstd 帧边界、不改任何序号，刷新日志身份避免被当成替换。
+        super::event_log_repository::refresh_projection_identity(self, session_id);
+        let bounds = collect_interaction_seq_bounds(records);
+        let backfilled_turns =
+            self.backfill_turn_activity_bounds_batch(session_id.as_str(), &bounds)?;
+        Ok(Some(EventLogRepackReport {
+            frames_before,
+            frames_after: outcome.frames,
+            bytes_before,
+            bytes_after: outcome.bytes,
+            backfilled_turns,
+        }))
+    }
+}
+
+/// 统计日志中每条交互的事件序号边界 `(interaction_id, first_seq, last_seq, has_terminal)`。
+fn collect_interaction_seq_bounds(records: &[RuntimeEventRecord]) -> Vec<(String, u64, u64, bool)> {
+    let mut bounds: HashMap<String, (u64, u64, bool)> = HashMap::new();
+    for record in records {
+        let owner = record.interaction_id.as_deref().or_else(|| {
+            record
+                .payload
+                .get("interactionId")
+                .or_else(|| record.payload.get("turnId"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+        });
+        let Some(interaction_id) = owner else {
+            continue;
+        };
+        let terminal = matches!(record.event_type.as_str(), "turn_completed" | "turn_failed");
+        bounds
+            .entry(interaction_id.to_owned())
+            .and_modify(|entry| {
+                entry.0 = entry.0.min(record.sequence);
+                entry.1 = entry.1.max(record.sequence);
+                entry.2 |= terminal;
+            })
+            .or_insert((record.sequence, record.sequence, terminal));
+    }
+    bounds
+        .into_iter()
+        .map(|(id, (first, last, terminal))| (id, first, last, terminal))
+        .collect()
 }
 
 /// 单条会话事件日志参与分级的体量上限。

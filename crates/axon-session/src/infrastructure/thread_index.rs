@@ -8,8 +8,11 @@
 //! 写入点只有一个：`ThreadEventStore::append` 成功后追加一行补丁（失败只丢缓存，不影响
 //! 事实写入）。每行只带本次事件改变的字段，读取时按 `thread_id` 逐行折叠。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +21,247 @@ use crate::infrastructure::jsonl_store::{JsonlThreadEventStore, SHARD_STORE};
 
 /// 索引文件名；与 thread 事件分片同目录，便于一起归档与一起删除。
 pub const THREAD_INDEX_FILE: &str = "thread-index.v1.jsonl";
+/// 进程内缓存最多保留多少个数据根的增量索引快照。
+const MAX_CACHED_INDEX_ROOTS: usize = 16;
+
+/// 单个索引分片的磁盘指纹。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShardStamp {
+    path: PathBuf,
+    len: u64,
+    mtime_ns: u128,
+}
+
+/// 进程内缓存的一份折叠后的 thread 索引。
+///
+/// `entries` 走 `Arc`：锁内只需取走一次引用，整表克隆与文件读都放到锁外，任一会话追加
+/// 索引时不会阻塞其它会话的索引读取。
+struct CachedThreadIndex {
+    shards: Vec<ShardStamp>,
+    entries: Arc<BTreeMap<String, ThreadIndexEntry>>,
+    last_access: u64,
+}
+
+/// 进程内 thread 索引增量缓存：热路径只做分片 `stat`，追加写入只读新增尾部字节。
+#[derive(Default)]
+struct ThreadIndexCache {
+    roots: HashMap<PathBuf, CachedThreadIndex>,
+    tick: u64,
+}
+
+static THREAD_INDEX_CACHE: LazyLock<Mutex<ThreadIndexCache>> =
+    LazyLock::new(|| Mutex::new(ThreadIndexCache::default()));
+
+fn stat_shards(paths: &[PathBuf]) -> Result<Vec<ShardStamp>, String> {
+    let mut stamps = Vec::with_capacity(paths.len());
+    for path in paths {
+        let meta = std::fs::metadata(path).map_err(|_| "无法读取 thread 索引元信息".to_owned())?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        stamps.push(ShardStamp {
+            path: path.clone(),
+            len: meta.len(),
+            mtime_ns,
+        });
+    }
+    Ok(stamps)
+}
+
+fn read_tail_lines(path: &Path, offset: u64, end: u64) -> Result<(Vec<Vec<u8>>, u64), String> {
+    if end <= offset {
+        return Ok((Vec::new(), offset));
+    }
+    let mut file =
+        std::fs::File::open(path).map_err(|_| "无法打开 thread 索引增量分片".to_owned())?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| "无法定位 thread 索引增量分片".to_owned())?;
+    let to_read = usize::try_from(end.saturating_sub(offset)).unwrap_or(0);
+    let mut buf = vec![0_u8; to_read];
+    let mut filled = 0_usize;
+    while filled < to_read {
+        let read = file
+            .read(&mut buf[filled..])
+            .map_err(|_| "无法读取 thread 索引增量分片".to_owned())?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    buf.truncate(filled);
+    // 只推进到最后一个完整换行符：避免并发追加写入半行时漏掉补丁。
+    let Some(last_nl) = buf.iter().rposition(|byte| *byte == b'\n') else {
+        return Ok((Vec::new(), offset));
+    };
+    let consumed = u64::try_from(last_nl + 1).unwrap_or(0);
+    let mut lines = Vec::new();
+    for raw in buf[..=last_nl].split(|byte| *byte == b'\n') {
+        let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if !trimmed.is_empty() {
+            lines.push(trimmed.to_vec());
+        }
+    }
+    Ok((lines, offset.saturating_add(consumed)))
+}
+
+fn apply_raw_lines(entries: &mut BTreeMap<String, ThreadIndexEntry>, lines: Vec<Vec<u8>>) {
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        // 坏行只丢这一行的补丁：索引是缓存，不能因为它阻断检索。
+        let Ok(patch) = serde_json::from_slice::<ThreadIndexPatch>(&line) else {
+            continue;
+        };
+        apply_patch(entries, patch);
+    }
+}
+
+fn can_read_incrementally(old: &[ShardStamp], new: &[ShardStamp]) -> bool {
+    let Some(old_last_index) = old.len().checked_sub(1) else {
+        return false;
+    };
+    if new.len() < old.len() {
+        return false;
+    }
+    if old[..old_last_index] != new[..old_last_index] {
+        return false;
+    }
+    let old_last = &old[old_last_index];
+    let new_last = &new[old_last_index];
+    old_last.path == new_last.path
+        && new_last.len >= old_last.len
+        && (new_last.len > old_last.len || new_last.mtime_ns == old_last.mtime_ns)
+}
+
+fn invalidate_cache(path: &Path) {
+    let mut cache = THREAD_INDEX_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.roots.remove(path);
+}
+
+fn with_cached_entries<R>(
+    path: &Path,
+    read_entries: impl FnOnce(&BTreeMap<String, ThreadIndexEntry>) -> R,
+) -> Result<Option<R>, String> {
+    let shard_paths = SHARD_STORE
+        .shard_paths(path)
+        .map_err(|_| "无法读取 thread 索引".to_owned())?;
+    if shard_paths.is_empty() {
+        invalidate_cache(path);
+        return Ok(None);
+    }
+    let current_stamps = stat_shards(&shard_paths)?;
+    /*
+     * 锁内只做「比对 stamp 加取走内存快照」：文件 open/seek/read 与整表克隆一律放到锁外。
+     * 任一会话在追加自己的索引时，其它会话的索引读取因此不会被磁盘读挡住。
+     */
+    let snapshot = {
+        let mut cache = THREAD_INDEX_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.tick = cache.tick.saturating_add(1);
+        let tick = cache.tick;
+        let incremental = cache
+            .roots
+            .get(path)
+            .is_some_and(|cached| can_read_incrementally(&cached.shards, &current_stamps));
+        if incremental {
+            let cached = cache.roots.get_mut(path).expect("已判定命中缓存");
+            cached.last_access = tick;
+            Some((Arc::clone(&cached.entries), cached.shards.clone()))
+        } else {
+            None
+        }
+    };
+
+    if let Some((entries, cached_stamps)) = snapshot {
+        if cached_stamps == current_stamps {
+            return Ok(Some(read_entries(entries.as_ref())));
+        }
+        let old_last_index = cached_stamps.len() - 1;
+        let old_last_len = cached_stamps[old_last_index].len;
+        let mut updated_stamps = current_stamps;
+        let (tail_lines, new_len) = read_tail_lines(
+            &updated_stamps[old_last_index].path,
+            old_last_len,
+            updated_stamps[old_last_index].len,
+        )?;
+        let mut merged = (*entries).clone();
+        apply_raw_lines(&mut merged, tail_lines);
+        updated_stamps[old_last_index].len = new_len;
+        for stamp in updated_stamps.iter_mut().skip(old_last_index + 1) {
+            let (lines, consumed) = read_tail_lines(&stamp.path, 0, stamp.len)?;
+            apply_raw_lines(&mut merged, lines);
+            stamp.len = consumed;
+        }
+        let merged = Arc::new(merged);
+        install_snapshot(
+            path,
+            Some(&cached_stamps),
+            updated_stamps,
+            Arc::clone(&merged),
+        );
+        return Ok(Some(read_entries(merged.as_ref())));
+    }
+
+    // 首次加载或分片发生截断/重写：回退全量读取并刷新缓存。
+    let lines = SHARD_STORE
+        .read_lines(path)
+        .map_err(|_| "无法读取 thread 索引".to_owned())?;
+    let mut entries = BTreeMap::<String, ThreadIndexEntry>::new();
+    apply_raw_lines(&mut entries, lines);
+    let entries = Arc::new(entries);
+    let result = read_entries(entries.as_ref());
+    install_snapshot(path, None, current_stamps, Arc::clone(&entries));
+    Ok(Some(result))
+}
+
+/// 短锁安装一份折叠结果，并做容量淘汰。
+///
+/// `expected` 是这次增量所基于的旧 stamp：缓存已经被别的线程推进得更远时不回退它，
+/// 下一次读取会按新 stamp 继续增量，两次结果一致。
+fn install_snapshot(
+    path: &Path,
+    expected: Option<&[ShardStamp]>,
+    shards: Vec<ShardStamp>,
+    entries: Arc<BTreeMap<String, ThreadIndexEntry>>,
+) {
+    let mut cache = THREAD_INDEX_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(expected) = expected
+        && cache
+            .roots
+            .get(path)
+            .is_some_and(|cached| cached.shards.as_slice() != expected)
+    {
+        return;
+    }
+    cache.tick = cache.tick.saturating_add(1);
+    let tick = cache.tick;
+    if !cache.roots.contains_key(path)
+        && cache.roots.len() >= MAX_CACHED_INDEX_ROOTS
+        && let Some(evict_key) = cache
+            .roots
+            .iter()
+            .min_by_key(|(_, value)| value.last_access)
+            .map(|(key, _)| key.clone())
+    {
+        cache.roots.remove(&evict_key);
+    }
+    cache.roots.insert(
+        path.to_path_buf(),
+        CachedThreadIndex {
+            shards,
+            entries,
+            last_access: tick,
+        },
+    );
+}
 
 /// 索引里的一个 thread 折叠结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,45 +369,107 @@ impl JsonlThreadEventStore {
     }
 
     /// 读取索引；索引缺失时返回 `None`，调用方据此回退整表投影。
+    ///
+    /// 走进程内增量缓存：分片未变时零磁盘读取，追加写入时只读新增尾部字节。
     pub fn read_thread_index(&self, root: &Path) -> Result<Option<ThreadIndexSnapshot>, String> {
         let path = Self::thread_index_path(root);
-        // 索引按 JSONL 分片写入（`thread-index.v1.000000.jsonl`），不能用逻辑路径判断存在。
-        let shards = SHARD_STORE
-            .shard_paths(&path)
-            .map_err(|_| "无法读取 thread 索引".to_owned())?;
-        if shards.is_empty() {
-            return Ok(None);
-        }
-        let lines = SHARD_STORE
-            .read_lines(&path)
-            .map_err(|_| "无法读取 thread 索引".to_owned())?;
-        let mut entries = BTreeMap::<String, ThreadIndexEntry>::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
+        with_cached_entries(&path, |map| {
+            let mut entries = map.values().cloned().collect::<Vec<_>>();
+            entries.sort_by(|left, right| {
+                right
+                    .updated_at_ms
+                    .cmp(&left.updated_at_ms)
+                    .then_with(|| left.thread_id.cmp(&right.thread_id))
+            });
+            let max_updated_at_ms = entries
+                .iter()
+                .map(|entry| entry.updated_at_ms)
+                .max()
+                .unwrap_or(0);
+            ThreadIndexSnapshot {
+                entries,
+                max_updated_at_ms,
             }
-            // 坏行只丢这一行的补丁：索引是缓存，不能因为它阻断检索。
-            let Ok(patch) = serde_json::from_slice::<ThreadIndexPatch>(&line) else {
-                continue;
-            };
-            apply_patch(&mut entries, patch);
+        })
+    }
+
+    /// 按需读取指定一组 `thread_id` 的索引条目，避免整表克隆与排序。
+    ///
+    /// `thread_ids` 为空时直接返回空表且不触盘。
+    pub fn read_thread_index_entries(
+        &self,
+        root: &Path,
+        thread_ids: &[&str],
+    ) -> Result<Option<HashMap<String, ThreadIndexEntry>>, String> {
+        if thread_ids.is_empty() {
+            return Ok(Some(HashMap::new()));
         }
-        let mut entries = entries.into_values().collect::<Vec<_>>();
-        entries.sort_by(|left, right| {
-            right
-                .updated_at_ms
-                .cmp(&left.updated_at_ms)
-                .then_with(|| left.thread_id.cmp(&right.thread_id))
-        });
-        let max_updated_at_ms = entries
+        let path = Self::thread_index_path(root);
+        with_cached_entries(&path, |map| {
+            let mut found = HashMap::with_capacity(thread_ids.len());
+            for id in thread_ids {
+                if let Some(entry) = map.get(*id) {
+                    found.insert((*id).to_owned(), entry.clone());
+                }
+            }
+            found
+        })
+    }
+
+    /// 治理压缩：当索引物理体积超过阈值且历史补丁行数远大于活跃条目数时，
+    /// 在分片锁内原子折叠为每条 thread 仅留一行最终快照。
+    ///
+    /// 返回 `Ok(true)` 表示执行了压缩，`Ok(false)` 表示未达阈值而跳过。
+    pub fn compact_thread_index_if_needed(
+        &self,
+        root: &Path,
+        min_bytes: u64,
+        bloat_ratio: usize,
+    ) -> Result<bool, String> {
+        let path = Self::thread_index_path(root);
+        let shard_paths = SHARD_STORE
+            .shard_paths(&path)
+            .map_err(|_| "无法读取 thread 索引分片".to_owned())?;
+        if shard_paths.is_empty() {
+            return Ok(false);
+        }
+        let total_bytes: u64 = shard_paths
             .iter()
-            .map(|entry| entry.updated_at_ms)
-            .max()
-            .unwrap_or(0);
-        Ok(Some(ThreadIndexSnapshot {
-            entries,
-            max_updated_at_ms,
-        }))
+            .filter_map(|shard| std::fs::metadata(shard).ok())
+            .map(|meta| meta.len())
+            .sum();
+        if total_bytes < min_bytes {
+            return Ok(false);
+        }
+        let compacted = SHARD_STORE
+            .rewrite_if_changed(&path, |current_lines| {
+                let mut entries = BTreeMap::<String, ThreadIndexEntry>::new();
+                for line in current_lines {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let Ok(patch) = serde_json::from_slice::<ThreadIndexPatch>(line) else {
+                        continue;
+                    };
+                    apply_patch(&mut entries, patch);
+                }
+                let threshold = entries.len().saturating_mul(bloat_ratio.max(2)).max(16);
+                if current_lines.len() <= threshold {
+                    return Ok((false, None));
+                }
+                let mut compacted_lines = Vec::with_capacity(entries.len());
+                for entry in entries.into_values() {
+                    let patch = ThreadIndexPatch::from_entry(&entry);
+                    let encoded = serde_json::to_vec(&patch).map_err(std::io::Error::other)?;
+                    compacted_lines.push(encoded);
+                }
+                Ok((true, Some(compacted_lines)))
+            })
+            .map_err(|_| "thread 索引压缩写入失败".to_owned())?;
+        if compacted {
+            invalidate_cache(&path);
+        }
+        Ok(compacted)
     }
 
     /// 从事件流重建索引：先写临时文件再替换，崩溃不会留下半份索引。
@@ -190,7 +496,9 @@ impl JsonlThreadEventStore {
         }
         let temporary = path.with_extension("tmp");
         std::fs::write(&temporary, &body).map_err(|_| "thread 索引写入失败".to_owned())?;
-        std::fs::rename(&temporary, &path).map_err(|_| "thread 索引替换失败".to_owned())
+        std::fs::rename(&temporary, &path).map_err(|_| "thread 索引替换失败".to_owned())?;
+        invalidate_cache(&path);
+        Ok(())
     }
 }
 

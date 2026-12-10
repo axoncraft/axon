@@ -38,6 +38,8 @@ pub struct InteractionHistoryPage {
     pub next_after: u64,
     /// 是否还有更晚的事件没有读完；为假表示这一页已经补到 durable 尾。
     pub has_more: bool,
+    /// 尾窗读取中，当前返回窗口之前是否仍有更早未返回的帧（用于压缩后防止误判为整轮已齐全）。
+    pub has_earlier: bool,
     /// 读取时该会话的 durable 尾序号。
     pub tail_sequence: u64,
     /// 从 durable 尾继续订阅时用的游标；为空表示会话还没有任何事件。
@@ -154,6 +156,38 @@ where
     }
 }
 
+/// 字节级判定一条事件是否为冗余可折叠的 `usageUpdate` wire 帧（免除完整 JSON 解析）。
+fn is_usage_update_wire_event(event: &axon_session::SessionEventRecord) -> bool {
+    event.event_type == "wire_event"
+        && (event.payload_json.contains("\"type\":\"usageUpdate\"")
+            || event.payload_json.contains("\"type\": \"usageUpdate\""))
+        && !event.payload_json.contains("\"assistantMessage\"")
+        && !event.payload_json.contains("\"toolCall\"")
+        && !event.payload_json.contains("\"toolResult\"")
+}
+
+/// 折叠一组历史事件中连续的冗余 `usageUpdate` 帧：每一段连续用量快照只保留最后一条，
+/// 保证跨 provider 流（由 `StreamingCompleted` / 工具事件分隔）的逐流用量语义完全等价。
+fn compact_usage_updates(
+    records: &[axon_session::SessionEventRecord],
+) -> Vec<&axon_session::SessionEventRecord> {
+    let mut compacted: Vec<&axon_session::SessionEventRecord> = Vec::with_capacity(records.len());
+    for event in records {
+        if is_usage_update_wire_event(event)
+            && compacted
+                .last()
+                .is_some_and(|prev| is_usage_update_wire_event(prev))
+        {
+            if let Some(last) = compacted.last_mut() {
+                *last = event;
+            }
+            continue;
+        }
+        compacted.push(event);
+    }
+    compacted
+}
+
 /// 尾窗路径：先按归属列取这条轮次自己的最后一窗，取不到再走派发 join。
 fn interaction_tail_page<S>(
     store: &S,
@@ -166,15 +200,28 @@ fn interaction_tail_page<S>(
 where
     S: RuntimeStore,
 {
+    // 优先走事件日志流式字节预筛压缩尾窗：普通轮次零读放大，历史万帧冗余用量轮次单趟返回全部有效帧。
     let window_limit = u32::try_from(limit).unwrap_or(u32::MAX);
-    let window = store
-        .interaction_tail_window(session_id, interaction_id, window_limit)
+    let tail_read = store
+        .interaction_tail_window_compacted(session_id, interaction_id, window_limit)
         .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
-    if !window.is_empty() {
+    if !tail_read.records.is_empty() {
+        let next_after = tail_read
+            .records
+            .last()
+            .map_or(tail_sequence, |event| event.sequence);
+        let tail_cursor = tail_read
+            .records
+            .last()
+            .and_then(|event| serde_json::to_string(&event.cursor()).ok());
+        // 对未覆写流式压缩的默认实现兜底再压一次（幂等，零开销）。
+        let compacted = compact_usage_updates(&tail_read.records);
+        let has_earlier = tail_read.has_earlier || compacted.len() > limit;
+        let skip = compacted.len().saturating_sub(limit);
         let mut missing_archives = 0_usize;
         let mut first_missing_sequence = None;
         let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
-        for event in &window {
+        for event in compacted.into_iter().skip(skip) {
             if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
                 // 外置正文缺失已被存储层降级成占位帧：网关不把它交给客户端，但必须
                 // 留痕，否则归档根配错、权限丢失这类系统性故障只会表现为「历史莫名缺帧」。
@@ -193,7 +240,6 @@ where
                 first_missing_sequence.unwrap_or(0)
             ));
         }
-        let next_after = window.last().map_or(tail_sequence, |event| event.sequence);
         append_replayed_terminal_status(&mut pending, store, interaction_id)?;
         return Ok(InteractionHistoryPage {
             events: pending.into_iter().collect(),
@@ -201,13 +247,12 @@ where
             // 尾窗已经取到该交互自身的最后一帧：再往后翻只会扫到别的交互，
             // 直接判定到底，客户端据 tailCursor 接实时尾即可。
             has_more: false,
+            has_earlier,
             tail_sequence,
             // 订阅游标必须是该交互最后一帧的真实 durable 游标，与扫描路径取同一
             // 种游标：会话上界游标不带 Host generation，网关按代际过滤时会丢弃
             // 它，客户端随即从序号 0 整条重放，造成重复帧、乱序与用量翻倍。
-            tail_cursor: window
-                .last()
-                .and_then(|event| serde_json::to_string(&event.cursor()).ok()),
+            tail_cursor,
             skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
             unattributed_reason: None,
         });
@@ -271,10 +316,12 @@ where
     S: RuntimeStore,
 {
     let has_more = records.len() > limit;
+    let page_slice = &records[..records.len().min(limit)];
+    let compacted = compact_usage_updates(page_slice);
     let mut missing_archives = 0_usize;
     let mut first_missing_sequence = None;
     let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
-    for event in records.iter().take(limit) {
+    for event in compacted {
         if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
             missing_archives += 1;
             first_missing_sequence.get_or_insert(event.sequence);
@@ -288,8 +335,8 @@ where
             first_missing_sequence.unwrap_or(0)
         ));
     }
-    let next_after = records
-        .get(limit.saturating_sub(1))
+    let next_after = page_slice
+        .last()
         .map_or(after_sequence, |event| event.sequence);
     if !has_more {
         // 补到尾才补终态：翻页中途收口会让界面提前把这一轮判成结束。
@@ -299,9 +346,10 @@ where
         events: pending.into_iter().collect(),
         next_after,
         has_more,
+        has_earlier: false,
         tail_sequence,
-        tail_cursor: records
-            .get(limit.saturating_sub(1))
+        tail_cursor: page_slice
+            .last()
             .and_then(|event| serde_json::to_string(&event.cursor()).ok()),
         skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
         unattributed_reason: None,
@@ -398,6 +446,7 @@ where
         events: pending.into_iter().collect(),
         next_after: after,
         has_more,
+        has_earlier: false,
         tail_sequence,
         tail_cursor,
         skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
@@ -472,6 +521,7 @@ where
         next_after: tail_sequence,
         // 没有归属帧就没有下一页可翻：再翻只会原地打转。
         has_more: false,
+        has_earlier: false,
         tail_sequence,
         tail_cursor: session_tail_cursor(store, session_id, tail_sequence),
         skipped_archived_frames: 0,

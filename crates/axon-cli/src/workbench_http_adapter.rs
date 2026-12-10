@@ -69,8 +69,6 @@ mod session_interactions;
 #[path = "workbench_http_interactions_cache.rs"]
 mod interactions_cache;
 
-pub use session_interactions::session_interactions_payload;
-
 #[path = "workbench_http_interaction_events.rs"]
 mod interaction_events;
 
@@ -470,18 +468,25 @@ impl GatewayHttpRouteHandler for WorkbenchHttpAdapter {
                 })
                 .or_else(|| {
                     session_interactions_target(subpath, query).map(
-                        |(session_id, limit, before, brief)| match session_interactions_payload(
-                            &self.axon_root,
-                            &session_id,
-                            limit,
-                            before.as_ref(),
-                            brief,
-                        ) {
-                            Ok(payload) => GatewayHttpResponse::json(200, &payload),
-                            Err(error) => GatewayHttpResponse::json(
-                                500,
-                                &serde_json::json!({ "error": error }),
-                            ),
+                        |(session_id, limit, before, brief)| {
+                            let include_latest_tail = query_param(query, "include_latest_tail")
+                                .is_some_and(|value| {
+                                    value == "1" || value.eq_ignore_ascii_case("true")
+                                });
+                            match session_interactions::session_interactions_json_bytes(
+                                &self.axon_root,
+                                &session_id,
+                                limit,
+                                before.as_ref(),
+                                brief,
+                                include_latest_tail,
+                            ) {
+                                Ok(bytes) => GatewayHttpResponse::json_bytes(200, bytes),
+                                Err(error) => GatewayHttpResponse::json(
+                                    500,
+                                    &serde_json::json!({ "error": error }),
+                                ),
+                            }
                         },
                     )
                 })

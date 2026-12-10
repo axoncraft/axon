@@ -61,12 +61,17 @@ pub(super) fn read_interaction_events(
     if limit == 0 || !path.exists() {
         return Ok(Vec::new());
     }
-    // 按键取帧：索引的交互指纹把解压范围收窄到这条交互自己的帧，不再整会话解压。
-    let collected: Vec<RuntimeEventRecord> = axon_eventlog::read_interaction_after(
+    // 按键取帧并叠加 `turn_activity` 序号边界，跳过该轮范围之外的历史跨交互帧。
+    let seq_bounds = store
+        .turn_activity_seq_bounds(session_id.as_str(), interaction_id.as_str())
+        .ok()
+        .flatten();
+    let collected: Vec<RuntimeEventRecord> = axon_eventlog::read_interaction_after_bounded(
         &path,
         interaction_id.as_str(),
         after_sequence,
         limit,
+        seq_bounds,
     )
     .map_err(log_error)?;
     // 被分级的正文按需从归档回源；归档已回收时降级为占位记录。

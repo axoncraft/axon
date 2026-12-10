@@ -132,29 +132,56 @@ fn origin_of_kind(kind: axon_session::SessionKind) -> &'static str {
 /// `before` 是反向分页游标：为空取最近一页，给出则取它之前的一页。
 /// 客户端按「一次一条」向前翻，因此这里不需要额外的页号或总量。
 ///
-/// 载荷同时给出整条车道的两个累计读数（token 用量与已收口轮次的墙钟耗时）：界面的
-/// 会话读数要的是整条会话，而不是客户端恰好翻到的那一页，因此这两个数按车道聚合，
-/// 与分页无关。取数失败不牵连历史列表：列表是主事实，累计读数缺了就不给。
-///
-/// `brief` 是翻页专用档：向前翻页只补历史轮次，会话能力块、作业清单、累计读数与
-/// 车道最新事实都与页码无关，重复下发只是白读一遍线程。此档只返回 `sessionId`、
-/// `interactions` 与 `totalRecords`，其余键缺省。
-pub fn session_interactions_payload(
+/// 单测辅助出口：复用生产字节路径并反序列化为 `Value` 便于断言。
+#[cfg(test)]
+pub(super) fn session_interactions_payload(
     axon_root: &Path,
     session_id: &str,
     limit: u32,
     before: Option<&InteractionCursor>,
     brief: bool,
 ) -> Result<serde_json::Value, String> {
+    let bytes =
+        session_interactions_json_bytes(axon_root, session_id, limit, before, brief, false)?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("索引页反序列化失败：{error}"))
+}
+
+/// 预序列化 JSON 字节出口（供 HTTP 路由直接使用，缓存命中零克隆、零二次序列化）。
+pub(super) fn session_interactions_json_bytes(
+    axon_root: &Path,
+    session_id: &str,
+    limit: u32,
+    before: Option<&InteractionCursor>,
+    brief: bool,
+    include_latest_tail: bool,
+) -> Result<Vec<u8>, String> {
     let limit = limit.clamp(1, MAX_SESSION_INTERACTION_LIMIT);
     let Some(cursor) = before else {
-        // 首页走缓存：同一会话在同一数据水位上的同一页只组装一次，切回看过的会话直接命中。
-        return interactions_cache::cached_page(axon_root, session_id, limit, brief, || {
-            build_page(axon_root, session_id, limit, None, brief)
-        });
+        let bytes = interactions_cache::cached_page_bytes(
+            axon_root,
+            session_id,
+            limit,
+            brief,
+            include_latest_tail,
+            || {
+                build_page(
+                    axon_root,
+                    session_id,
+                    limit,
+                    None,
+                    brief,
+                    include_latest_tail,
+                )
+            },
+        )?;
+        return Ok((*bytes).clone());
     };
-    build_page(axon_root, session_id, limit, Some(cursor), brief)
+    let payload = build_page(axon_root, session_id, limit, Some(cursor), brief, false)?;
+    serde_json::to_vec(&payload).map_err(|error| format!("索引页序列化失败：{error}"))
 }
+
+/// 首页随响应内联最新一轮尾页的字节预算上限（256 KiB）；超出时省略由客户端按需拉取。
+const INLINE_LATEST_TAIL_MAX_BYTES: usize = 256 * 1024;
 
 /// 组装一页索引载荷；缓存层只负责决定要不要调用它。
 fn build_page(
@@ -163,6 +190,7 @@ fn build_page(
     limit: u32,
     before: Option<&InteractionCursor>,
     brief: bool,
+    include_latest_tail: bool,
 ) -> Result<serde_json::Value, String> {
     let records = runtime_store(axon_root)
         .interactions_for_session(session_id, limit, before)
@@ -247,10 +275,9 @@ fn build_page(
             "totalRecords": total,
         }));
     }
-    // 两个累计读数：用量读 `session_metrics` 投影，耗时是各轮墙钟之和。
-    let session_usage = session_readings::session_usage_payload(axon_root, session_id);
-    let session_elapsed_ms = session_readings::settled_elapsed_ms(axon_root, session_id)
-        .map_or(serde_json::Value::Null, serde_json::Value::from);
+    // 两个累计读数合并为单次读取：用量与累计墙钟耗时同源，避免重复触发回源。
+    let (session_usage, session_elapsed_ms) =
+        session_readings::session_metrics_payloads(axon_root, session_id);
     /*
      * 会话级计划快照：日志尾部最近一次 `update_plan`。
      *
@@ -269,7 +296,30 @@ fn build_page(
      */
     let row_facts = session_row_facts(axon_root, session_id)?;
     let latest_turn = session_readings::latest_turn_facts(axon_root, session_id);
-    Ok(serde_json::json!({
+    // 首页可选内联最新一轮尾页：与前端 `newestExpandable` 选择同一目标轮次，把打开首屏压成 1-RTT。
+    let latest_tail_page = if include_latest_tail {
+        let target = interactions
+            .iter()
+            .rev()
+            .find(|item| {
+                let has_answer = !item.answer_text.trim().is_empty();
+                let is_audit =
+                    item.channel == "agent" && item.status == "understood" && !has_answer;
+                !is_audit && (has_answer || item.status != "understood")
+            })
+            .or_else(|| interactions.last());
+        target.and_then(|item| {
+            super::interaction_events::inline_latest_tail_json(
+                axon_root,
+                &item.interaction_id,
+                super::DEFAULT_INTERACTION_EVENTS_LIMIT,
+                INLINE_LATEST_TAIL_MAX_BYTES,
+            )
+        })
+    } else {
+        None
+    };
+    let mut payload = serde_json::json!({
         "sessionId": session_id,
         // 会话能力与身份事实：界面只读这一块，不再按渠道推断只读与可写。
         "session": row_facts.as_ref().map(|facts| facts.capability.clone()),
@@ -288,7 +338,12 @@ fn build_page(
         ),
         // 最近一次记忆反思的提示文本：桌面端据此显示「上一次记忆动作」。
         "reflectionNotice": session_readings::reflection_notice_payload(latest_turn.as_ref()),
-    }))
+    });
+    if let Some(tail) = latest_tail_page {
+        // 最新一轮可内联尾页：客户端命中时零额外往返即可首屏展开最新一轮。
+        payload["latestTailPage"] = tail;
+    }
+    Ok(payload)
 }
 
 /// 生成速率换成 0.1 tok/s 的整数刻度。

@@ -16,7 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use super::SqliteRuntimeStore;
 use super::helpers::{i64_value, storage};
 use crate::domain::ContextSnapshot;
-use crate::ports::{ContextSnapshotStore, RuntimeStoreError};
+use crate::ports::{ContextSnapshotStore, RuntimeStore as _, RuntimeStoreError};
 use axon_domain::DaemonSessionId;
 
 /// 投影落后时的读路径回源：快照与会话累计指标共用同一套水位、上界与留痕规则。
@@ -34,9 +34,12 @@ pub(super) fn projection_covers_session(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
 ) -> Result<bool, RuntimeStoreError> {
-    let connection = store.connection()?;
-    let lag = projection_read_fallback::projection_lag(&connection, session_id)?;
-    Ok(lag.is_none_or(|lag| !lag.is_behind()))
+    store.initialize()?;
+    store.with_snapshot_connection(|connection| {
+        let lag = projection_read_fallback::projection_lag(connection, session_id)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        Ok(lag.is_none_or(|lag| !lag.is_behind()))
+    })
 }
 
 /// 用量帧写出的快照来源标记。
@@ -107,11 +110,12 @@ pub(super) fn read_snapshot(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
 ) -> Result<Option<ContextSnapshot>, RuntimeStoreError> {
+    store.initialize()?;
     // 连接在作用域里释放：回源要解压事件日志，不该握着池里的连接做文件 IO。
-    let (row, lag) = {
-        let connection = store.connection()?;
-        read_row_and_lag(&connection, session_id)?
-    };
+    let (row, lag) = store.with_snapshot_connection(|connection| {
+        read_row_and_lag(connection, session_id)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+    })?;
     let projected = row.map(snapshot_of);
     let Some(lag) = lag.filter(projection_read_fallback::ProjectionLag::is_behind) else {
         return Ok(projected);

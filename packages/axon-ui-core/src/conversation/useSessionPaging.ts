@@ -88,6 +88,8 @@ export interface SessionPaging {
   loadingOlder: boolean;
   /** 索引或补帧还在途：过渡窗口的兜底计时据此让位。 */
   pageLoading: boolean;
+  /** 首页索引是否仍在途（供轮次头刷新推迟复核，避免慢网络下丢外部新轮）。 */
+  isOpening: () => boolean;
   /** 前置计数：正文区据此补偿滚动位置。 */
   prependToken: number;
 }
@@ -135,6 +137,11 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
   const [sessionBaseline, setSessionBaseline] = useState<SessionTokenBaseline | null>(null);
   /** 展开的防重入：同一条正在读帧时再点不重复发起。 */
   const unfoldingRef = useRef<string | null>(null);
+  /** 首页打开在途标记：阻止 `appendSession` 在 `openSession` 未返回前重复拉索引。 */
+  const openingInFlightRef = useRef(false);
+  /** 每次打开的自增序号：标记只由最后发起的那次打开在 `finally` 释放，旧目标迟到的收尾不放开。 */
+  const openingSeqRef = useRef(0);
+  const isOpening = useCallback(() => openingInFlightRef.current, []);
 
   const seedHistoryFacts = useCallback((page: readonly HistoryEntry[]) => {
     for (const item of page) {
@@ -186,7 +193,12 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
        * 作业清单于是永远为空（计划快照踩过同一个坑，落地顺序见 `openSession`）。
        */
       const jobs = sessionJobRows(page.jobs);
-      return { entries: page.interactions as HistoryEntry[], plan, jobs };
+      return {
+        entries: page.interactions as HistoryEntry[],
+        plan,
+        jobs,
+        latestTailPage: page.latestTailPage ?? null,
+      };
     },
     [onEffectiveModel, onReflectionNotice, onSessionFacts],
   );
@@ -218,9 +230,11 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       olderCursorRef.current = null;
       setHasOlder(false);
       const generation = generationRef.current;
+      const openingSeq = ++openingSeqRef.current;
+      openingInFlightRef.current = true;
       setPageLoading(true);
       try {
-        const { entries, plan, jobs } = await fetchNewestPage(laneId);
+        const { entries, plan, jobs, latestTailPage } = await fetchNewestPage(laneId);
         if (generation !== generationRef.current) return;
         factsRef.current = new Map();
         readingsRef.current = new Map();
@@ -247,6 +261,7 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
         const reading = readInteractionFramesTailFirst(newest.interactionId, generation, {
           generation: () => generationRef.current,
           onTail: () => undefined,
+          initialTailPage: latestTailPage,
         });
         const tail = await reading.tail;
         let tailShown = false;
@@ -268,18 +283,21 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
         void reading.full
           .then((full) => {
             if (full === null || generation !== generationRef.current) return;
-            const projected = projectTurn(
-              newest,
-              withOpeningInput(newest, full),
-              full.truncated,
-              full.settled,
-            );
-            dispatch({
-            type: 'replace-turn',
-            turn: projected.turn,
-            jobs: projected.jobs,
-            questions: projected.questions,
-          });
+            // 未触发前段补齐时 `full` 与 `tail` 指向同一份读数，避免重复投影与二次整轮重渲染。
+            if (!tailShown || full !== tail) {
+              const projected = projectTurn(
+                newest,
+                withOpeningInput(newest, full),
+                full.truncated,
+                full.settled,
+              );
+              dispatch({
+                type: 'replace-turn',
+                turn: projected.turn,
+                jobs: projected.jobs,
+                questions: projected.questions,
+              });
+            }
             if (!full.settled && workspaceId !== null) {
               void subscribeTail(newest.interactionId, full.cursor);
             }
@@ -305,6 +323,8 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
         if (failure.markFactsPending) onSessionFactsPending?.();
         throw error;
       } finally {
+        // 单飞标记属于 hook 而不属于代次：没有更新的打开在跑时必须放开，否则会永久挂起。
+        if (openingSeq === openingSeqRef.current) openingInFlightRef.current = false;
         setPageLoading(false);
       }
     },
@@ -372,10 +392,10 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
    * 新的一轮照最新一轮处理（读整轮、保持展开）。翻页游标不动；分割线的读数由索引给出。
    */
   const appendSession = useCallback(async (): Promise<void> => {
-    if (sessionId === null || workspaceId === null) return;
+    if (sessionId === null || workspaceId === null || openingInFlightRef.current) return;
     const generation = generationRef.current;
     try {
-      const { entries, plan, jobs } = await fetchNewestPage(sessionId);
+      const { entries, plan, jobs, latestTailPage } = await fetchNewestPage(sessionId);
       if (generation !== generationRef.current) return;
       seedHistoryFacts(entries);
       // 计划坞为空时用这份快照补上；已有计划（回放或实时帧给过）时归约器会忽略它。
@@ -414,6 +434,8 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
            * 过程付几十次串行往返。它们仍各订一条实时尾，因此不会停在骨架的 streaming 态。
            */
           tailOnly: !expand,
+          // 首页响应已内联最新一轮的尾页：命中就直出，不再为同一窗帧多付一次往返。
+          initialTailPage: latestTailPage,
           onTail: () => undefined,
         });
         const tail = await reading.tail;
@@ -444,18 +466,21 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
         void reading.full
           .then((full) => {
             if (full === null || generation !== generationRef.current) return;
-            const projected = projectTurn(
-              entry,
-              withOpeningInput(entry, full),
-              full.truncated,
-              full.settled,
-            );
-            dispatch({
-            type: 'replace-turn',
-            turn: projected.turn,
-            jobs: projected.jobs,
-            questions: projected.questions,
-          });
+            // 未触发前段补齐时 `full` 与 `tail` 指向同一份读数：尾窗已整轮投过，不重复投影。
+            if (!tailShown || full !== tail) {
+              const projected = projectTurn(
+                entry,
+                withOpeningInput(entry, full),
+                full.truncated,
+                full.settled,
+              );
+              dispatch({
+                type: 'replace-turn',
+                turn: projected.turn,
+                jobs: projected.jobs,
+                questions: projected.questions,
+              });
+            }
             if (!full.settled) void subscribeTail(entry.interactionId, full.cursor);
           })
           .catch(() => {
@@ -560,11 +585,13 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       hasOlder,
       loadingOlder,
       pageLoading,
+      isOpening,
       prependToken,
     }),
     [
       appendSession,
       hasOlder,
+      isOpening,
       loadOlder,
       loadingOlder,
       openSession,

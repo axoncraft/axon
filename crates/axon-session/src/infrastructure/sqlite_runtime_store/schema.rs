@@ -16,11 +16,12 @@ use schema_session_facts::{PROJECTION_EPOCH_DDL, SESSION_JOB_DDL, SESSION_PLAN_D
 mod schema_notification;
 use schema_notification::NOTIFICATION_INBOX_MIGRATION;
 
-/// 标题锁定与位置扩展的单列增量迁移。
+/// 标题锁定、位置扩展与逐轮投影增量迁移。
 #[path = "schema_location.rs"]
 mod schema_location;
 use schema_location::{
-    CLIENT_LOCATION_INBOX_MIGRATION, PROJECTION_STATE_DDL, SESSION_TITLE_LOCK_MIGRATION,
+    CLIENT_LOCATION_INBOX_MIGRATION, PROJECTION_LOG_IDENTITY_DDL, PROJECTION_STATE_DDL,
+    SESSION_TITLE_LOCK_MIGRATION, TURN_ACTIVITY_V22_MIGRATION,
 };
 
 use rusqlite::{Connection, TransactionBehavior};
@@ -61,7 +62,8 @@ impl SchemaKind {
             //     correlation_key/expires_at_ms/payload_json）以及撤回时间。
             // 20：sessions 增 title_locked：人工改过的标题不再被轮后自动标题覆盖。
             // 21：inbox 增 client_location_json：保留客户端按需采集并上报的地理位置。
-            Self::Control => 21,
+            // 22：turn_activity 增 finalized / first_seq / last_seq，消除历史轮次误回扫。
+            Self::Control => 22,
             // 2：三张保留期表各增一个以 expires_at_ms 前导的清理索引，清批不再整索引扫描。
             Self::Outbox => 2,
         }
@@ -90,6 +92,7 @@ impl SchemaKind {
                 (18, NOTIFICATION_INBOX_MIGRATION),
                 (19, &[SESSION_TITLE_LOCK_MIGRATION]),
                 (20, &[CLIENT_LOCATION_INBOX_MIGRATION]),
+                (21, TURN_ACTIVITY_V22_MIGRATION),
             ],
             Self::Outbox => &[],
         }
@@ -114,20 +117,6 @@ impl SchemaKind {
         }
     }
 }
-
-/// 投影对应的日志身份：长度与修改时刻。
-///
-/// 事件日志被重写、截断或整体替换时，长度与修改时刻都会变；投影水位只认序号，看不出
-/// 「同样长度的另一份日志」。启动时比对这张表与磁盘现状，对不上就重建该会话的投影。
-const PROJECTION_LOG_IDENTITY_DDL: &str = "
-    CREATE TABLE IF NOT EXISTS projection_log_identity (
-        session_id TEXT PRIMARY KEY,
-        projected_tail INTEGER NOT NULL,
-        log_len INTEGER NOT NULL,
-        log_mtime_ns INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-    );
-";
 
 /// 进程内建库的串行点。
 ///
@@ -403,6 +392,7 @@ const CONTROL_DDL: &str = "
         CREATE TABLE IF NOT EXISTS turn_activity (
             session_id TEXT NOT NULL, interaction_id TEXT NOT NULL, received_at_ms INTEGER NOT NULL,
             answer_text TEXT, tool_names_json TEXT, metrics_json TEXT, updated_at_ms INTEGER NOT NULL,
+            finalized INTEGER NOT NULL DEFAULT 0, first_seq INTEGER, last_seq INTEGER,
             PRIMARY KEY (session_id, interaction_id));
         CREATE TABLE IF NOT EXISTS schedules (
             schedule_id TEXT PRIMARY KEY, session_id TEXT, kind TEXT NOT NULL,

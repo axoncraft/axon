@@ -1,6 +1,5 @@
 //! 事件面写入的序号一致性用例。
 use super::*;
-use crate::ports::RuntimeStore as _;
 use axon_domain::RuntimeHostId;
 
 fn fixture() -> (SqliteRuntimeStore, DaemonSessionId, DaemonHostRecord) {

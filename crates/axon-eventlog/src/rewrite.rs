@@ -24,6 +24,11 @@ use crate::record::RuntimeEventRecord;
 /// 取 256 KiB：一次追加批次（流式刷新）通常远小于它，重写后帧数不会比原来更多，
 /// 同时避免「一条记录一帧」把帧头与校验和的开销放大到正文量级。
 const FRAME_PLAIN_BUDGET_BYTES: usize = 256 * 1024;
+/// 无交互归属帧（`interaction_tag == 0`，如会话级事件）的明文预算上限（8 KiB）。
+///
+/// 保持多记录无归属帧压缩后严格低于 16 KiB 的旧版混装大帧检测阈值，确保离线重排后
+/// 不会对纯会话级事件反复触发重排（严格幂等）。
+const UNTAGGED_FRAME_PLAIN_BUDGET_BYTES: usize = 8 * 1024;
 
 /// 重写结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +120,7 @@ fn write_locked(
     let log_len = u64::try_from(bytes.len())
         .map_err(|_| EventLogError::Corrupt("重写后的日志超出可寻址范围".to_owned()))?;
     index::store(&path, &entries, log_len)?;
+    index::invalidate(&path);
     Ok(RewriteOutcome {
         frames: entries.len(),
         bytes: log_len,
@@ -148,11 +154,29 @@ fn encode_log(
     let mut index = 0usize;
     while index < records.len() {
         let first_index = index;
-        let mut plain: Vec<u8> = Vec::with_capacity(FRAME_PLAIN_BUDGET_BYTES.min(4 * 1024));
-        while index < records.len() && plain.len() < FRAME_PLAIN_BUDGET_BYTES {
-            plain.extend_from_slice(&records[index].encode_line()?);
+        let first_tag = record_interaction_tag(&records[first_index]);
+        let frame_budget = if first_tag == 0 {
+            UNTAGGED_FRAME_PLAIN_BUDGET_BYTES
+        } else {
+            FRAME_PLAIN_BUDGET_BYTES
+        };
+        let mut plain: Vec<u8> = Vec::with_capacity(frame_budget.min(4 * 1024));
+        // 绝不把不同交互的记录混进同一个 zstd 帧：避免制造 `interaction_tag == 0` 跨交互帧，
+        // 从而保证读侧索引指纹剪枝始终有效；无归属会话级帧按更小预算切分保证重排幂等。
+        while index < records.len() {
+            if index > first_index && record_interaction_tag(&records[index]) != first_tag {
+                break;
+            }
+            let encoded = records[index].encode_line()?;
+            if index > first_index && plain.len().saturating_add(encoded.len() + 1) > frame_budget {
+                break;
+            }
+            plain.extend_from_slice(&encoded);
             plain.push(b'\n');
             index = index.saturating_add(1);
+            if plain.len() >= frame_budget {
+                break;
+            }
         }
         let frame = encode_frame(&plain)?;
         let offset = u64::try_from(bytes.len())
@@ -260,7 +284,16 @@ mod tests {
         let outcome = rewrite_log(&log, &header, &records).expect("重写");
 
         let reader = snapshot(&log);
-        assert_eq!(outcome.frames, 1, "三条记录应合并进同一帧");
+        assert_eq!(
+            outcome.frames, 2,
+            "同交互记录合并进同一帧，跨交互按边界切帧避免产生 tag=0 混合帧"
+        );
+        let len = std::fs::metadata(log.path()).expect("长度").len();
+        let idx = crate::index::load(&log.path(), len).expect("索引可用");
+        assert!(
+            idx.entries().iter().all(|entry| entry.interaction_tag != 0),
+            "重写后的索引不得混出 tag=0 跨交互帧"
+        );
         assert_eq!(
             reader
                 .records()
@@ -354,5 +387,39 @@ mod tests {
             .expect("有 header");
         assert_eq!(header.session_id, "session-rewrite");
         assert_eq!(snapshot(&log).records().len(), 3);
+    }
+
+    #[test]
+    fn repack_of_large_untagged_session_events_is_idempotent() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        let log = EventLog::open(directory.path(), "session-untagged-idempotent");
+        let header = Header::new("session-untagged-idempotent", 1, None);
+        // 构造超过 32 KiB 的无交互归属会话级记录，确认重写切分后满足 needs_repack() == false。
+        let mut records = Vec::new();
+        for seq in 0..40_u64 {
+            let mut blob = String::with_capacity(1_024);
+            let mut state = (seq + 1).wrapping_mul(6_364_136_223_846_793_005);
+            for _ in 0..1_024 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                blob.push(char::from(b'a' + ((state >> 33) & 0x1F) as u8));
+            }
+            records.push(RuntimeEventRecord::new(
+                seq,
+                1_000 + seq,
+                RuntimeEventKind::SessionRecovered,
+                serde_json::json!({ "note": blob }),
+            ));
+        }
+        rewrite_log(&log, &header, &records).expect("重排无归属记录");
+        let stats = crate::inspect_index_stats(&log.path())
+            .expect("读取索引统计")
+            .expect("索引应存在");
+        assert_eq!(
+            stats.untagged_large_frames, 0,
+            "重排后纯会话级记录不得再触发大体积 tag0 重排条件"
+        );
+        assert!(!stats.needs_repack(), "重排后必须幂等跳过");
     }
 }

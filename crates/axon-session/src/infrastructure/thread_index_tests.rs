@@ -96,3 +96,59 @@ fn rebuild_reproduces_the_same_index() {
     assert_eq!(after.max_updated_at_ms, before.max_updated_at_ms);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn incremental_cache_tracks_appends_targeted_reads_and_compaction() {
+    let root = temp_root("incremental-cache");
+    let store = JsonlThreadEventStore;
+    start(&root, "thread-a", None, 100);
+    let first = store
+        .read_thread_index_entries(&root, &["thread-a", "missing"])
+        .unwrap()
+        .expect("首读命中");
+    assert_eq!(first.len(), 1);
+    assert!(first.contains_key("thread-a"));
+
+    // 增量追加后再次读取必须可见，不因缓存停留在旧快照。
+    start(&root, "thread-b", Some("thread-a"), 200);
+    let second = store
+        .read_thread_index_entries(&root, &["thread-a", "thread-b"])
+        .unwrap()
+        .expect("增量读命中");
+    assert_eq!(second.len(), 2);
+    assert_eq!(
+        second["thread-b"].parent_thread_id.as_deref(),
+        Some("thread-a")
+    );
+
+    // 多次修改制造补丁膨胀并触发自动压缩。
+    let service = ThreadService::new(JsonlThreadEventStore);
+    for idx in 0..30 {
+        service
+            .name_thread(
+                &root,
+                crate::NameThreadCommand {
+                    thread_id: "thread-a".to_owned(),
+                    recorded_at_ms: 300 + idx,
+                    name: Some(format!("标题-{idx}")),
+                },
+            )
+            .unwrap();
+    }
+    let compacted = store
+        .compact_thread_index_if_needed(&root, 1, 4)
+        .expect("压缩应成功");
+    assert!(compacted, "超过膨胀阈值必须压缩");
+    let after = store
+        .read_thread_index(&root)
+        .unwrap()
+        .expect("压缩后仍可读");
+    assert_eq!(after.entries.len(), 2);
+    let named = after
+        .entries
+        .iter()
+        .find(|entry| entry.thread_id == "thread-a")
+        .expect("thread-a 仍在");
+    assert_eq!(named.name.as_deref(), Some("标题-29"));
+    let _ = std::fs::remove_dir_all(root);
+}

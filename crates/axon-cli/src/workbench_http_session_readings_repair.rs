@@ -11,14 +11,37 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
-use axon_eventlog::{InteractionRecord, RuntimeEventKind, TurnMetrics};
+use axon_eventlog::{RuntimeEventKind, TurnMetrics};
 
 use super::runtime_store;
 use super::{
     PageFacts, SessionJobFact, SessionPlanFact, TurnReadings, clamp_answer_text, collect_job_fact,
     plan_snapshot, tool_call_name,
 };
+
+/// 自愈回填的尝试记录上限：超过就整体清空，丢掉记录只意味着多试一次写库。
+const BACKFILL_ATTEMPT_LIMIT: usize = 4096;
+
+/// 已经尝试过冷读自愈回填的 `(数据根, 会话标识, 投影水位)`。
+///
+/// 回填是读路径上的写事务：同一会话在同一水位上重复尝试只会反复抢写锁，而 `GET` 侧
+/// 还会把失败静默吞掉，表现为「每次都慢一下」。水位推进后允许再试一次。
+static BACKFILL_ATTEMPTS: LazyLock<Mutex<HashSet<(std::path::PathBuf, String, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// 登记一次回填尝试；同一键已经登记过时返回 `false`。
+fn claim_backfill_attempt(axon_root: &Path, session_id: &str, watermark: u64) -> bool {
+    let mut attempts = BACKFILL_ATTEMPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (axon_root.to_path_buf(), session_id.to_owned(), watermark);
+    if attempts.len() >= BACKFILL_ATTEMPT_LIMIT && !attempts.contains(&key) {
+        attempts.clear();
+    }
+    attempts.insert(key)
+}
 
 /// 会话级事实的兜底尾扫最多回看的帧数。
 ///
@@ -46,12 +69,21 @@ pub(super) fn fill(
      * 落后，这条把「每次固定扫一个窗口」降到「扫刚写进去的几十帧」。
      */
     let projected = projected_session_facts(axon_root, session_id);
+    let projection_current = projected.as_ref().is_some_and(|facts| facts.current);
+    // 自愈回填的幂等键：同一会话在同一投影水位上只尝试一次写库。
+    let projected_watermark = projected.as_ref().map_or(0, |facts| facts.watermark);
+    /*
+     * 没有水位行的存量会话也允许信任已 finalized 的轮次：这些标记只能来自冷读回填，
+     * 继续为它们整窗回扫不会得到新事实。
+     */
+    let baseline_missing = projected.is_none();
+    let projection_trusted = projection_current || baseline_missing;
     /*
      * 尾窗的两个产物（页内逐轮事实、会话级事实兜底）都已由投影给出时，扫这一段纯属重复
-     * 劳动：一页冷开最贵的那一项就是它。页内有任何一轮缺正文或缺读数时照旧扫，宁慢不缺。
+     * 劳动：一页冷开最贵的那一项就是它。页内有任何已收口轮次既未标记 `finalized` 又缺
+     * 正文或读数时照旧扫，宁慢不缺。
      */
-    let covered = projected.as_ref().is_some_and(|facts| facts.current)
-        && page_covered_by_projection(interaction_ids, settled, facts);
+    let covered = projection_trusted && page_covered_by_projection(interaction_ids, settled, facts);
     let mut tail_plan: Option<SessionPlanFact> = None;
     let mut tail_jobs: Vec<SessionJobFact> = Vec::new();
     if !covered {
@@ -84,14 +116,28 @@ pub(super) fn fill(
         None => collect_session_facts(path, &mut facts.plan, &mut facts.jobs, 0),
     }
     absorb_fallback(&mut facts.plan, &mut facts.jobs, tail_plan, tail_jobs);
-    collect_directed(axon_root, path, interaction_ids, facts);
+    let (in_flight, directed_complete, missing) =
+        collect_directed(axon_root, path, interaction_ids, projection_trusted, facts);
+    if !covered
+        && (projection_current || (baseline_missing && directed_complete))
+        && claim_backfill_attempt(axon_root, session_id, projected_watermark)
+    {
+        persist_backfilled_finalized(
+            axon_root,
+            session_id,
+            &missing,
+            settled,
+            &in_flight,
+            directed_complete,
+            facts,
+        );
+    }
 }
 
-/// 投影是否已经覆盖这一页：每一轮**已收口**的轮次都既有最终正文、又有逐轮读数。
+/// 投影是否已经覆盖这一页：每一轮**已收口**的轮次都已标记 `finalized`，或同时有正文与读数。
 ///
-/// 在途轮次天然没有收口正文与读数，拿它们当缺口会让每一次流式读都退回整段尾扫：运行中的
-/// 会话因此每请求多付一次窗口扫描（实测 22.6 毫秒对空闲的 4.4 毫秒）。放宽不会漏轮：
-/// 缺失的正文与读数仍由定向补帧按轮去补，那是逐轮有界读取，不是整窗扫描。
+/// 在途轮次天然没有收口正文与读数，拿它们当缺口会让每一次流式读都退回整段尾扫。
+/// 历史注入消息与空回答轮在 `turn_activity` 里带 `finalized = true`，避免每次打开反复回扫。
 pub(super) fn page_covered_by_projection(
     interaction_ids: &[&str],
     settled: &HashSet<&str>,
@@ -104,8 +150,9 @@ pub(super) fn page_covered_by_projection(
         .iter()
         .filter(|interaction_id| settled.contains(*interaction_id))
         .all(|interaction_id| {
-            facts.answers.contains_key(*interaction_id)
-                && facts.readings.contains_key(*interaction_id)
+            facts.finalized.contains(*interaction_id)
+                || (facts.answers.contains_key(*interaction_id)
+                    && facts.readings.contains_key(*interaction_id))
         })
 }
 
@@ -119,34 +166,32 @@ struct ProjectedSessionFacts {
     current: bool,
 }
 
-/// 会话级事实的投影读法；会话行读不出来时返回 `None`，由调用方整体回源日志。
-///
-/// 投影落后时**不整体回源**，而是带着水位返回：调用方只需补水位之后的那一段，扫描量正比于
-/// 「落后多少」。运行中的会话每批事件都会让投影短暂落后，正是这条把它从「每次固定扫一个
-/// 窗口」变成「扫刚写进去的几十帧」。
+/// 会话级事实的投影读法；单次只读快照连接取齐水位、计划与作业。
 fn projected_session_facts(axon_root: &Path, session_id: &str) -> Option<ProjectedSessionFacts> {
     let store = runtime_store(axon_root);
     let id = axon_domain::DaemonSessionId::new(session_id.to_owned()).ok()?;
-    let current = store.session_facts_are_current(&id).ok()?;
-    let plan = store.session_plan_of(&id).ok()?;
-    let jobs = store.session_jobs_of(&id).ok()?;
+    let snapshot = store.session_facts_snapshot(&id).ok().flatten()?;
     /*
      * 没有水位行就整体回源：既可能是这一份库还没投影过，也可能水位行与事实行不一致。
      * 两种情况下都找不到「从哪儿补起」的界，按整窗扫是唯一正确的选择。
      */
-    let watermark = store.session_facts_watermark(&id).ok().flatten()?;
+    let watermark = snapshot.watermark?;
     /*
-     * 水位与两类行都空：要么这条会话确实没有计划与作业，要么这一份库还没补回填。
-     * 前者白花一次有界尾扫，后者若当成「没有」就把计划坞悄悄丢了，因此一律整体回源。
+     * 水位为 0 且仍有历史事件且两类行都空：说明这一份库还没补回填，整体回源。
+     * 水位 > 0 或本身无事件（last_event_sequence == 0）时，空清单就是真实事实，不再回扫日志。
      */
-    if plan.is_none() && jobs.is_empty() && watermark == 0 {
+    if snapshot.plan.is_none()
+        && snapshot.jobs.is_empty()
+        && watermark == 0
+        && snapshot.last_event_sequence > 0
+    {
         return None;
     }
     Some(ProjectedSessionFacts {
-        plan,
-        jobs,
+        plan: snapshot.plan,
+        jobs: snapshot.jobs,
         watermark,
-        current,
+        current: snapshot.current,
     })
 }
 
@@ -189,6 +234,8 @@ fn collect_tail_window(
      */
     let mut current: Option<String> = None;
     let mut covered: HashSet<String> = HashSet::new();
+    let mut tail_tools: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     let _ = axon_eventlog::read_tail_scan(path, max_frames, |record| {
         match record.event_type.as_str() {
             "turn_completed" => {
@@ -219,9 +266,31 @@ fn collect_tail_window(
                         .entry(interaction_id.to_owned())
                         .or_insert_with(|| clamp_answer_text(answer));
                 }
+                if let Some(names) = payload_tool_names(&record.payload)
+                    && !names.is_empty()
+                {
+                    facts
+                        .tool_names
+                        .entry(interaction_id.to_owned())
+                        .or_insert(names);
+                }
             }
             "turn_metrics" => {
-                let Some(owner) = current.as_deref().filter(|owner| wanted.contains(owner)) else {
+                // `turn_metrics` 在日志中紧跟在 `turn_completed` 之后；倒序扫描时它会先于所属轮次的
+                // `turn_completed` 到达，绝不能按 `current` 归属（否则会错挂到更新的一轮）。
+                let owner = record
+                    .interaction_id
+                    .as_deref()
+                    .or_else(|| {
+                        record
+                            .payload
+                            .get("interactionId")
+                            .or_else(|| record.payload.get("turnId"))
+                            .and_then(serde_json::Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && wanted.contains(value));
+                let Some(owner) = owner else {
                     return true;
                 };
                 let Ok(metrics) = serde_json::from_value::<TurnMetrics>(record.payload.clone())
@@ -243,15 +312,23 @@ fn collect_tail_window(
                 {
                     *plan = Some(snapshot);
                 }
-                let (Some(owner), Some(name)) =
-                    (current.as_deref(), tool_call_name(&record.payload))
-                else {
+                let owner = record
+                    .interaction_id
+                    .as_deref()
+                    .or_else(|| {
+                        record
+                            .payload
+                            .get("interactionId")
+                            .and_then(serde_json::Value::as_str)
+                    })
+                    .or(current.as_deref());
+                let (Some(owner), Some(name)) = (owner, tool_call_name(&record.payload)) else {
                     return true;
                 };
                 if !wanted.contains(owner) {
                     return true;
                 }
-                let names = facts.tool_names.entry(owner.to_owned()).or_default();
+                let names = tail_tools.entry(owner.to_owned()).or_default();
                 if !names.iter().any(|known| known == &name) {
                     names.push(name);
                 }
@@ -264,6 +341,11 @@ fn collect_tail_window(
         }
         true
     });
+    // 反向攒出来的工具名翻回模型真实动作顺序，仅补投影缺失的轮次。
+    for (owner, mut names) in tail_tools {
+        names.reverse();
+        facts.tool_names.entry(owner).or_insert(names);
+    }
 }
 
 /// 会话级事实的兜底回源：从尾部倒着走，计划取最近一条，作业按标识各取最新一类事实。
@@ -375,74 +457,167 @@ fn collect_directed(
     axon_root: &Path,
     path: &Path,
     interaction_ids: &[&str],
+    projection_trusted: bool,
     facts: &mut PageFacts,
-) {
+) -> (HashSet<String>, bool, Vec<String>) {
     let missing: Vec<&str> = interaction_ids
         .iter()
         .copied()
-        .filter(|id| !facts.answers.contains_key(*id) || !facts.readings.contains_key(*id))
+        .filter(|id| {
+            !(projection_trusted && facts.finalized.contains(*id))
+                && (!facts.answers.contains_key(*id) || !facts.readings.contains_key(*id))
+        })
         .collect();
     if missing.is_empty() {
-        return;
+        return (HashSet::new(), true, Vec::new());
     }
+    let missing_ids: Vec<String> = missing.iter().map(|id| (*id).to_owned()).collect();
     let in_flight = in_flight_interactions(axon_root, &missing);
-    let answers: Vec<&str> = missing
-        .iter()
-        .copied()
-        .filter(|id| !facts.answers.contains_key(*id))
-        .collect();
-    for entry in read_latest(path, &answers, RuntimeEventKind::TurnCompleted, &in_flight) {
-        let Some(answer) = entry
-            .record
-            .payload
-            .get("response")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        else {
-            continue;
-        };
-        // 投影行已经在里面时保留投影值：事件日志只兜底，绝不覆盖投影的结论。
-        facts
-            .answers
-            .entry(entry.interaction_id)
-            .or_insert_with(|| clamp_answer_text(answer));
-    }
-    let readings: Vec<&str> = missing
-        .iter()
-        .copied()
-        .filter(|id| !facts.readings.contains_key(*id))
-        .collect();
-    for entry in read_latest(path, &readings, RuntimeEventKind::TurnMetrics, &in_flight) {
-        let Ok(metrics) = serde_json::from_value::<TurnMetrics>(entry.record.payload) else {
-            continue;
-        };
-        facts
-            .readings
-            .entry(entry.interaction_id)
-            .or_insert_with(|| TurnReadings::from_metrics(&metrics));
-    }
-}
-
-/// 一次批量定向读：取每个交互各自最近一条指定类型的事件。
-///
-/// 在途轮次直接剔掉，它们不可能有收口事件。事件日志侧自带帧预算，索引缺失时退化为
-/// 单趟顺序解压并在同一处封顶，读失败按「一条也没读到」处理。
-fn read_latest(
-    path: &Path,
-    interaction_ids: &[&str],
-    kind: RuntimeEventKind,
-    in_flight: &HashSet<String>,
-) -> Vec<InteractionRecord> {
-    let wanted: Vec<&str> = interaction_ids
+    let wanted: Vec<&str> = missing
         .iter()
         .copied()
         .filter(|id| !in_flight.contains(*id))
         .collect();
     if wanted.is_empty() {
-        return Vec::new();
+        return (in_flight, true, missing_ids);
     }
-    axon_eventlog::read_latest_per_interaction(path, &wanted, kind.as_str()).unwrap_or_default()
+    // 单趟同时取回 `turn_completed` 与 `turn_metrics`，避免对历史日志扫描两遍。
+    let mut kinds: Vec<&str> = Vec::with_capacity(2);
+    if wanted.iter().any(|id| !facts.answers.contains_key(*id)) {
+        kinds.push(RuntimeEventKind::TurnCompleted.as_str());
+    }
+    if wanted.iter().any(|id| !facts.readings.contains_key(*id)) {
+        kinds.push(RuntimeEventKind::TurnMetrics.as_str());
+    }
+    let (entries, scan_complete) =
+        match axon_eventlog::read_latest_per_interaction_kinds_report(path, &wanted, &kinds) {
+            Ok((entries, complete)) => (entries, complete),
+            Err(_) => (Vec::new(), false),
+        };
+    for entry in entries {
+        match entry.record.event_type {
+            RuntimeEventKind::TurnCompleted => {
+                if let Some(names) = payload_tool_names(&entry.record.payload)
+                    && !names.is_empty()
+                {
+                    facts
+                        .tool_names
+                        .entry(entry.interaction_id.clone())
+                        .or_insert(names);
+                }
+                let Some(answer) = entry
+                    .record
+                    .payload
+                    .get("response")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                else {
+                    continue;
+                };
+                // 投影行已经在里面时保留投影值：事件日志只兜底，绝不覆盖投影的结论。
+                facts
+                    .answers
+                    .entry(entry.interaction_id)
+                    .or_insert_with(|| clamp_answer_text(answer));
+            }
+            RuntimeEventKind::TurnMetrics => {
+                let Ok(metrics) = serde_json::from_value::<TurnMetrics>(entry.record.payload)
+                else {
+                    continue;
+                };
+                facts
+                    .readings
+                    .entry(entry.interaction_id)
+                    .or_insert_with(|| TurnReadings::from_metrics(&metrics));
+            }
+            _ => {}
+        }
+    }
+    (in_flight, scan_complete, missing_ids)
+}
+
+/// 从 `turn_completed` 载荷中读取去重工具名列表。
+fn payload_tool_names(payload: &serde_json::Value) -> Option<Vec<String>> {
+    payload
+        .get("toolNames")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// 将冷读回源完成的历史已收口轮次一次性回填为 `finalized = true`，
+/// 避免存量注入消息、空回答或无指标历史轮次在后续打开时反复触发事件日志回扫。
+///
+/// 回填只标记 `finalized`，永不改写正文、工具名与读数：读侧取到的正文是给当前页展示的
+/// 裁剪版本，写回会把库里的完整原文替换成截断结果。只有投影行已经自带该字段，或者本轮
+/// 定向扫描完整且确实没有这些事实时，才允许标记，避免把尚未落库的事实永久固化为空。
+fn persist_backfilled_finalized(
+    axon_root: &Path,
+    session_id: &str,
+    processed: &[String],
+    settled: &HashSet<&str>,
+    in_flight: &HashSet<String>,
+    directed_complete: bool,
+    facts: &mut PageFacts,
+) {
+    let now_ms = axon_time::unix_now_ms();
+    let mut batch = Vec::new();
+    for interaction_id in processed {
+        if !settled.contains(interaction_id.as_str())
+            || facts.finalized.contains(interaction_id)
+            || in_flight.contains(interaction_id)
+        {
+            continue;
+        }
+        // 读侧事实只在投影行没有该字段时才会补进来，这类事实尚未落库；回填时不能只写
+        // finalized 就完事，否则下一次打开会把它们读成空。留给后续冷读继续补，扫描本身
+        // 不会改写库里的任何原文。
+        if facts.answers.contains_key(interaction_id)
+            && !facts.projected_answers.contains(interaction_id)
+        {
+            continue;
+        }
+        if facts.readings.contains_key(interaction_id)
+            && !facts.projected_readings.contains(interaction_id)
+        {
+            continue;
+        }
+        if facts
+            .tool_names
+            .get(interaction_id)
+            .is_some_and(|names| !names.is_empty())
+            && !facts.projected_tool_names.contains(interaction_id)
+        {
+            continue;
+        }
+        let has_both = facts.answers.contains_key(interaction_id)
+            && facts.readings.contains_key(interaction_id);
+        if !directed_complete && !has_both {
+            continue;
+        }
+        batch.push(axon_session::TurnActivity {
+            session_id: session_id.to_owned(),
+            interaction_id: interaction_id.clone(),
+            received_at_ms: now_ms,
+            answer_text: None,
+            tool_names: Vec::new(),
+            metrics_json: None,
+            finalized: true,
+            first_seq: None,
+            last_seq: None,
+        });
+        facts.finalized.insert(interaction_id.clone());
+    }
+    if !batch.is_empty() {
+        let _ = runtime_store(axon_root).upsert_turn_activities_batch(&batch, now_ms);
+    }
 }
 
 /// 还在途（排队或运行中）的轮次。

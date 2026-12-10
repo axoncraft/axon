@@ -46,6 +46,10 @@ const EVENT_BODY_MIN_LOG_BYTES: u64 = 2 * 1024 * 1024;
 /// 重写要在写锁内读全量再整体替换，与正在跑的一轮撞上时，写入方会在写锁超时后失败。
 /// 只治理「已静默半小时」的会话，把冲突概率压到可忽略；活着的长会话下一轮再治理。
 const GOVERNANCE_MIN_IDLE_MS: u64 = 30 * 60 * 1000;
+/// `thread-index.v1` 触发治理压缩的物理体积下限（512 KiB）。
+const THREAD_INDEX_COMPACT_MIN_BYTES: u64 = 512 * 1024;
+/// `thread-index.v1` 触发治理压缩的补丁行数膨胀倍率（4 倍于活跃 thread 数）。
+const THREAD_INDEX_COMPACT_BLOAT_RATIO: usize = 4;
 
 /// 一个治理阶段的剩余时间。
 pub(super) struct GovernanceBudget {
@@ -196,6 +200,100 @@ pub(super) fn tier_event_bodies(
         }
     }
     Ok((frames, reclaimed))
+}
+
+/// 离线重排碎片事件日志并回填历史 `turn_activity` 事件边界；返回（重排会话数，净回收字节数）。
+///
+/// 只处理已静默半小时且索引存在明显小帧碎片或旧版跨交互 `tag == 0` 混装帧的会话：
+/// 重排后同交互小帧压进 256 KiB zstd 帧且消除混装帧，二次运行自动跳过（幂等）。
+pub(super) fn repack_fragmented_event_logs(
+    root: &Path,
+    dry_run: bool,
+    budget: &GovernanceBudget,
+) -> Result<(usize, u64), String> {
+    let store = SqliteRuntimeStore::from_root(root.join(AXON_RUNTIME_DATA_DIR));
+    let events_root = store.events_root();
+    if !events_root.is_dir() {
+        return Ok((0, 0));
+    }
+    let mut repacked = 0usize;
+    let mut reclaimed = 0u64;
+    let idle_before = axon_time::unix_now_ms().saturating_sub(GOVERNANCE_MIN_IDLE_MS);
+    for log in session_log_files(events_root)? {
+        if budget.expired() {
+            break;
+        }
+        let Ok(metadata) = std::fs::metadata(&log) else {
+            continue;
+        };
+        if modified_ms(&metadata) >= idle_before {
+            continue;
+        }
+        let Ok(Some(stats)) = axon_eventlog::inspect_index_stats(&log) else {
+            continue;
+        };
+        if !stats.needs_repack() {
+            continue;
+        }
+        let Ok(Some(header)) = axon_eventlog::read_header(&log) else {
+            continue;
+        };
+        let Ok(session_id) = DaemonSessionId::new(header.session_id) else {
+            continue;
+        };
+        if dry_run {
+            repacked = repacked.saturating_add(1);
+            continue;
+        }
+        match store.repack_event_log(&session_id) {
+            Ok(Some(report)) => {
+                repacked = repacked.saturating_add(1);
+                reclaimed = reclaimed.saturating_add(report.reclaimed_bytes());
+                axon_logger::info(&format!(
+                    "事件日志离线重排完成: session={} frames={}->{} bytes={}->{} backfilled_turns={}",
+                    session_id.as_str(),
+                    report.frames_before,
+                    report.frames_after,
+                    report.bytes_before,
+                    report.bytes_after,
+                    report.backfilled_turns
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => axon_logger::warning(&format!(
+                "事件日志离线重排失败，保留原文件: log={} error={error}",
+                log.display()
+            )),
+        }
+    }
+    Ok((repacked, reclaimed))
+}
+
+/// 当 `thread-index.v1` 物理体积膨胀时折叠为每条 thread 仅留一行最新快照。
+///
+/// dry-run 不触盘改写；执行态由分片锁保护，压缩失败只告警不阻断清理流程。
+pub(super) fn compact_thread_index(root: &Path, dry_run: bool) -> Result<bool, String> {
+    if dry_run {
+        return Ok(false);
+    }
+    match JsonlThreadEventStore.compact_thread_index_if_needed(
+        root,
+        THREAD_INDEX_COMPACT_MIN_BYTES,
+        THREAD_INDEX_COMPACT_BLOAT_RATIO,
+    ) {
+        Ok(compacted) => {
+            if compacted {
+                axon_logger::info("thread-index.v1 治理压缩完成");
+            }
+            Ok(compacted)
+        }
+        Err(error) => {
+            axon_logger::warning(&format!(
+                "thread-index.v1 治理压缩失败，保留原分片：{error}"
+            ));
+            Ok(false)
+        }
+    }
 }
 
 /// 把 WAL 回写主库并截断 WAL 文件本身。

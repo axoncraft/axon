@@ -44,6 +44,9 @@ pub struct InteractionHistoryPage {
     pub next_after: u64,
     /// 是否还有更晚的帧没读完。
     pub has_more: bool,
+    /// 尾窗读取中，当前返回窗口之前是否仍有更早未返回的帧。
+    #[serde(default)]
+    pub has_earlier: bool,
     /// 读取时该会话的 durable 尾序号。
     pub tail_sequence: u64,
     /// 从 durable 尾继续订阅时用的游标；为空表示会话还没有任何事件。
@@ -184,6 +187,9 @@ struct SessionInteractionsPayload {
     /// 会话级后台作业清单：与打开哪一轮无关，界面据此还原时间线与作业读数。
     #[serde(default)]
     jobs: Vec<serde_json::Value>,
+    /// 首页随响应内联的最新一轮尾页；旧网关或超过字节预算时缺省为空。
+    #[serde(default)]
+    latest_tail_page: Option<InteractionHistoryPage>,
 }
 
 /// 车道当前模型的权威事实。
@@ -284,6 +290,9 @@ pub struct SessionInteractions {
     /// 会话级后台作业清单；网关按会话聚合，与翻到第几页无关。
     #[serde(default)]
     pub jobs: Vec<serde_json::Value>,
+    /// 首页可选内联的最新一轮尾页；命中时客户端免去二次 `/events?tail=1` 往返。
+    #[serde(default)]
+    pub latest_tail_page: Option<InteractionHistoryPage>,
 }
 
 /// 反向分页游标：按「已加载窗口里最早那一条」的排序键向前翻。
@@ -323,6 +332,9 @@ pub fn session_interactions(
             "&before_ms={}&before_id={encoded}&brief=1",
             cursor.received_at_ms
         ));
+    } else {
+        // 首页请求顺带内联最新一轮尾页（服务端设 256 KiB 预算），实现 1-RTT 打开会话。
+        path.push_str("&include_latest_tail=1");
     }
     let payload = gateway::get_json_at(&path)?;
     serde_json::from_value::<SessionInteractionsPayload>(payload)
@@ -335,6 +347,7 @@ pub fn session_interactions(
             reflection_notice: parsed.reflection_notice,
             session: parsed.session,
             jobs: parsed.jobs,
+            latest_tail_page: parsed.latest_tail_page,
         })
         .map_err(|error| format!("解析车道历史失败：{error}"))
 }

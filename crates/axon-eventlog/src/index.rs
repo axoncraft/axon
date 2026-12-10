@@ -23,7 +23,8 @@ use std::path::{Path, PathBuf};
 
 /// 落盘格式与读写见同目录的 `index_file.rs`。
 #[path = "index_file.rs"]
-mod index_file;
+pub(crate) mod index_file;
+pub(crate) use crate::index_cache::{invalidate, load_cached};
 pub(crate) use index_file::{append, load, read_range, store};
 
 /// 索引文件名后缀。
@@ -46,11 +47,6 @@ impl FrameIndexEntry {
     /// 该帧结束处的字节偏移。
     pub(crate) fn end(&self) -> u64 {
         self.offset.saturating_add(u64::from(self.len))
-    }
-
-    /// 该帧是否可能承载目标交互：跨交互帧（0）必须保守地算作可能。
-    pub(crate) fn may_hold(&self, tag: u32) -> bool {
-        self.interaction_tag == 0 || self.interaction_tag == tag
     }
 }
 
@@ -81,11 +77,13 @@ pub(crate) fn record_interaction_tag(record: &crate::record::RuntimeEventRecord)
     }
 }
 
-/// 老记录的归属：载荷里的 `interactionId`。新记录不读它（归属列更权威且免解析）。
+/// 老记录的归属：载荷里的 `interactionId` 或 `turnId`（`turn_metrics` 字段名）。
+/// 新记录不读它（归属列更权威且免解析）。
 pub(crate) fn payload_interaction_id(record: &crate::record::RuntimeEventRecord) -> Option<&str> {
     record
         .payload
         .get("interactionId")
+        .or_else(|| record.payload.get("turnId"))
         .and_then(serde_json::Value::as_str)
         .filter(|value| !value.is_empty())
 }
@@ -161,4 +159,80 @@ pub(crate) fn index_path(log_path: &Path) -> PathBuf {
     let mut name = log_path.as_os_str().to_os_string();
     name.push(SUFFIX);
     PathBuf::from(name)
+}
+
+/// 帧索引的碎片度与归属标签统计（纯索引读取，不解压任何数据帧）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameIndexStats {
+    /// 数据帧总数（不含 header 帧）。
+    pub frame_count: usize,
+    /// 数据帧总压缩字节数。
+    pub total_frame_bytes: u64,
+    /// 疑似旧版跨交互混装的大体积 `interaction_tag == 0` 帧数（压缩字节 >= 16 KiB 且多条记录）。
+    pub untagged_large_frames: usize,
+    /// 相邻同交互小帧对数（两帧压缩体积均 <= 4 KiB 且各含 <= 8 条记录，重排后必定合并）。
+    pub adjacent_tiny_same_tag: usize,
+}
+
+/// 重排触发阈值：至少累计 64 对相邻同交互小帧才值得做离线重排。
+const REPACK_ADJACENT_TINY_THRESHOLD: usize = 64;
+/// 判定为「小帧」的压缩体积上限（4 KiB）。
+const TINY_FRAME_MAX_BYTES: u32 = 4 * 1024;
+/// 判定为「小帧」的帧内记录条数上限。
+const TINY_FRAME_MAX_RECORDS: u64 = 8;
+/// 判定为「旧版跨交互大帧」的压缩体积下限（16 KiB）。
+const UNTAGGED_LARGE_MIN_BYTES: u32 = 16 * 1024;
+
+impl FrameIndexStats {
+    /// 该日志是否存在明显的单帧碎片或旧版跨交互 `tag == 0` 混装帧，值得离线重排。
+    #[must_use]
+    pub fn needs_repack(&self) -> bool {
+        self.untagged_large_frames > 0
+            || self.adjacent_tiny_same_tag >= REPACK_ADJACENT_TINY_THRESHOLD
+    }
+}
+
+/// 只读探测指定事件日志的帧索引统计；日志或新鲜索引缺失时返回 `Ok(None)`。
+pub fn inspect_index_stats(
+    log_path: &Path,
+) -> Result<Option<FrameIndexStats>, crate::EventLogError> {
+    let log_len = match std::fs::metadata(log_path) {
+        Ok(meta) => meta.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(crate::EventLogError::Io(error)),
+    };
+    let Some(frame_index) = load_cached(log_path, log_len) else {
+        return Ok(None);
+    };
+    let entries = frame_index.entries();
+    let mut stats = FrameIndexStats {
+        frame_count: entries.len(),
+        ..FrameIndexStats::default()
+    };
+    for (idx, entry) in entries.iter().enumerate() {
+        stats.total_frame_bytes = stats.total_frame_bytes.saturating_add(u64::from(entry.len));
+        let records_est = entries
+            .get(idx + 1)
+            .map(|next| next.first_sequence.saturating_sub(entry.first_sequence))
+            .unwrap_or(1);
+        if entry.interaction_tag == 0 && entry.len >= UNTAGGED_LARGE_MIN_BYTES && records_est >= 2 {
+            stats.untagged_large_frames = stats.untagged_large_frames.saturating_add(1);
+        }
+        if let Some(next) = entries.get(idx + 1) {
+            let next_records_est = entries
+                .get(idx + 2)
+                .map(|after| after.first_sequence.saturating_sub(next.first_sequence))
+                .unwrap_or(1);
+            if entry.interaction_tag != 0
+                && entry.interaction_tag == next.interaction_tag
+                && entry.len <= TINY_FRAME_MAX_BYTES
+                && next.len <= TINY_FRAME_MAX_BYTES
+                && records_est <= TINY_FRAME_MAX_RECORDS
+                && next_records_est <= TINY_FRAME_MAX_RECORDS
+            {
+                stats.adjacent_tiny_same_tag = stats.adjacent_tiny_same_tag.saturating_add(1);
+            }
+        }
+    }
+    Ok(Some(stats))
 }

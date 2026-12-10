@@ -346,6 +346,80 @@ fn injected_steer_interaction_does_not_take_a_history_slot() {
     assert!(!listed.contains(&injected.as_str()));
 }
 
+#[test]
+fn include_latest_tail_inlines_newest_turn_tail_page_on_first_page() {
+    use axon_session::ports::EventLogStore as _;
+
+    let fixture = Fixture::new("primary", "desktop", Some("desktop"));
+    fixture.seed_turn_answer("最终答复");
+    let host = fixture
+        .store
+        .claim_host(
+            &axon_domain::RuntimeHostId::new("inline-tail-host").expect("合法宿主标识"),
+            1,
+            None,
+            1,
+            60_000,
+        )
+        .expect("宿主租约");
+    let session_id = DaemonSessionId::new(fixture.session_id.clone()).expect("合法会话标识");
+    let interaction_id = InteractionId::new(fixture.interaction_id.clone()).expect("合法交互标识");
+    fixture
+        .store
+        .append_attributed_events(
+            &session_id,
+            &host,
+            &interaction_id,
+            &[
+                (
+                    "wire_event".to_owned(),
+                    r#"{"type":"contentDelta","content":"你好"}"#.to_owned(),
+                ),
+                (
+                    "turn_completed".to_owned(),
+                    r#"{"answer":"最终答复"}"#.to_owned(),
+                ),
+            ],
+            10,
+        )
+        .expect("写入交互事件");
+
+    let without_inline_bytes = super::session_interactions_json_bytes(
+        &fixture.root,
+        &fixture.session_id,
+        20,
+        None,
+        false,
+        false,
+    )
+    .expect("不含内联");
+    let without_inline: serde_json::Value =
+        serde_json::from_slice(&without_inline_bytes).expect("解析无内联响应");
+    assert!(
+        without_inline.get("latestTailPage").is_none(),
+        "未带 include_latest_tail 时保持原载荷不变"
+    );
+
+    let with_inline_bytes = super::session_interactions_json_bytes(
+        &fixture.root,
+        &fixture.session_id,
+        20,
+        None,
+        false,
+        true,
+    )
+    .expect("开启内联尾页");
+    let with_inline: serde_json::Value =
+        serde_json::from_slice(&with_inline_bytes).expect("解析含内联响应");
+    let tail = with_inline
+        .get("latestTailPage")
+        .expect("首页带 include_latest_tail=1 时应内联最新轮尾页");
+    assert_eq!(tail["interactionId"], fixture.interaction_id);
+    assert_eq!(tail["hasEarlier"], false);
+    let events = tail["events"].as_array().expect("事件数组");
+    assert_eq!(events.len(), 2);
+}
+
 impl Fixture {
     /// 写入一条逐轮事实行：索引页的答案来自 `turn_activity` 投影。
     fn seed_turn_answer(&self, answer: &str) {

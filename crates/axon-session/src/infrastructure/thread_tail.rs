@@ -20,6 +20,22 @@ pub struct ThreadTailRead {
 }
 
 impl JsonlThreadEventStore {
+    /// 读取指定 thread 末分片的元数据指纹 `(分片数, 末分片长度, 末分片修改时间纳秒)`。
+    ///
+    /// 只做一次目录扫描与 `stat`，不读正文，供上层缓存 `latest_turn_facts` 的 4 MiB 尾窗回源结果。
+    #[must_use]
+    pub fn thread_tail_stamp(root: &Path, thread_id: &str) -> Option<(usize, u64, u128)> {
+        let paths = Self::thread_shard_paths(root, thread_id).ok()?;
+        let last = paths.last()?;
+        let meta = std::fs::metadata(last).ok()?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        Some((paths.len(), meta.len(), mtime_ns))
+    }
+
     /// 读取第一条分片（含 `ThreadStarted` 的会话头），用于补全 settings 与父子关系。
     pub fn read_thread_head(
         &self,

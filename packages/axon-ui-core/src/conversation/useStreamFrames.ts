@@ -18,10 +18,13 @@ import * as ipc from '../ipc';
 import type { ConversationStreamEvent } from './wire';
 import { acceptsFrameSequence, replayResume } from './replayTruncation';
 import { cursorSequence } from './interactionReplay';
+import { SESSION_NOTIFICATIONS_PREFIX } from './sessionNotifications';
 import type { ConversationAction } from './transcript';
 
 /** 一帧的合并窗口，与 TUI 的助手增量归并窗口同量级。 */
 const FRAME_FLUSH_MS = 16;
+/** 首屏打开期间本地缓冲通知帧的上限，避免异常长连接无界积压。 */
+const MAX_BUFFERED_NOTIFICATIONS = 256;
 
 /** 续读与去重共用的订阅标识前缀。 */
 const INTERACTION_PREFIX = 'interaction:';
@@ -48,12 +51,16 @@ export interface StreamFrames {
   onStreamEvent: (event: ConversationStreamEvent) => void;
   /** 换目标时丢弃还没派发的那一批。 */
   resetFrames: () => void;
+  /** 首屏整屏重置后在本地重播已收到的通知帧，免去二次 WS 退订与重订往返。 */
+  replayBufferedNotifications: () => void;
 }
 
 export function useStreamFrames(options: StreamFrameOptions): StreamFrames {
   const { workspaceId, generationRef, dispatch, isSubscribed, handleTurnHeadFrame, forgetSubscription, watchedRef } =
     options;
   const pendingRef = useRef<ConversationStreamEvent[]>([]);
+  const notificationFramesRef = useRef<ConversationStreamEvent[]>([]);
+  const bufferingNotificationsRef = useRef(true);
   const flushRef = useRef<number | null>(null);
   /** 每路订阅已经落进投影的最大序号：续读与实时帧重叠时据此去重。 */
   const sequencesRef = useRef<Map<string, number>>(new Map());
@@ -100,6 +107,15 @@ export function useStreamFrames(options: StreamFrameOptions): StreamFrames {
         const previous = sequencesRef.current.get(event.subscribeId) ?? null;
         if (!acceptsFrameSequence(previous, sequence)) return;
         if (sequence !== null) sequencesRef.current.set(event.subscribeId, sequence);
+        if (
+          bufferingNotificationsRef.current &&
+          event.subscribeId.startsWith(SESSION_NOTIFICATIONS_PREFIX)
+        ) {
+          if (notificationFramesRef.current.length >= MAX_BUFFERED_NOTIFICATIONS) {
+            notificationFramesRef.current.shift();
+          }
+          notificationFramesRef.current.push(event);
+        }
       }
       pendingRef.current.push(event);
       if (flushRef.current !== null) return;
@@ -153,9 +169,23 @@ export function useStreamFrames(options: StreamFrameOptions): StreamFrames {
 
   const resetFrames = useCallback(() => {
     pendingRef.current = [];
+    notificationFramesRef.current = [];
+    bufferingNotificationsRef.current = true;
     sequencesRef.current.clear();
     resumeRef.current.clear();
   }, []);
 
-  return { onStreamEvent, resetFrames };
+  const replayBufferedNotifications = useCallback(() => {
+    bufferingNotificationsRef.current = false;
+    if (notificationFramesRef.current.length === 0) return;
+    const buffered = notificationFramesRef.current;
+    notificationFramesRef.current = [];
+    dispatch({
+      type: 'frames',
+      frames: buffered,
+      nowMs: Date.now(),
+    });
+  }, [dispatch]);
+
+  return { onStreamEvent, resetFrames, replayBufferedNotifications };
 }

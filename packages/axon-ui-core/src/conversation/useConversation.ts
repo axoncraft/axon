@@ -240,21 +240,18 @@ export function useConversation(
     await Promise.all(subscribeIds.map(ipc.conversationUnsubscribe)).catch(() => undefined);
   }, []);
 
-  // 会话通知的订阅与重播收在独立 hook 里：重播时机只在整屏替换之后，规则不散落。
-  const {
-    subscribe: subscribeSessionNotifications,
-    replay: replaySessionNotifications,
-  } = useSessionNotifications({ rememberSubscribed, rememberUnsubscribed });
+  // 会话通知只建立一次订阅；整屏替换后由 useStreamFrames 本地重播已缓冲的通知帧。
+  const { subscribe: subscribeSessionNotifications } = useSessionNotifications({
+    rememberSubscribed,
+  });
 
   /**
    * 轮次头刷新：把「多了一轮」翻译成一次索引重读。
-   *
-   * 走 ref 而不是直接闭包，是为了让帧回调保持引用稳定：它挂在流监听上，换一次身份就
-   * 要重装监听。真正的重读由 `appendSession` 做，它按已加载的轮次标识去重，因此
-   * 轮次头与轮数轮询同时命中也不会把同一轮接两遍。
+   * 走 ref 保持帧回调引用稳定；真正的重读由 `appendSession` 按标识去重。
    */
   const {
     handle: handleTurnHeadFrame,
+    flushAfterOpen: flushTurnHeadAfterOpen,
     reset: resetTurnHead,
     clearTimers: clearTurnHeadTimers,
   } = useTurnHeadRefresh({
@@ -263,6 +260,7 @@ export function useConversation(
     appendSession: () => {
       void paging.appendSession();
     },
+    isOpening: paging.isOpening,
     dispatch,
   });
   /**
@@ -272,7 +270,7 @@ export function useConversation(
    * 截断后从哪里续），与正文投影无关；留在流程中间既推长本文件，也让「续读从哪开始」
    * 这条规则埋在别处。
    */
-  const { onStreamEvent, resetFrames } = useStreamFrames({
+  const { onStreamEvent, resetFrames, replayBufferedNotifications } = useStreamFrames({
     workspaceId,
     generationRef,
     dispatch,
@@ -383,14 +381,17 @@ export function useConversation(
         setReplaying(false);
         setOpening(false);
         setSessionReadyId(sessionId);
-        // 首屏落地会整屏替换投影，通知卡片随之清空；服务端不会重发，得自己重播一次。
-        replaySessionNotifications(workspaceId, sessionId);
+        // 首屏落地会整屏替换投影，通知卡片随之清空；本地重播缓冲帧，不再发二次 WS 订阅。
+        replayBufferedNotifications();
+        flushTurnHeadAfterOpen();
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         setReplaying(false);
         setSubmitError(error instanceof Error ? error.message : '读取会话历史失败');
         setOpening(false);
+        replayBufferedNotifications();
+        flushTurnHeadAfterOpen();
       });
     return () => {
       cancelled = true;
@@ -404,9 +405,9 @@ export function useConversation(
     paging.openSession,
     releaseAllSubscriptions,
     rememberSubscribed,
-    rememberUnsubscribed,
     subscribeSessionNotifications,
-    replaySessionNotifications,
+    replayBufferedNotifications,
+    flushTurnHeadAfterOpen,
     workspaceId,
     targetKey,
     reloadNonce,
@@ -559,12 +560,16 @@ export function useConversation(
       .then(() => {
         setSessionReadyId(sessionId);
         setOpening(false);
-        // 重连同样是整屏替换：通知重播一次，卡片才不会停在重连前的旧状态。
-        replaySessionNotifications(workspace, sessionId);
+        // 重连同样是整屏替换：本地重播已缓冲的通知帧，避免二次 WS 订阅往返。
+        replayBufferedNotifications();
+        flushTurnHeadAfterOpen();
       })
       .catch((error: unknown) => {
         setSubmitError(error instanceof Error ? error.message : '重连失败');
         setOpening(false);
+        replayBufferedNotifications();
+        // 失败同样要复核打开期间被推迟的轮次头：否则外部新轮要等下一条轮次头才补读。
+        flushTurnHeadAfterOpen();
       });
   }, [
     sessionCapability,
@@ -572,7 +577,8 @@ export function useConversation(
     releaseAllSubscriptions,
     rememberSubscribed,
     subscribeSessionNotifications,
-    replaySessionNotifications,
+    replayBufferedNotifications,
+    flushTurnHeadAfterOpen,
   ]);
 
   /*
@@ -620,28 +626,17 @@ export function useConversation(
   const jobs = useMemo(() => deriveJobs(state), [state]);
   const queued = useMemo(() => pendingSteerCount(state.turns), [state.turns]);
 
-  /**
-   * 对外的投影。
-   *
-   * 直接交出归约器状态：换会话期间它仍是上一屏，新一页落地时与重置同批替换，
-   * 因此调用方只会看到一次替换，不会先看到一屏空的。
-   */
+  /** 对外的投影：换会话期间保持上一屏，新一页落地时与重置同批替换，避免先空屏再长出。 */
   const projection = state;
 
-  /** 会话累计读数：网关基线加本地增量；基线未就绪时为空，指标条不画这两段。 */
-  // 累计读数按当前会话核对该基线：换目标之后才落地的旧页属于上一条会话，不能拿来画这一条。
+  /** 会话累计读数：网关基线加本地增量；按当前会话核对基线，忽略切走后迟到的旧页。 */
   const sessionCumulative = useSessionCumulative(
     projection.turns,
     paging.sessionBaseline,
     targetKey,
   );
 
-  /**
-   * 加载更早的一页轮次。
-   *
-   * 轮内不再提供「往前补」：补进来的正文会立刻被同一个渲染预算折掉，等于白读一窗帧。
-   * 一轮里更早的部分只由时间线上那句「更早的 N 条内容已折叠」说明。
-   */
+  /** 加载更早的一页轮次。 */
   const loadOlder = useCallback(async () => {
     await paging.loadOlder();
   }, [paging]);
@@ -687,12 +682,7 @@ export function useConversation(
     prependToken: paging.prependToken,
     unfoldTurn: paging.unfoldTurn,
     collapseTurn: (turnId: string) => dispatch({ type: 'collapse-turn', turnId }),
-    /**
-     * 按服务端判据收口这一轮。
-     *
-     * 运行证据判过期之后走这里：状态、计时与结论行都在归约器里落定，
-     * 视图只负责把服务端的 verdict 交进来。
-     */
+    /** 按服务端判据收口这一轮（运行证据判过期后走这里）。 */
     settleSilentTurn: (interactionId: string, verdict: string) =>
       dispatch({ type: 'settle-silent-turn', interactionId, verdict, nowMs: Date.now() }),
     clearSubmitError: () => setSubmitError(null),

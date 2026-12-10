@@ -14,8 +14,10 @@ mod append;
 mod error;
 mod format;
 mod index;
+mod index_cache;
 mod lock;
 mod read;
+mod read_batch;
 mod record;
 mod rewrite;
 mod sync_window;
@@ -27,16 +29,22 @@ pub use error::EventLogError;
 pub use format::{
     FrameScan, FrameSpan, HEADER_FRAME_INDEX, Header, decode_frame, encode_frame, scan_frames,
 };
+pub use index::{FrameIndexStats, inspect_index_stats};
 pub use read::{
     EventLogReader, EventLogSnapshot, index_is_fresh, read_after, read_header,
-    read_interaction_after, read_interaction_tail, read_tail_matching, read_tail_record,
-    read_tail_records, read_tail_scan,
+    read_interaction_after, read_interaction_after_bounded, read_interaction_tail,
+    read_interaction_tail_bounded, read_interaction_tail_compacted_bounded, read_tail_matching,
+    read_tail_record, read_tail_records, read_tail_scan,
 };
+pub use read_batch::CompactedTailRead;
 pub use record::{
     JobOutcome, JobRef, RuntimeEventKind, RuntimeEventRecord, TurnMetrics, TurnOrigin, TurnOutcome,
 };
 pub use rewrite::{RewriteOutcome, rewrite_log, rewrite_log_if_unchanged, rewrite_log_in_place};
-pub use tail::{InteractionRecord, read_latest_per_interaction};
+pub use tail::{
+    InteractionRecord, read_latest_per_interaction, read_latest_per_interaction_kinds,
+    read_latest_per_interaction_kinds_report,
+};
 
 use std::path::{Path, PathBuf};
 

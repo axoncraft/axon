@@ -179,8 +179,84 @@ fn history_page_reports_no_more_when_the_interaction_is_short() {
         !page.has_more,
         "目标交互已经到底，后续帧属于别条交互，不得再要求续读"
     );
+    assert_eq!(
+        page.next_after, 3,
+        "末页不足 limit 条时 next_after 仍须停在本页最后一条事件序号上"
+    );
+    assert!(
+        page.tail_cursor.is_some(),
+        "末页不足 limit 条时同样必须给出实时尾游标"
+    );
     assert!(
         page.tail_sequence > page.next_after,
         "整会话尾序号确实更大，说明 has_more 不是由它推导的"
     );
+}
+
+#[test]
+fn tail_page_compacts_thousands_of_usage_updates_in_single_pass() {
+    let directory = axon_test_support::test_temp_dir();
+    let fixture = fixture(directory.path());
+    let lease = claim_lease(&fixture, &fixture.first);
+    let mut batch: Vec<(String, String)> = Vec::new();
+    batch.push((
+        "wire_event".to_owned(),
+        format!(
+            r#"{{"interactionId":"{}","kind":{{"type":"toolCall","payload":{{"toolName":"shell"}}}}}}"#,
+            fixture.first.as_str()
+        ),
+    ));
+    for idx in 0..4_500_u64 {
+        batch.push((
+            "wire_event".to_owned(),
+            format!(
+                r#"{{"interactionId":"{}","kind":{{"type":"usageUpdate","payload":{{"inputTokens":{idx},"outputTokens":{idx}}}}}}}"#,
+                fixture.first.as_str()
+            ),
+        ));
+    }
+    batch.push((
+        "wire_event".to_owned(),
+        format!(
+            r#"{{"interactionId":"{}","kind":{{"type":"assistantMessage","payload":{{"partId":"a1","content":"最终回复","delta":false}}}}}}"#,
+            fixture.first.as_str()
+        ),
+    ));
+    batch.push((
+        "turn_completed".to_owned(),
+        format!(
+            r#"{{"interactionId":"{}","response":"最终回复"}}"#,
+            fixture.first.as_str()
+        ),
+    ));
+    fixture
+        .store
+        .append_interaction_events(
+            &fixture.session_id,
+            &fixture.host,
+            &fixture.first,
+            &lease,
+            &batch,
+            100,
+        )
+        .expect("批量写入万帧冗余用量轮次");
+
+    let page = interaction_history_page(&fixture.store, &fixture.first, 0, 50, true)
+        .expect("压缩尾窗应一次读完");
+    assert!(
+        !page.has_earlier,
+        "4500 条冗余 usageUpdate 折叠后远小于 limit=50，不得触发前段翻页"
+    );
+    assert_eq!(
+        page.events.len(),
+        4,
+        "应精确保留 toolCall + 末条 usageUpdate + assistantMessage + turn_completed"
+    );
+    assert!(
+        page.events[1].payload_json.contains("\"inputTokens\":4499"),
+        "连续 usageUpdate 必须保留最后一条：{}",
+        page.events[1].payload_json
+    );
+    assert_eq!(page.next_after, 4_503);
+    assert!(page.tail_cursor.is_some());
 }

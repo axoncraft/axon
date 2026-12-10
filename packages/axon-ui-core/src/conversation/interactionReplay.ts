@@ -242,6 +242,13 @@ export interface TailFirstReadOptions extends ReadFramesOptions {
    * 返回值承担。
    */
   onTail: (read: InteractionFrames) => void;
+  /**
+   * 首页响应内联带回的尾页快照（可选）。
+   *
+   * 若存在且 `interactionId` 与当前目标一致，直接使用它作为尾窗，省去一次 `/events?tail=1`
+   * 往返；不匹配或缺失时自动回退到常规 HTTP 取尾窗。
+   */
+  initialTailPage?: ipc.HistoryPage | null;
 }
 
 /**
@@ -287,7 +294,13 @@ export function readInteractionFramesTailFirst(
   });
 
   const full = (async (): Promise<InteractionFrames | null> => {
-    const tail = await fetchPage(interactionId, 0, windowFrames, true);
+    const inlineTail = options.initialTailPage;
+    const tail =
+      inlineTail !== null &&
+      inlineTail !== undefined &&
+      inlineTail.interactionId === interactionId
+        ? inlineTail
+        : await fetchPage(interactionId, 0, windowFrames, true);
     if (stale()) {
       settleTail(null);
       return null;
@@ -310,13 +323,19 @@ export function readInteractionFramesTailFirst(
     /*
      * 尾窗没被填满：这一轮的所有帧都已经在这里，不必再补前段。
      *
+     * 服务端开启连续 `usageUpdate` 压缩后，返回事件数可能小于 `windowFrames` 但窗口前仍有
+     * 更早帧；此时以服务端给出的 `hasEarlier` 为准，兼容老网关（未下发 `hasEarlier`）时回退
+     * 到 `durableCount < windowFrames`。
+     *
      * 计数时剔除网关补在末尾的合成终态帧：它不是这一轮的 durable 帧，算进去会让
      * 「真实帧数恰好等于 limit-1」的完整轮次被误判成「还有前段」。
      */
     const durableCount = tail.events.filter(
       (frame) => frame.eventType !== INTERACTION_STATUS_EVENT,
     ).length;
-    if (durableCount < windowFrames) return tailRead;
+    if (tail.hasEarlier === false || (tail.hasEarlier !== true && durableCount < windowFrames)) {
+      return tailRead;
+    }
     const firstSequence = cursorSequence(tail.events[0]?.cursor ?? null);
     if (firstSequence === null) return tailRead;
 

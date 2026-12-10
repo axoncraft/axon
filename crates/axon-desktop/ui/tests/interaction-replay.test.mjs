@@ -346,3 +346,55 @@ test('游标解析：老记录缺游标或不是 JSON 时给空，不猜序号',
     assert.equal(cursorSequence(JSON.stringify({ generation: 'g', sequence: 0 })), 0);
     assert.equal(cursorSequence(JSON.stringify({ generation: 'g', sequence: 42 })), 42);
 });
+
+test('首页内联尾页命中且无更早帧时零 HTTP 往返出屏', async () => {
+    const inlineTail = {
+        ...page([frame('wire_event', cursor(1)), frame('turn_completed', cursor(2))], 2, false, cursor(2)),
+        hasEarlier: false,
+    };
+    const test$ = beginTailFirst([], { limit: 800, initialTailPage: inlineTail });
+    const tail = await test$.reading.tail;
+    const full = await test$.reading.full;
+
+    assert.equal(test$.calls.length, 0, '命中内联尾页且 hasEarlier=false 时不再发任何请求');
+    assert.equal(tail.frames.length, 2);
+    assert.equal(tail.settled, true);
+    assert.equal(full.frames.length, 2);
+});
+
+test('服务端压缩后即使事件数小于尾窗，只要 hasEarlier 为真仍补读前段', async () => {
+    const inlineTail = {
+        ...page([frame('wire_event', cursor(90)), frame('turn_completed', cursor(91))], 91, false, cursor(91)),
+        hasEarlier: true,
+    };
+    const test$ = beginTailFirst(
+        [page([frame('wire_event', cursor(1)), frame('wire_event', cursor(90))], 90, false, cursor(90))],
+        { limit: 800, initialTailPage: inlineTail },
+    );
+    const tail = await test$.reading.tail;
+    const full = await test$.reading.full;
+
+    assert.equal(tail.frames.length, 2, '首屏先消费内联尾页');
+    assert.equal(test$.calls.length, 1, '只补前段，不重发 tail 请求');
+    assert.equal(test$.calls[0].tail, false);
+    assert.deepEqual(
+        full.frames.map((item) => item.cursor),
+        [cursor(1), cursor(90), cursor(91)],
+    );
+});
+
+test('内联尾页标识不匹配时安全回退到常规尾窗请求', async () => {
+    const mismatched = {
+        ...page([frame('wire_event', cursor(1))], 1, false, cursor(1)),
+        interactionId: 'other-turn',
+        hasEarlier: false,
+    };
+    const test$ = beginTailFirst(
+        [page([frame('wire_event', cursor(5)), frame('turn_completed', cursor(6))], 6, false, cursor(6))],
+        { limit: 800, initialTailPage: mismatched },
+    );
+    const tail = await test$.reading.tail;
+    assert.equal(test$.calls.length, 1);
+    assert.equal(test$.calls[0].tail, true);
+    assert.equal(tail.frames[0].cursor, cursor(5));
+});

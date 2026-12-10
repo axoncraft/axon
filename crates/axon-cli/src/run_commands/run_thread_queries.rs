@@ -139,6 +139,7 @@ pub(crate) fn thread_turn_metadata_from_record(record: &RunSessionRecord) -> Thr
 /// 读口径只有一条：从 thread 尾部窗口里取**最新一轮**记录的 metadata；读不到就当作
 /// 没有（`None`），既不回退整条 thread、也不另找第二个事实源。provider、model 与
 /// 别名不在这里：它们是会话行上的现成字段，同一请求已经读过，不必为它们再读 thread。
+#[derive(Clone)]
 pub(crate) struct LatestTurnFacts {
     /// 用户当时选择的别名；旧轮次没有该字段时为 `None`。
     pub(crate) model_name: Option<String>,

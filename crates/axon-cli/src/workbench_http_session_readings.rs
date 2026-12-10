@@ -14,13 +14,28 @@
 //!
 //! 两个读数都不变量子化：会话累计与分页无关，逐轮读数只服务本页。
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use axon_domain::DaemonSessionId;
 use axon_eventlog::TurnMetrics;
+use axon_session::JsonlThreadEventStore;
 
 use super::runtime_store;
+
+/// `latest_turn_facts` 4 MiB 尾窗回源的进程内缓存上限。
+const LATEST_TURN_FACTS_CACHE_LIMIT: usize = 128;
+
+type ThreadStamp = Option<(usize, u64, u128)>;
+type LatestTurnFactsCacheEntry = (
+    ThreadStamp,
+    Option<crate::run_commands::run_thread_store::LatestTurnFacts>,
+);
+
+static LATEST_TURN_FACTS_CACHE: LazyLock<
+    Mutex<HashMap<(PathBuf, String), LatestTurnFactsCacheEntry>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 一页历史里每条 Interaction 的读数。
 ///
@@ -130,6 +145,14 @@ pub(super) struct PageFacts {
     pub answers: HashMap<String, String>,
     /// 逐轮用过的工具名，按出现顺序、已去重。
     pub tool_names: HashMap<String, Vec<String>>,
+    /// 已由投影标记收口的轮次集合（含空回答、失败轮或注入消息），投影追齐时不再回扫日志。
+    pub finalized: HashSet<String>,
+    /// 投影行自带正文的轮次；读侧补进来的正文不在这里。
+    pub(super) projected_answers: HashSet<String>,
+    /// 投影行自带工具名的轮次。
+    pub(super) projected_tool_names: HashSet<String>,
+    /// 投影行自带读数的轮次。
+    pub(super) projected_readings: HashSet<String>,
     /// 会话级后台作业清单：启动与终态各一条事件，属于整条会话而不是某一轮。
     pub jobs: Vec<SessionJobFact>,
     /// 会话级计划快照：这条会话当前那一份计划。
@@ -194,11 +217,15 @@ fn page_facts_within(
                     .answers
                     .entry((*interaction_id).to_owned())
                     .or_insert_with(|| clamp_answer_text(answer));
+                facts.projected_answers.insert((*interaction_id).to_owned());
             }
             if !row.tool_names.is_empty() {
                 facts
                     .tool_names
                     .insert((*interaction_id).to_owned(), row.tool_names.clone());
+                facts
+                    .projected_tool_names
+                    .insert((*interaction_id).to_owned());
             }
             if let Some(metrics_json) = row.metrics_json.as_deref()
                 && let Ok(metrics) = serde_json::from_str::<TurnMetrics>(metrics_json)
@@ -207,6 +234,12 @@ fn page_facts_within(
                     (*interaction_id).to_owned(),
                     TurnReadings::from_metrics(&metrics),
                 );
+                facts
+                    .projected_readings
+                    .insert((*interaction_id).to_owned());
+            }
+            if row.finalized {
+                facts.finalized.insert((*interaction_id).to_owned());
             }
         }
     }
@@ -222,10 +255,6 @@ fn page_facts_within(
             tail_frames,
             &mut facts,
         );
-    }
-    // 反向攒出来的工具名要翻回模型真实动作顺序，折叠摘要才按发生先后读。
-    for names in facts.tool_names.values_mut() {
-        names.reverse();
     }
     // 没有指标事件的轮次（CLI 直跑、指标写入失败、老会话）只补用时：工作项的创建与
     // 终态时间差就是这一轮的墙钟，与指标事件里的 `activeMs` 同一口径。
@@ -349,12 +378,41 @@ fn clamp_answer_text(text: &str) -> String {
     clamped
 }
 
-/// 会话累计墙钟耗时（毫秒）：读 `session_metrics` 投影，投影落后时按日志补齐。
-///
-/// `inbox` 已不再持有处理状态，逐轮耗时由 `turn_metrics` 投影到
-/// `session_metrics.total_active_ms`；这里读投影而不是回放事件，一次主键查找即可。
-/// 投影是异步的，写返回后立刻读可能读到上一批的累计值，因此落后判定与补齐交给同一处
-/// 入口（[`SqliteRuntimeStore::session_metrics_with_fallback`]）。
+/// 同一次读取返回会话累计用量与累计墙钟耗时，避免 `session_metrics_with_fallback` 重复调用两次。
+pub(super) fn session_metrics_payloads(
+    axon_root: &Path,
+    session_id: &str,
+) -> (serde_json::Value, serde_json::Value) {
+    let Ok(session) = DaemonSessionId::new(session_id.to_owned()) else {
+        return (serde_json::Value::Null, serde_json::Value::Null);
+    };
+    let store = runtime_store(axon_root);
+    let metrics = match store.session_metrics_with_fallback(&session) {
+        Ok(metrics) => metrics,
+        Err(_) => return (serde_json::Value::Null, serde_json::Value::Null),
+    };
+    let elapsed = metrics.as_ref().map_or(serde_json::Value::Null, |row| {
+        serde_json::Value::from(row.total_active_ms)
+    });
+    let usage = metrics.unwrap_or_default();
+    let total_tokens = usage
+        .total_input_tokens
+        .saturating_add(usage.total_cache_read_tokens)
+        .saturating_add(usage.total_cache_write_tokens)
+        .saturating_add(usage.total_output_tokens)
+        .saturating_add(usage.total_reasoning_tokens);
+    let usage_payload = serde_json::json!({
+        "totalTokens": total_tokens,
+        "inputTokens": usage.total_input_tokens,
+        "cacheReadTokens": usage.total_cache_read_tokens,
+        "cacheWriteTokens": usage.total_cache_write_tokens,
+        "outputTokens": usage.total_output_tokens,
+        "reasoningTokens": usage.total_reasoning_tokens,
+    });
+    (usage_payload, elapsed)
+}
+
+#[cfg(test)]
 pub(super) fn settled_elapsed_ms(axon_root: &Path, session_id: &str) -> Option<u64> {
     let session = DaemonSessionId::new(session_id.to_owned()).ok()?;
     runtime_store(axon_root)
@@ -364,43 +422,9 @@ pub(super) fn settled_elapsed_ms(axon_root: &Path, session_id: &str) -> Option<u
         .map(|metrics| metrics.total_active_ms)
 }
 
-/// 车道的累计用量载荷。
-///
-/// 按车道 `session_id` 直接读 `session_metrics`（会话投影就是这个键）：账号账本在
-/// 该来源已不在读路径上，绕经 run session 只会读到一行不存在的键并恒给全零。
-///
-/// 总量口径与界面一致：输入、缓存读写、输出与推理相加。运维与计费的分桶仍各自保留。
-///
-/// 投影落后于事件水位时按日志补齐水位之后的轮次，回源有界；不落后时完全走投影，不碰
-/// 事件日志。
-///
-/// 还没有任何轮次的会话读作全零而不是「未知」：新建会话在第一轮跑起来之前就是这个
-/// 状态，把读数藏起来会让「这一轮已经花了多少」在页面上完全看不见。真的读失败
-///（库打不开、投影损坏）才给 null，由界面按「未知」处理。
+#[cfg(test)]
 pub(super) fn session_usage_payload(axon_root: &Path, session_id: &str) -> serde_json::Value {
-    let Ok(session) = DaemonSessionId::new(session_id.to_owned()) else {
-        return serde_json::Value::Null;
-    };
-    let store = runtime_store(axon_root);
-    let metrics = match store.session_metrics_with_fallback(&session) {
-        Ok(metrics) => metrics,
-        Err(_) => return serde_json::Value::Null,
-    };
-    let usage = metrics.unwrap_or_default();
-    let total_tokens = usage
-        .total_input_tokens
-        .saturating_add(usage.total_cache_read_tokens)
-        .saturating_add(usage.total_cache_write_tokens)
-        .saturating_add(usage.total_output_tokens)
-        .saturating_add(usage.total_reasoning_tokens);
-    serde_json::json!({
-        "totalTokens": total_tokens,
-        "inputTokens": usage.total_input_tokens,
-        "cacheReadTokens": usage.total_cache_read_tokens,
-        "cacheWriteTokens": usage.total_cache_write_tokens,
-        "outputTokens": usage.total_output_tokens,
-        "reasoningTokens": usage.total_reasoning_tokens,
-    })
+    session_metrics_payloads(axon_root, session_id).0
 }
 
 /// 会话行上的车道身份事实：能力块与模型读数共用同一次读取。
@@ -445,7 +469,31 @@ pub(super) fn latest_turn_facts(
             });
         }
     }
-    crate::run_commands::run_thread_store::latest_turn_facts_at_root(axon_root, &run_session_id)
+    // 缺侧车行时的 4 MiB JSONL 尾窗兜底按末分片指纹缓存（含负缓存），避免反复整块读盘。
+    let stamp = JsonlThreadEventStore::thread_tail_stamp(axon_root, &run_session_id);
+    let cache_key = (axon_root.to_path_buf(), run_session_id.clone());
+    {
+        let cache = LATEST_TURN_FACTS_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_stamp, cached_value)) = cache.get(&cache_key)
+            && *cached_stamp == stamp
+        {
+            return cached_value.clone();
+        }
+    }
+    let resolved = crate::run_commands::run_thread_store::latest_turn_facts_at_root(
+        axon_root,
+        &run_session_id,
+    );
+    let mut cache = LATEST_TURN_FACTS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= LATEST_TURN_FACTS_CACHE_LIMIT && !cache.contains_key(&cache_key) {
+        cache.clear();
+    }
+    cache.insert(cache_key, (stamp, resolved.clone()));
+    resolved
 }
 
 /// 车道当前模型的权威事实。

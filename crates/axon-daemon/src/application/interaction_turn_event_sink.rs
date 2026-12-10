@@ -299,16 +299,35 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
             }
         }
     }
-    /// 边界收口：把累积的正文压成快照事件落库。
+    /// 边界收口：把累积的正文与待落库用量读数合并为单批快照事件落库。
     ///
-    /// 空排空是常态（没有累积正文），因此它不会产生任何写入。
+    /// 空排空是常态（没有累积正文与读数），因此它不会产生任何写入。
     pub(super) fn flush(&self) -> Result<(), String>
     where
         S: RuntimeStore + Send + Sync,
         C: RuntimeClock,
     {
-        self.flush_live_parts()?;
-        self.flush_replay_copy();
+        let mut payloads = self.drain_live_part_snapshots()?;
+        let replay = self.take_replay_copy_for_commit();
+        if payloads.is_empty() {
+            if let Some((payload, body)) = replay {
+                match self.commit_durable_payloads(&[payload]) {
+                    Ok(()) => self.mark_replay_copy_committed(body),
+                    Err(error) => {
+                        axon_logger::warning(&format!("用量帧持久化失败（不影响本轮）: {error}"));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let replay_body = if let Some((payload, body)) = replay {
+            payloads.push(payload);
+            body
+        } else {
+            None
+        };
+        self.commit_durable_payloads(&payloads)?;
+        self.mark_replay_copy_committed(replay_body);
         Ok(())
     }
 
@@ -339,10 +358,17 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
                     self.stage_replay_copy(event, payload_json);
                 }
                 FrameClass::Durable => {
-                    // 边界：先用快照把已累积的正文与用量读数落库，再提交这个语义事件。
+                    // 边界：把已累积的正文快照、用量快照、本条语义事件与终态指标合进同一批落库，
+                    // 把单个边界的三次独立事务与三次 zstd 帧压成一次，不引入任何人为等待。
                     self.retire_part_for(event);
-                    self.flush_live_parts()?;
-                    self.flush_replay_copy();
+                    let mut leading_durable = self.drain_live_part_snapshots()?;
+                    let replay_body =
+                        if let Some((payload, body)) = self.take_replay_copy_for_commit() {
+                            leading_durable.push(payload);
+                            body
+                        } else {
+                            None
+                        };
                     let terminal = is_turn_terminal(event);
                     // 终态与它派生的指标同批落盘：一次控制面事务、一次 fsync。
                     let metrics = if terminal {
@@ -356,7 +382,12 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
                     } else {
                         event.clone()
                     };
-                    self.commit_and_publish_slice(std::slice::from_ref(&committed), metrics)?;
+                    self.commit_and_publish_slice(
+                        leading_durable,
+                        std::slice::from_ref(&committed),
+                        metrics,
+                    )?;
+                    self.mark_replay_copy_committed(replay_body);
                     if terminal {
                         // 轮次已收口：可补发的读数到此作废，留着只会被下一次订阅
                         // 补发出去，把上一轮的阶段当成新一轮的现状。
@@ -469,68 +500,19 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
         Ok(())
     }
 
-    /// 把累积正文合成一条快照事件落库（不投递实时帧：实时侧已经看过增量）。
-    fn flush_live_parts(&self) -> Result<(), String>
-    where
-        S: RuntimeStore + Send + Sync,
-        C: RuntimeClock,
-    {
-        let parts = {
-            let mut accumulated = self
-                .live_parts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if accumulated.is_empty() {
-                return Ok(());
-            }
-            std::mem::take(&mut *accumulated)
-        };
-        let mut events = Vec::with_capacity(parts.len());
-        for state in parts.into_values() {
-            if state.text.is_empty() {
-                continue;
-            }
-            let mut envelope = state.envelope;
-            match state.kind {
-                LivePartKind::Assistant => {
-                    // 快照是「该 part 到此为止的全部正文」，不是增量：按替换语义落库，
-                    // 回放直接把整段写进单元格，也不会让已经收过实时增量的渠道再追加一次。
-                    envelope["kind"]["payload"]["content"] = Value::String(state.text);
-                    envelope["kind"]["payload"]["delta"] = Value::Bool(false);
-                }
-                LivePartKind::Reasoning => {
-                    envelope["kind"]["payload"]["delta"] = Value::String(state.text);
-                }
-            }
-            events.push(RuntimeEvent {
-                event_type: "wire_event".to_owned(),
-                payload_json: serde_json::to_string(&envelope)
-                    .map_err(|error| error.to_string())?,
-            });
-        }
-        if events.is_empty() {
-            return Ok(());
-        }
-        self.commit_durable_only(&events)
-    }
-
     /// 只落库、不投递实时帧：回放读得到，实时订阅者已经看过同一段增量。
-    fn commit_durable_only(&self, events: &[RuntimeEvent]) -> Result<(), String>
+    fn commit_durable_payloads(&self, payloads: &[(String, String)]) -> Result<(), String>
     where
         S: RuntimeStore + Send + Sync,
         C: RuntimeClock,
     {
-        let payloads = events
-            .iter()
-            .map(|event| (event.event_type.clone(), event.payload_json.clone()))
-            .collect::<Vec<_>>();
         self.store
             .append_interaction_events(
                 self.session_id,
                 self.host,
                 self.interaction_id,
                 self.lease_token,
-                &payloads,
+                payloads,
                 self.clock.now_ms(),
             )
             .map(|_| ())
@@ -570,12 +552,13 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
 
     /// 提交一批语义事件，并把其中可投递的部分推给订阅者。
     ///
-    /// `durable_only` 是只落库、不投递实时通道的附加事件（终态轮次的 `turn_metrics`）：
-    /// 它与同一批事件共享控制面事务与一次 fsync，但不对订阅者补发。
+    /// `leading_durable`（累积正文与用量快照）与 `trailing_durable`（终态轮次的 `turn_metrics`）
+    /// 都只落库、不投递实时通道，与本次语义事件共享同一控制面事务与同一 zstd 帧。
     fn commit_and_publish_slice(
         &self,
+        leading_durable: Vec<(String, String)>,
         events: &[RuntimeEvent],
-        durable_only: Option<(String, String)>,
+        trailing_durable: Option<(String, String)>,
     ) -> Result<(), String>
     where
         S: RuntimeStore + Send + Sync,
@@ -589,15 +572,15 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
             .publish_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut payloads = events
-            .iter()
-            .map(|event| {
-                annotate_live_event(&event.payload_json, self.interaction_id)
-                    .map(|payload_json| (event.event_type.clone(), payload_json))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let publishable = payloads.len();
-        if let Some(durable) = durable_only {
+        let leading_count = leading_durable.len();
+        let mut payloads = leading_durable;
+        payloads.reserve(events.len() + usize::from(trailing_durable.is_some()));
+        for event in events {
+            let payload_json = annotate_live_event(&event.payload_json, self.interaction_id)?;
+            payloads.push((event.event_type.clone(), payload_json));
+        }
+        let publishable = events.len();
+        if let Some(durable) = trailing_durable {
             payloads.push(durable);
         }
         let persisted = self
@@ -617,8 +600,8 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
         {
             performance.record(TurnPerformanceStage::FirstEventCommitted);
         }
-        // 只投递可投递的前缀：附加事件已经落库，但它不属于实时通道的帧序列。
-        for event in persisted.iter().take(publishable) {
+        // 只投递语义事件段：前置快照与尾部指标都只进持久面，不重复推给实时订阅者。
+        for event in persisted.iter().skip(leading_count).take(publishable) {
             self.event_egress.publish_for_interaction(
                 self.interaction_id,
                 event,

@@ -1,12 +1,9 @@
 //! `runtime.sqlite3` 的统一事实源。
 use crate::domain::runtime::{
-    DaemonHostRecord, RuntimeScheduleRecord, SessionActionRecord, SessionEventRecord,
-    SessionRuntimeRecord,
+    DaemonHostRecord, RuntimeScheduleRecord, SessionActionRecord, SessionRuntimeRecord,
 };
-use crate::ports::{
-    EventLogStore, RuntimeStore, RuntimeStoreError, ingress_cursor_store::SessionIngressCursorStore,
-};
-use axon_domain::{DaemonSessionId, InteractionId, SessionActionStatus};
+use crate::ports::{RuntimeStoreError, ingress_cursor_store::SessionIngressCursorStore};
+use axon_domain::{DaemonSessionId, SessionActionStatus};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -504,120 +501,10 @@ pub const SESSION_EVENT_ARCHIVE_SUBDIR: &str = "session-events";
 /// 外置正文文件缺失时回放产出的占位事件类型：保持游标与分页完整，不拖垮整条车道。
 pub const SESSION_EVENT_MISSING_ARCHIVE_TYPE: &str = "archive_missing";
 
-impl EventLogStore for SqliteRuntimeStore {
-    fn append_event(
-        &self,
-        session_id: &DaemonSessionId,
-        host: &DaemonHostRecord,
-        event_type: &str,
-        payload_json: &str,
-        now_ms: u64,
-    ) -> Result<SessionEventRecord, RuntimeStoreError> {
-        let batch = [(event_type.to_owned(), payload_json.to_owned())];
-        let session_kind = self.get_session(session_id)?.kind;
-        <Self as EventLogStore>::ensure_session_level_events(session_id, session_kind, &batch)?;
-        let mut records =
-            event_log_repository::append_events(self, session_id, host, &batch, now_ms, None)?;
-        records
-            .pop()
-            .ok_or_else(|| RuntimeStoreError::Storage("事件未写入".to_owned()))
-    }
-
-    fn append_events(
-        &self,
-        session_id: &DaemonSessionId,
-        host: &DaemonHostRecord,
-        events: &[(String, String)],
-        now_ms: u64,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        let session_kind = self.get_session(session_id)?.kind;
-        <Self as EventLogStore>::ensure_session_level_events(session_id, session_kind, events)?;
-        event_log_repository::append_events(self, session_id, host, events, now_ms, None)
-    }
-
-    fn append_interaction_events(
-        &self,
-        session_id: &DaemonSessionId,
-        host: &DaemonHostRecord,
-        interaction_id: &InteractionId,
-        lease_token: &str,
-        events: &[(String, String)],
-        now_ms: u64,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        event_log_repository::append_events(
-            self,
-            session_id,
-            host,
-            events,
-            now_ms,
-            Some((interaction_id, lease_token)),
-        )
-    }
-
-    fn append_attributed_events(
-        &self,
-        session_id: &DaemonSessionId,
-        host: &DaemonHostRecord,
-        interaction_id: &InteractionId,
-        events: &[(String, String)],
-        now_ms: u64,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        event_log_repository::append_attributed_events(
-            self,
-            session_id,
-            host,
-            interaction_id,
-            events,
-            now_ms,
-        )
-    }
-    fn replay_events(
-        &self,
-        session_id: &DaemonSessionId,
-        after_sequence: u64,
-        limit: u32,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        event_log_repository::replay_events(self, session_id, after_sequence, limit)
-    }
-
-    fn replay_interaction_events(
-        &self,
-        session_id: &DaemonSessionId,
-        interaction_id: &InteractionId,
-        after_sequence: u64,
-        limit: u32,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        event_log_repository::replay_interaction_events(
-            self,
-            session_id,
-            interaction_id,
-            after_sequence,
-            limit,
-        )
-    }
-
-    fn interaction_tail_window(
-        &self,
-        session_id: &DaemonSessionId,
-        interaction_id: &InteractionId,
-        limit: u32,
-    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-        event_log_repository::interaction_tail_window(self, session_id, interaction_id, limit)
-    }
-
-    fn latest_turn_metrics(
-        &self,
-        session_id: &DaemonSessionId,
-        interaction_ids: &[InteractionId],
-    ) -> Result<Vec<(String, axon_eventlog::TurnMetrics)>, RuntimeStoreError> {
-        event_log_repository::latest_turn_metrics(self, session_id, interaction_ids)
-    }
-}
-
 /// 轮次事实侧车表的读写入口。
 ///
 /// 侧车表是投影：写入失败不阻断主流程，读侧在缺行时回落尾窗读。
-pub use event_body_tiering::{EventBodyTieringPlan, EventBodyTieringReport};
+pub use event_body_tiering::{EventBodyTieringPlan, EventBodyTieringReport, EventLogRepackReport};
 pub use thread_turn_facts_repository::ThreadTurnFacts;
 pub use turn_activity_repository::TurnActivity;
 

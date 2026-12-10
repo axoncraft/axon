@@ -8,9 +8,11 @@
 
 use axon_session::RuntimeStore;
 use axon_session_runtime::{RuntimeClock, RuntimeEvent};
+use serde_json::Value;
 
 use super::super::interaction_turn_generation_watch::usage_payload;
 use super::RuntimeTurnEventSink;
+use super::frame_class::LivePartKind;
 
 /// 等待落库的过程读数（当前只有用量快照）。
 ///
@@ -36,23 +38,54 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
         });
     }
 
-    /// 把暂存的读数落库：一段 provider 流只写一条，同值不重复写。
+    /// 排空累积正文并构造成快照事件载荷列表（不投递实时帧：实时侧已经看过增量）。
     ///
-    /// 这是一次边界写入，不在每帧路径上：流收口、语义事件前、轮次边界各调用一次。
-    /// 写失败只告警，不阻断本轮投递。
-    pub(super) fn flush_replay_copy(&self)
-    where
-        S: RuntimeStore + Send + Sync,
-        C: RuntimeClock,
-    {
-        let Some(pending) = self
+    /// 抽出纯载荷组装让调用方能把正文快照、用量读数与紧随其后的语义事件合进同一次
+    /// 事务与 zstd 帧，不再在每个工具或轮次边界连做三次独立 `append_interaction_events`。
+    pub(super) fn drain_live_part_snapshots(&self) -> Result<Vec<(String, String)>, String> {
+        let parts = {
+            let mut accumulated = self
+                .live_parts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if accumulated.is_empty() {
+                return Ok(Vec::new());
+            }
+            std::mem::take(&mut *accumulated)
+        };
+        let mut payloads = Vec::with_capacity(parts.len());
+        for state in parts.into_values() {
+            if state.text.is_empty() {
+                continue;
+            }
+            let mut envelope = state.envelope;
+            match state.kind {
+                LivePartKind::Assistant => {
+                    // 快照是「该 part 到此为止的全部正文」，不是增量：按替换语义落库，
+                    // 回放直接把整段写进单元格，也不会让已经收过实时增量的渠道再追加一次。
+                    envelope["kind"]["payload"]["content"] = Value::String(state.text);
+                    envelope["kind"]["payload"]["delta"] = Value::Bool(false);
+                }
+                LivePartKind::Reasoning => {
+                    envelope["kind"]["payload"]["delta"] = Value::String(state.text);
+                }
+            }
+            payloads.push((
+                "wire_event".to_owned(),
+                serde_json::to_string(&envelope).map_err(|error| error.to_string())?,
+            ));
+        }
+        Ok(payloads)
+    }
+
+    /// 取出待落库的用量快照（与上次已提交同值时跳过）；提交成功后再由
+    /// [`Self::mark_replay_copy_committed`] 记录已提交值，避免失败后误判同值。
+    pub(super) fn take_replay_copy_for_commit(&self) -> Option<((String, String), Option<Value>)> {
+        let pending = self
             .pending_replay_copy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        else {
-            return;
-        };
+            .take()?;
         // 同一条流里后面几帧会覆盖前面几帧，因此这里解析的是这条流最后一条读数。
         let body = usage_payload(&pending.payload_json);
         if let Some(body) = &body {
@@ -63,26 +96,43 @@ impl<'a, S, P, C> RuntimeTurnEventSink<'a, S, P, C> {
                 .as_ref()
                 .is_some_and(|last| last == body);
             if same {
-                return;
+                return None;
             }
         }
+        Some(((pending.event_type, pending.payload_json), body))
+    }
+
+    /// 记录已经成功落库的用量快照。
+    pub(super) fn mark_replay_copy_committed(&self, body: Option<Value>) {
+        if let Some(body) = body {
+            *self
+                .last_committed_usage
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+        }
+    }
+
+    /// 把暂存的读数落库：一段 provider 流只写一条，同值不重复写。
+    ///
+    /// 这是一次边界写入，不在每帧路径上：流收口、语义事件前、轮次边界各调用一次。
+    /// 写失败只告警，不阻断本轮投递。
+    pub(super) fn flush_replay_copy(&self)
+    where
+        S: RuntimeStore + Send + Sync,
+        C: RuntimeClock,
+    {
+        let Some((payload, body)) = self.take_replay_copy_for_commit() else {
+            return;
+        };
         match self.store.append_interaction_events(
             self.session_id,
             self.host,
             self.interaction_id,
             self.lease_token,
-            &[(pending.event_type, pending.payload_json)],
+            &[payload],
             self.clock.now_ms(),
         ) {
-            Ok(_) => {
-                // 只有落库成功才记下这份快照：写失败时后续同值帧仍然值得再试一次。
-                if let Some(body) = body {
-                    *self
-                        .last_committed_usage
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
-                }
-            }
+            Ok(_) => self.mark_replay_copy_committed(body),
             Err(error) => {
                 axon_logger::warning(&format!("用量帧持久化失败（不影响本轮）: {error:?}"));
             }

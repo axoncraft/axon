@@ -458,16 +458,15 @@ pub(super) fn failed_turn_terminal_events(
     if !input.failure.is_empty() {
         payload["failure"] = input.failure.to_payload();
     }
-    // 工具名与正常收口同口径：投影据此判定这一轮确实调用过工具。
-    if !input.tool_names.is_empty() {
-        payload["toolNames"] = serde_json::Value::Array(
-            input
-                .tool_names
-                .iter()
-                .map(|name| serde_json::Value::String(name.clone()))
-                .collect(),
-        );
-    }
+    // 工具名与正常收口同口径，零工具时也写空数组：投影靠这个键存不存在区分「本轮确实
+    // 没有调用工具」与「老记录缺该字段」，缺键会让每个零工具轮回扫最多 4000 帧事件日志。
+    payload["toolNames"] = serde_json::Value::Array(
+        input
+            .tool_names
+            .iter()
+            .map(|name| serde_json::Value::String(name.clone()))
+            .collect(),
+    );
     let completed = RuntimeEvent {
         event_type: TURN_COMPLETED_EVENT.to_owned(),
         payload_json: payload.to_string(),

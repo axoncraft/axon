@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use axon_daemon::infrastructure::gateway_replay::interaction_history_page;
+use axon_daemon::infrastructure::gateway_replay::{
+    InteractionHistoryPage, interaction_history_page,
+};
 use axon_daemon::{GatewayHttpResponse, GatewayKernelError};
 use axon_domain::InteractionId;
 
@@ -52,6 +54,15 @@ pub(super) fn interaction_events_payload(
             );
         }
     };
+    GatewayHttpResponse::json(200, &history_page_json(interaction_id, limit, &page))
+}
+
+/// 组装与 `/interactions/{id}/events` 完全同形的历史帧页 JSON。
+pub(super) fn history_page_json(
+    interaction_id: &str,
+    limit: u32,
+    page: &InteractionHistoryPage,
+) -> serde_json::Value {
     let events: Vec<serde_json::Value> = page
         .events
         .iter()
@@ -64,28 +75,48 @@ pub(super) fn interaction_events_payload(
             })
         })
         .collect();
-    GatewayHttpResponse::json(
-        200,
-        &serde_json::json!({
-            "interactionId": interaction_id,
-            "events": events,
-            "nextAfter": page.next_after,
-            "hasMore": page.has_more,
-            "tailSequence": page.tail_sequence,
-            "tailCursor": page.tail_cursor,
-            // 因正文归档已回收而被跳过的帧数：界面据此说明「这一轮的部分过程已回收」，
-            // 而不是把缺帧读成「这一轮本来就没有过程」。
-            "skippedArchivedFrames": page.skipped_archived_frames,
-            // 回显实际生效的页大小：越界值被夹取时不回显，调用方无法判断自己是否被截断。
-            "limit": limit,
-            // 读不到归属时的原因，原样透出：它与「这一轮确实没有过程」是两种事实，
-            // 客户端必须能分辨，不能用空正文冒充。
-            "unattributedReason": page.unattributed_reason,
-            // 同一事实的可读中文提示：没有任何归属帧时正文就是空的，只给空正文等于
-            // 让界面把「过程在库里但无法归位」渲染成「这一轮没有过程」。
-            "unattributedNotice": unattributed_notice(page.unattributed_reason.as_deref()),
-        }),
-    )
+    serde_json::json!({
+        "interactionId": interaction_id,
+        "events": events,
+        "nextAfter": page.next_after,
+        "hasMore": page.has_more,
+        "hasEarlier": page.has_earlier,
+        "tailSequence": page.tail_sequence,
+        "tailCursor": page.tail_cursor,
+        // 因正文归档已回收而被跳过的帧数：界面据此说明「这一轮的部分过程已回收」，
+        // 而不是把缺帧读成「这一轮本来就没有过程」。
+        "skippedArchivedFrames": page.skipped_archived_frames,
+        // 回显实际生效的页大小：越界值被夹取时不回显，调用方无法判断自己是否被截断。
+        "limit": limit,
+        // 读不到归属时的原因，原样透出：它与「这一轮确实没有过程」是两种事实，
+        // 客户端必须能分辨，不能用空正文冒充。
+        "unattributedReason": page.unattributed_reason,
+        // 同一事实的可读中文提示：没有任何归属帧时正文就是空的，只给空正文等于
+        // 让界面把「过程在库里但无法归位」渲染成「这一轮没有过程」。
+        "unattributedNotice": unattributed_notice(page.unattributed_reason.as_deref()),
+    })
+}
+
+/// 读取最新一轮的可内联尾页载荷；超过字节预算或读取失败时返回 `None`，
+/// 客户端自动退回独立的 `/interactions/{id}/events?tail=1` 拉取。
+pub(super) fn inline_latest_tail_json(
+    axon_root: &Path,
+    interaction_id: &str,
+    limit: u32,
+    max_bytes: usize,
+) -> Option<serde_json::Value> {
+    let limit = limit.clamp(1, MAX_INTERACTION_EVENTS_LIMIT);
+    let id = InteractionId::new(interaction_id).ok()?;
+    let page = interaction_history_page(&runtime_store(axon_root), &id, 0, limit, true).ok()?;
+    let approx_bytes: usize = page
+        .events
+        .iter()
+        .map(|event| event.event_type.len() + event.payload_json.len() + 64)
+        .sum();
+    if approx_bytes > max_bytes {
+        return None;
+    }
+    Some(history_page_json(interaction_id, limit, &page))
 }
 
 /// 无归属帧的中文提示；有归属时为空。

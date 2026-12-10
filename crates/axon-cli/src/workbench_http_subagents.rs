@@ -12,8 +12,8 @@ use std::path::Path;
 
 use axon_domain::DaemonSessionId;
 use axon_session::{
-    InteractionQueryStore, JsonlThreadEventStore, RosterLastTurnStatus, RosterTurnStatus,
-    RuntimeStore, RuntimeStoreError, SqliteRuntimeStore, TurnStatus,
+    JsonlThreadEventStore, RosterLastTurnStatus, RosterTurnStatus, RuntimeStore, RuntimeStoreError,
+    SqliteRuntimeStore, TurnStatus,
 };
 
 use super::runtime_store;
@@ -28,12 +28,6 @@ fn slug_of_agent_path(agent_path: &str) -> String {
 
 /// 一次车道子代理列举的上限。
 const MAX_SESSION_SUBAGENTS: usize = 200;
-
-/// 名册派生状态时回看的轮次头数量。
-///
-/// 名册只需要回答「最新一轮还在不在跑」，而 `interaction_turn_heads` 已按接收时间倒序，
-/// 取一条就够：每个子会话一次点查，不会随历史长度放大。
-const ROSTER_TURN_WINDOW: u32 = 1;
 
 /// 末轮状态回到运行侧口径的字符串。
 fn turn_status_text(status: TurnStatus) -> &'static str {
@@ -56,20 +50,21 @@ struct ThreadFacts {
     last_turn_at_ms: Option<u64>,
 }
 
-/// 一次性读出全部 thread 侧事实，按 thread 标识索引。
-///
-/// 只读一次派生索引（按会话量线性、与子代理数无关），在内存里按 id 过滤；不要逐子会话
-/// 打开各自的 thread 分片，那是「子代理数 × 各自历史长度」的整文件读加全量投影，
-/// 在长会话上比名册本身贵两个数量级。
-fn thread_facts_by_thread(axon_root: &Path) -> std::collections::HashMap<String, ThreadFacts> {
-    let snapshot = match JsonlThreadEventStore.read_thread_index(axon_root) {
-        Ok(Some(snapshot)) => snapshot,
+/// 按需读取目标子代理的 thread 侧事实，走进程内增量缓存。
+fn thread_facts_for_threads(
+    axon_root: &Path,
+    thread_ids: &[&str],
+) -> std::collections::HashMap<String, ThreadFacts> {
+    if thread_ids.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let entries = match JsonlThreadEventStore.read_thread_index_entries(axon_root, thread_ids) {
+        Ok(Some(entries)) => entries,
         _ => return std::collections::HashMap::new(),
     };
-    snapshot
-        .entries
+    entries
         .into_iter()
-        .map(|entry| {
+        .map(|(thread_id, entry)| {
             let facts = ThreadFacts {
                 title: entry.name,
                 provider: entry.provider,
@@ -81,7 +76,7 @@ fn thread_facts_by_thread(axon_root: &Path) -> std::collections::HashMap<String,
                 updated_at_ms: entry.updated_at_ms,
                 last_turn_at_ms: entry.last_turn_at_ms,
             };
-            (entry.thread_id, facts)
+            (thread_id, facts)
         })
         .collect()
 }
@@ -99,25 +94,6 @@ struct LaneChildSession {
     stored_provider: String,
     stored_model: String,
     last_activity_at_ms: u64,
-}
-
-/// 子会话的运行态：由它自己的轮次头派生。
-///
-/// 事实源是运行态库里的 `interaction_turn_heads`，不是 JSONL 索引缓存的末轮状态：
-/// 索引里的 `active` 在子会话收口后仍然停留，据此判「一直在跑」永远退不出来。
-/// 读不到运行态（没有会话行、或轮次头解码失败）时按「没有在途轮次」处理：名册只用来
-/// 回答「还占不占着车道」，读不到就不阻止界面纠正，绝不因为索引写着 `active` 就保持
-/// 运行中。
-fn roster_turn_status(
-    store: &SqliteRuntimeStore,
-    session_id: &DaemonSessionId,
-) -> RosterTurnStatus {
-    store
-        .interaction_turn_heads(session_id.as_str(), ROSTER_TURN_WINDOW)
-        .map_or_else(
-            |_| RosterTurnStatus::default(),
-            |heads| RosterTurnStatus::from_turn_heads(&heads),
-        )
 }
 
 /// 本车道已登记的子代理会话；按最近活动倒序，条数有界。
@@ -206,17 +182,35 @@ pub(super) fn session_subagents_payload(
         .into_iter()
         .filter(|child| !is_internal_agent_path(&child.agent_path))
         .collect::<Vec<_>>();
-    /*
-     * thread 侧事实一次读齐：只读一份派生索引，在内存里按 thread 标识过滤。
-     *
-     * 不逐子会话读 thread 分片：那是一次整文件读加全量投影，子代理一多、历史一长，
-     * 这个轮询端点就会退化成 O(子代理数 × 各自历史长度)，而名册只需要几个标量。
-     */
-    let thread_facts = thread_facts_by_thread(axon_root);
+    // 无子代理时立即短路，不再触碰 thread-index.v1 与轮次头查询。
+    if children.is_empty() {
+        return Ok(serde_json::json!({
+            "sessionId": session_id,
+            "runSessionId": if run_session_id.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(run_session_id)
+            },
+            "subagents": [],
+        }));
+    }
+    let run_ids: Vec<&str> = children.iter().map(|child| child.run_id.as_str()).collect();
+    let thread_facts = thread_facts_for_threads(axon_root, &run_ids);
+    let child_ids: Vec<&str> = children
+        .iter()
+        .map(|child| child.session_id.as_str())
+        .collect();
+    let mut turn_heads_by_child = store
+        .latest_interaction_turn_heads_batch(&child_ids)
+        .unwrap_or_default();
     let mut roster = children
         .into_iter()
         .map(|child| {
-            let turn_status = roster_turn_status(&store, &child.session_id);
+            let turn_status = turn_heads_by_child
+                .remove(child.session_id.as_str())
+                .map_or_else(RosterTurnStatus::default, |heads| {
+                    RosterTurnStatus::from_turn_heads(&heads)
+                });
             (child, turn_status)
         })
         .collect::<Vec<_>>();

@@ -157,7 +157,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
    * 证据过期时由这一组顺手完成收口：判据来自服务端，不在这里另开一条核对路径。
    */
   const { contextSnapshot, evidence } = useConversationObservations(
-    selection?.sessionId ?? null,
+    selection?.draft === true ? null : (selection?.sessionId ?? null),
     conversation.working,
     conversation.state.turns.length,
     effectiveModel.contextWindow,

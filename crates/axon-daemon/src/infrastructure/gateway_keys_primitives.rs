@@ -57,29 +57,32 @@ pub(in crate::infrastructure::gateway_auth) fn pbkdf2_hmac_sha256(
     if iterations == 0 || output.is_empty() {
         return Err(GatewayKeyError::Derivation);
     }
-    let block_len = <Sha256 as sha2::Digest>::output_size();
+    const SHA256_BLOCK_LEN: usize = 32;
     let prf =
         Hmac::<Sha256>::new_from_slice(password).map_err(|_error| GatewayKeyError::Derivation)?;
-    for (index, chunk) in output.chunks_mut(block_len).enumerate() {
+    let mut message = Vec::with_capacity(salt.len() + 4);
+    for (index, chunk) in output.chunks_mut(SHA256_BLOCK_LEN).enumerate() {
         let block_index = u32::try_from(index).map_err(|_error| GatewayKeyError::Derivation)? + 1;
-        let mut message = Vec::with_capacity(salt.len() + 4);
+        message.clear();
         message.extend_from_slice(salt);
         message.extend_from_slice(&block_index.to_be_bytes());
         let mut mac = prf.clone();
         mac.update(&message);
-        let mut previous = mac.finalize().into_bytes().as_slice().to_vec();
-        let mut accumulator = previous.clone();
+        let first = mac.finalize().into_bytes();
+        let mut previous = [0_u8; SHA256_BLOCK_LEN];
+        previous.copy_from_slice(&first);
+        let mut accumulator = previous;
+        // 迭代链全程在栈上定长数组原地更新：20 万次循环零堆分配，消除多线程争抢堆锁。
         for _ in 1..iterations {
             let mut mac = prf.clone();
             mac.update(&previous);
-            previous = mac.finalize().into_bytes().as_slice().to_vec();
+            let next = mac.finalize().into_bytes();
+            previous.copy_from_slice(&next);
             for (slot, byte) in accumulator.iter_mut().zip(previous.iter()) {
                 *slot ^= *byte;
             }
         }
-        for (slot, byte) in chunk.iter_mut().zip(accumulator.iter()) {
-            *slot = *byte;
-        }
+        chunk.copy_from_slice(&accumulator[..chunk.len()]);
     }
     Ok(())
 }
@@ -221,3 +224,28 @@ pub(crate) fn enforce_private_permissions(path: &Path) {
 /// 非 Unix 平台没有等价权限位，不做任何动作。
 #[cfg(not(unix))]
 pub(crate) fn enforce_private_permissions(_path: &Path) {}
+
+/// 存储文件的版本指纹。
+///
+/// 修改时间（纳秒）与字节长度任一不同即认为文件被改写过。两个字段一起用，是为了在文件系统
+/// 时间粒度较粗时仍能靠长度变化发现追加与吊销；文件不存在时整体为 `None`，等价于「空库」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileStamp {
+    /// 修改时间（自 Unix 纪元起的纳秒数）；平台拿不到时记 0。
+    pub(super) modified_nanos: u128,
+    /// 文件字节长度。
+    pub(super) len: u64,
+}
+
+/// 取磁盘文件的版本指纹；文件不存在或元数据不可读时返回 `None`。
+pub(super) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified_nanos: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_nanos()),
+        len: metadata.len(),
+    })
+}

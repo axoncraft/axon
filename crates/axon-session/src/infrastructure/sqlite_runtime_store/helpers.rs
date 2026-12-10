@@ -230,16 +230,18 @@ impl SqliteRuntimeStore {
         &self,
         session_id: &DaemonSessionId,
     ) -> Result<crate::domain::runtime::SessionRuntimeRecord, RuntimeStoreError> {
-        let connection = self.connection()?;
-        connection
-            .query_row(
-                &sql_select_session_by_id(),
-                params![session_id.as_str()],
-                session_runtime_row,
-            )
-            .optional()
-            .map_err(storage)?
-            .ok_or_else(|| RuntimeStoreError::NotFound(session_id.to_string()))
+        use crate::ports::RuntimeStore as _;
+        self.initialize()?;
+        let row = self.with_snapshot_connection(|connection| {
+            connection
+                .query_row(
+                    &sql_select_session_by_id(),
+                    params![session_id.as_str()],
+                    session_runtime_row,
+                )
+                .optional()
+        })?;
+        row.ok_or_else(|| RuntimeStoreError::NotFound(session_id.to_string()))
     }
 
     pub(crate) fn list_pending_actions_impl(

@@ -16,7 +16,8 @@ use self::session_family_cleanup::{
 /// 会话事件日志清单的对外出口：存量修复工具按同一份口径枚举日志。
 pub(crate) use self::session_governance::session_log_files;
 use self::session_governance::{
-    GovernanceBudget, govern_thread_windows, tier_event_bodies, truncate_wal,
+    GovernanceBudget, compact_thread_index, govern_thread_windows, repack_fragmented_event_logs,
+    tier_event_bodies, truncate_wal,
 };
 use super::repository::CronRepository;
 use super::runtime_cleanup::{RuntimeCleanupCounts, cleanup_runtime_data, count_runtime_cleanup};
@@ -83,7 +84,10 @@ pub(crate) struct SessionCleanupReport {
     pub(crate) dropped_turn_count: usize,
     /// 被换成归档标记的事件正文帧数。
     pub(crate) tiered_event_body_frame_count: usize,
-    /// 本轮回收的字节数（事件日志正文分级部分）；dry-run 为预计值。
+    /// 本轮离线重排的碎片事件日志会话数。
+    #[serde(default)]
+    pub(crate) repacked_event_log_count: usize,
+    /// 本轮回收的字节数（事件日志正文分级与重排部分）；dry-run 为预计值。
     pub(crate) reclaimed_bytes: u64,
     pub(crate) elapsed_ms: u64,
 }
@@ -145,15 +149,18 @@ fn run_cleanup_dry_run(
 
 /// 只算账的长会话治理：报告与执行态同口径，但一字节都不写。
 fn dry_run_governance(root: &Path) -> Result<GovernanceCounts, String> {
-    // 两阶段各自一份预算：共用一份时前一阶段会把时间吃光，后一阶段永远轮不到。
+    // 各阶段独立一份预算：共用一份时前一阶段会把时间吃光，后一阶段永远轮不到。
     let (rewritten_threads, dropped) =
         govern_thread_windows(root, true, &GovernanceBudget::new(true))?;
     let (frames, reclaimed) = tier_event_bodies(root, true, &GovernanceBudget::new(true))?;
+    let (repacked_logs, repack_reclaimed) =
+        repack_fragmented_event_logs(root, true, &GovernanceBudget::new(true))?;
     Ok(GovernanceCounts {
         rewritten_threads,
         dropped_turn_count: dropped,
         tiered_event_body_frames: frames,
-        reclaimed_bytes: reclaimed,
+        repacked_event_logs: repacked_logs,
+        reclaimed_bytes: reclaimed.saturating_add(repack_reclaimed),
     })
 }
 
@@ -163,6 +170,7 @@ struct GovernanceCounts {
     rewritten_threads: usize,
     dropped_turn_count: usize,
     tiered_event_body_frames: usize,
+    repacked_event_logs: usize,
     reclaimed_bytes: u64,
 }
 
@@ -176,6 +184,9 @@ fn apply_governance_counts(report: &mut SessionCleanupReport, counts: Governance
     report.tiered_event_body_frame_count = report
         .tiered_event_body_frame_count
         .saturating_add(counts.tiered_event_body_frames);
+    report.repacked_event_log_count = report
+        .repacked_event_log_count
+        .saturating_add(counts.repacked_event_logs);
     report.reclaimed_bytes = report
         .reclaimed_bytes
         .saturating_add(counts.reclaimed_bytes);
@@ -201,13 +212,17 @@ fn run_cleanup_deletion(
     let (rewritten_threads, dropped) =
         govern_thread_windows(root, false, &GovernanceBudget::new(false))?;
     let (frames, reclaimed) = tier_event_bodies(root, false, &GovernanceBudget::new(false))?;
+    let (repacked_logs, repack_reclaimed) =
+        repack_fragmented_event_logs(root, false, &GovernanceBudget::new(false))?;
+    let _ = compact_thread_index(root, false)?;
     apply_governance_counts(
         &mut report,
         GovernanceCounts {
             rewritten_threads,
             dropped_turn_count: dropped,
             tiered_event_body_frames: frames,
-            reclaimed_bytes: reclaimed,
+            repacked_event_logs: repacked_logs,
+            reclaimed_bytes: reclaimed.saturating_add(repack_reclaimed),
         },
     );
     report.vacuumed_sqlite_count = vacuum_sqlite_files(root)?;

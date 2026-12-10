@@ -172,8 +172,20 @@ impl ChildTurnProjection {
         if let Some(sink) = &child_sink
             && !(outcome.is_err() && failures_settled_by_scheduler)
         {
+            /*
+             * 工具名取本轮归一化后的调用清单：与 `run_turn_metrics` 写入的 `toolCalls`
+             * 同一来源，也正是 wire `toolCall` 帧上的同一个名字。失败轮拿不到 response，
+             * 传 None 保持缺键、由投影回扫兜底，绝不拿空数组谎报「本轮没调工具」。
+             */
+            let tool_names = outcome.as_ref().ok().map(|response| {
+                response
+                    .tool_calls
+                    .iter()
+                    .map(|call| call.name.clone())
+                    .collect::<Vec<String>>()
+            });
             let terminal = SubagentTurnTerminal::from_outcome(request, &outcome);
-            match subagent_turn_terminal_event(request, &terminal) {
+            match subagent_turn_terminal_event(request, &terminal, tool_names.as_deref()) {
                 Ok(event) => {
                     if let Err(error) = TurnEventSink::publish(sink.as_ref(), &event) {
                         axon_logger::warning(&format!(
@@ -244,9 +256,13 @@ impl SubagentTurnTerminal {
 ///
 /// 与主会话同一种事件类型（`turn_completed`）与载荷口径：界面据此收口回合、
 /// 生成轮次分割线并落定耗时，不需要为子代理另写一套收口逻辑。
+///
+/// `tool_names` 是本轮归一化后的工具调用名；`None` 表示这一轮失败、拿不到调用清单，
+/// 此时不写该键，由逐轮事实投影回扫兜底。
 fn subagent_turn_terminal_event(
     request: &RunRequest,
     terminal: &SubagentTurnTerminal,
+    tool_names: Option<&[String]>,
 ) -> Result<axon_session_runtime::RuntimeEvent, String> {
     let mut payload = serde_json::json!({
         "sessionId": request.session_id,
@@ -260,6 +276,26 @@ fn subagent_turn_terminal_event(
     if let Some(failure) = &terminal.failure {
         payload["failure"] = serde_json::to_value(failure)
             .map_err(|error| format!("子代理失败回执序列化失败：{error}"))?;
+    }
+    /*
+     * 工具名与主会话同口径：按出现顺序去重后写数组，零工具写空数组。逐轮事实投影靠
+     * 这个键存不存在区分「本轮确实没调工具」与「老记录缺该字段」，缺键会让它回扫
+     * 最多 4000 帧事件日志。
+     */
+    if let Some(names) = tool_names {
+        let mut unique: Vec<&str> = Vec::with_capacity(names.len());
+        for name in names {
+            let name = name.trim();
+            if !name.is_empty() && !unique.contains(&name) {
+                unique.push(name);
+            }
+        }
+        payload["toolNames"] = serde_json::Value::Array(
+            unique
+                .into_iter()
+                .map(|name| serde_json::Value::String(name.to_owned()))
+                .collect(),
+        );
     }
     Ok(axon_session_runtime::RuntimeEvent {
         event_type: axon_session_runtime::model::TURN_COMPLETED_EVENT.to_owned(),

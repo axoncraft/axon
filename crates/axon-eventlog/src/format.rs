@@ -14,7 +14,7 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 /// 压缩级别。与现有归档一致，取 3。
 const COMPRESSION_LEVEL: i32 = 3;
 /// 单帧解压明文上限，避免损坏数据触发无界分配。
-const MAX_FRAME_PLAIN_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_FRAME_PLAIN_BYTES: usize = 64 * 1024 * 1024;
 
 /// 会话日志头部，放在第 0 帧。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,17 +290,9 @@ pub fn encode_frame(plain: &[u8]) -> Result<Vec<u8>, EventLogError> {
         .map_err(|error| EventLogError::Codec(error.to_string()))
 }
 
-/// 解压单个完整帧。
+/// 解压单个完整帧（内部复用线程局部 zstd 解码器，免除逐帧分配解压上下文）。
 pub fn decode_frame(frame: &[u8]) -> Result<Vec<u8>, EventLogError> {
-    let plain = zstd::decode_all(frame)
-        .map_err(|error| EventLogError::Corrupt(format!("zstd 帧解码失败：{error}")))?;
-    if plain.len() > MAX_FRAME_PLAIN_BYTES {
-        return Err(EventLogError::Corrupt(format!(
-            "帧明文超过上限：{} 字节",
-            plain.len()
-        )));
-    }
-    Ok(plain)
+    crate::read_batch::decode_frame_fast(frame)
 }
 
 #[cfg(test)]

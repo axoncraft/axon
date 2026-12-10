@@ -25,6 +25,16 @@ impl GatewayHttpResponse {
         }
     }
 
+    /// 用已预序列化的 JSON 字节直接构造响应，避免缓存命中时的二次序列化。
+    #[must_use]
+    pub fn json_bytes(status: u16, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            content_type: "application/json".to_owned(),
+            body,
+        }
+    }
+
     /// 构造 CSV 响应。
     #[must_use]
     pub fn csv(body: Vec<u8>) -> Self {

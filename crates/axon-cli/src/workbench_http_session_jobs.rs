@@ -87,21 +87,29 @@ fn settled_job_facts(
     facts
 }
 
-/// 投影读法：投影覆盖到位、且里面有收口行时给结果，否则返回 `None` 让调用方回源。
+/// 投影读法：单次只读快照连接判定水位并读取作业清单。
+///
+/// 投影追平且水位已推进（或会话本身无事件）时，即使 `jobs` 为空也代表真实事实，
+/// 不再退回 2000 帧事件日志尾扫；仅在投影落后或旧库未初始化水位时回源日志。
 fn projected_settled_facts(
     store: &SqliteRuntimeStore,
     session: &DaemonSessionId,
     wanted: &std::collections::HashSet<&str>,
 ) -> Option<Vec<SessionJobFact>> {
-    if !store.session_facts_are_current(session).ok()? {
+    let snapshot = store.session_facts_snapshot(session).ok().flatten()?;
+    if !snapshot.current {
         return None;
     }
-    let rows = store.session_jobs_of(session).ok()?;
-    if rows.is_empty() {
+    if snapshot.jobs.is_empty()
+        && snapshot.watermark.unwrap_or(0) == 0
+        && snapshot.last_event_sequence > 0
+    {
         return None;
     }
     Some(
-        rows.into_iter()
+        snapshot
+            .jobs
+            .into_iter()
             .filter(|row| row.status.is_some() && wanted.contains(row.job_id.as_str()))
             .take(JOB_FACT_MAX_IDS)
             .collect(),

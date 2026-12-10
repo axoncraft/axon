@@ -25,16 +25,20 @@ pub(super) mod gateway_keys_primitives;
 #[path = "gateway_keys_audit.rs"]
 mod gateway_keys_audit;
 
+#[path = "gateway_keys_cache.rs"]
+mod gateway_keys_cache;
+
+use gateway_keys_cache::KeyVerifyCache;
+
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::UNIX_EPOCH;
 
 use gateway_keys_primitives::{
-    base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, fingerprint,
-    now_ms, pbkdf2_hmac_sha256, write_private_file,
+    FileStamp, base64_decode, base64_encode, base64_encode_url, enforce_private_permissions,
+    file_stamp, fingerprint, now_ms, pbkdf2_hmac_sha256, write_private_file,
 };
 use serde::{Deserialize, Serialize};
 
@@ -233,31 +237,6 @@ struct KeyStoreFile {
     keys: Vec<KeyRecord>,
 }
 
-/// 存储文件的版本指纹。
-///
-/// 修改时间（纳秒）与字节长度任一不同即认为文件被改写过。两个字段一起用，是为了在文件系统
-/// 时间粒度较粗时仍能靠长度变化发现追加与吊销；文件不存在时整体为 `None`，等价于「空库」。
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    /// 修改时间（自 Unix 纪元起的纳秒数）；平台拿不到时记 0。
-    modified_nanos: u128,
-    /// 文件字节长度。
-    len: u64,
-}
-
-/// 取磁盘文件的版本指纹；文件不存在或元数据不可读时返回 `None`。
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let metadata = fs::metadata(path).ok()?;
-    Some(FileStamp {
-        modified_nanos: metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |elapsed| elapsed.as_nanos()),
-        len: metadata.len(),
-    })
-}
-
 /// 内存中的 Key 表。
 struct KeyStore {
     records: Vec<KeyRecord>,
@@ -303,6 +282,8 @@ pub struct GatewayKeyStore {
     last_flush_ms: AtomicU64,
     /// 上次读盘失败的毫秒时刻；`0` 表示没有待恢复的失败。
     last_failed_reload_ms: AtomicU64,
+    /// 已验签 Key 的进程内无明文缓存，避免每个 HTTP 请求重复执行 20 万次 PBKDF2。
+    verify_cache: KeyVerifyCache,
 }
 
 impl GatewayKeyStore {
@@ -318,6 +299,7 @@ impl GatewayKeyStore {
             last_used_dirty: AtomicBool::new(false),
             last_flush_ms: AtomicU64::new(now_ms()),
             last_failed_reload_ms: AtomicU64::new(0),
+            verify_cache: KeyVerifyCache::new(),
         };
         // 先取指纹再读内容：读盘期间若又被改写，下一次请求会因指纹不符再重载一次；
         // 反过来先读后取指纹，会把上一轮内容错当成最新。
@@ -342,6 +324,7 @@ impl GatewayKeyStore {
         let stamp = file_stamp(&self.path);
         let loaded = self.read_store_file()?;
         *self.write_store() = loaded;
+        self.verify_cache.clear();
         self.last_used_dirty.store(false, Ordering::Release);
         self.set_stamp(stamp);
         Ok(())
@@ -364,6 +347,7 @@ impl GatewayKeyStore {
         match self.read_store_file() {
             Ok(loaded) => {
                 *self.write_store() = loaded;
+                self.verify_cache.clear();
                 self.last_used_dirty.store(false, Ordering::Release);
                 self.set_stamp(current);
                 self.last_failed_reload_ms.store(0, Ordering::Release);
@@ -487,6 +471,7 @@ impl GatewayKeyStore {
         {
             record.revoked_at_ms = Some(revoked_at);
         }
+        self.verify_cache.invalidate_key(id);
         self.persist(&store)
     }
 
@@ -512,39 +497,64 @@ impl GatewayKeyStore {
 
     /// 校验明文；命中给出身份，未命中给出 `None`。
     ///
-    /// 派生在锁外完成：只在锁内取一次记录副本，避免 20 万次迭代期间挡住 `create`/`revoke`。
+    /// 热路径在读锁内仅拷贝哈希字符串并立刻放锁，验签缓存命中时不解码盐/摘要、不争抢写锁；
+    /// `last_used_at` 内存刷新按 1 秒节流（首次使用立即可见），消除并发突发下的 `RwLock` 写锁护航。
     #[must_use]
     pub fn verify(&self, plaintext: &str) -> Option<KeyIdentity> {
+        const LAST_USED_TOUCH_INTERVAL_MS: u64 = 1_000;
+
         let plaintext = plaintext.trim();
         let (id, encoded_secret) = plaintext.strip_prefix(PLAINTEXT_PREFIX)?.split_once('_')?;
         // CLI 在另一个进程里签发/吊销：先与磁盘对齐，否则新 Key 查不到（401）、吊销也要等重启。
         self.reload_if_changed();
-        let (record, salt, hash) = {
+        let (record_id, record_label, record_hash, record_salt, iterations, last_used_at_ms) = {
             let store = self.read_store();
             let record = store.active_record(id)?;
-            let salt = base64_decode(&record.salt)?;
-            let hash = base64_decode(&record.hash)?;
-            (record, salt, hash)
+            if record.hash_algo != KEY_HASH_ALGO
+                || record.iterations == 0
+                || record.iterations > MAX_TRUSTED_ITERATIONS
+            {
+                return None;
+            }
+            (
+                record.id,
+                record.label,
+                record.hash,
+                record.salt,
+                record.iterations,
+                record.last_used_at_ms,
+            )
         };
-        if record.hash_algo != KEY_HASH_ALGO
-            || hash.is_empty()
-            || hash.len() > 64
-            || record.iterations == 0
-            || record.iterations > MAX_TRUSTED_ITERATIONS
-        {
+        let secret = base64_decode(encoded_secret)?;
+        // 命中已验签缓存：记录已确认未吊销且摘要未变，跳过 20 万次 PBKDF2 与 base64 解码。
+        if let Some(identity) = self.verify_cache.get(id, &record_hash, &secret) {
+            let should_touch = last_used_at_ms
+                .is_none_or(|prev| now_ms().saturating_sub(prev) >= LAST_USED_TOUCH_INTERVAL_MS);
+            if should_touch {
+                self.touch_last_used(id);
+            } else {
+                self.flush_last_used_if_due();
+            }
+            return Some(identity);
+        }
+        let salt = base64_decode(&record_salt)?;
+        let hash = base64_decode(&record_hash)?;
+        if hash.is_empty() || hash.len() > 64 {
             return None;
         }
-        let secret = base64_decode(encoded_secret)?;
         let mut derived = vec![0_u8; hash.len()];
-        pbkdf2_hmac_sha256(&secret, &salt, record.iterations, &mut derived).ok()?;
+        pbkdf2_hmac_sha256(&secret, &salt, iterations, &mut derived).ok()?;
         if !super::constant_time_equal(&derived, &hash) {
             return None;
         }
+        let identity = KeyIdentity {
+            id: record_id,
+            label: record_label,
+        };
+        self.verify_cache
+            .insert(id, &record_hash, &secret, identity.clone());
         self.touch_last_used(id);
-        Some(KeyIdentity {
-            id: record.id,
-            label: record.label,
-        })
+        Some(identity)
     }
 
     /// 校验指定 ID 的 Key 是否仍处于未吊销激活态。
@@ -575,13 +585,22 @@ impl GatewayKeyStore {
     }
 
     /// 距上次落盘超过间隔才批量写一次；拿不到读锁直接跳过，绝不阻塞鉴权。
+    ///
+    /// 通过 `last_flush_ms` 原子 CAS 确保同一刷新窗口内只有一个线程执行落盘，避免高并发
+    /// 验签在 Windows 上竞争写入同一个 `.tmp` 临时文件引发共享冲突。
     fn flush_last_used_if_due(&self) {
         if !self.last_used_dirty.load(Ordering::Acquire) {
             return;
         }
         let now = now_ms();
-        if now.saturating_sub(self.last_flush_ms.load(Ordering::Acquire))
-            < LAST_USED_FLUSH_INTERVAL_MS
+        let previous = self.last_flush_ms.load(Ordering::Acquire);
+        if now.saturating_sub(previous) < LAST_USED_FLUSH_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_flush_ms
+            .compare_exchange(previous, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
         {
             return;
         }
@@ -593,7 +612,6 @@ impl GatewayKeyStore {
             return;
         };
         if self.write_store_file(&store).is_ok() {
-            self.last_flush_ms.store(now, Ordering::Release);
             self.last_used_dirty.store(false, Ordering::Release);
         }
     }

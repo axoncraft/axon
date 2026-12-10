@@ -397,6 +397,8 @@ export interface HistoryPage {
   events: HistoryFrame[];
   nextAfter: number;
   hasMore: boolean;
+  /** 尾窗读取中，当前返回窗口之前是否仍有更早未返回的帧（老网关无此字段）。 */
+  hasEarlier?: boolean;
   tailSequence: number;
   tailCursor: string | null;
   /**

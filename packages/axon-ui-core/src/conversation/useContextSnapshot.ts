@@ -50,7 +50,9 @@ export function useContextSnapshot(
   const [state, setState] = useState<SnapshotState | null>(null);
 
   useEffect(() => {
-    if (sessionId === null) return undefined;
+    if (sessionId === null || sessionId.trim().length === 0 || sessionId.startsWith('draft-')) {
+      return undefined;
+    }
     let cancelled = false;
     const load = () => {
       void conversationContextSnapshot(sessionId)

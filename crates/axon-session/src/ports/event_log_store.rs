@@ -11,6 +11,15 @@ use super::runtime_store::RuntimeStoreError;
 use crate::domain::SessionKind;
 use crate::domain::runtime::{DaemonHostRecord, SessionEventRecord};
 
+/// 压缩交互尾窗的读取结果：边读边折叠连续冗余 `usageUpdate` 后的有效帧。
+#[derive(Debug, Clone, Default)]
+pub struct CompactedInteractionTail {
+    /// 折叠后的有效尾窗帧，按序号升序。
+    pub records: Vec<SessionEventRecord>,
+    /// 返回窗口之前是否仍有更早未返回的帧。
+    pub has_earlier: bool,
+}
+
 /// 带轮次语义、落盘时必须带 Interaction 归属的事件类型（INV-4）。
 ///
 /// `wire_event` 是逐轮正文：没有归属就意味着它在任何轮次视图里都读不到。会话级事件
@@ -185,6 +194,28 @@ pub trait EventLogStore: Send + Sync {
         interaction_id: &InteractionId,
         limit: u32,
     ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError>;
+
+    /// 读取某条 Interaction 自身的压缩尾窗帧：倒序边读边折叠连续冗余 `usageUpdate`，
+    /// 对普通轮次零读放大，对存量万帧冗余用量轮次单趟覆盖。
+    fn interaction_tail_window_compacted(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &InteractionId,
+        limit: u32,
+    ) -> Result<CompactedInteractionTail, RuntimeStoreError> {
+        let probe = limit.saturating_add(1);
+        let mut records = self.interaction_tail_window(session_id, interaction_id, probe)?;
+        let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+        let has_earlier = records.len() > keep;
+        if has_earlier {
+            let excess = records.len() - keep;
+            records.drain(..excess);
+        }
+        Ok(CompactedInteractionTail {
+            records,
+            has_earlier,
+        })
+    }
 
     /// 读取一组 Interaction 各自最近一条 `turn_metrics` 事件，按入参顺序返回。
     ///

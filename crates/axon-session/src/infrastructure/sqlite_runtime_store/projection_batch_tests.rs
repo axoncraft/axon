@@ -147,8 +147,9 @@ fn a_large_batch_is_split_into_bounded_transactions() {
         .collect::<Vec<_>>();
     // 同批再掺入等量流式帧：帧也要计入单事务预算，否则「帧多行少」的批没有上界。
     events.extend((0..ROWS).map(streaming_event));
-    // 这一批的载荷远小于一个字节预算，切片数只由行数与帧数决定。
-    let expected = ROWS
+    // 这一批的载荷远小于一个字节预算，切片数只由行数与帧数决定：
+    // 每条独立 `turn_metrics` 同时产出 1 行 `turn_activity` 与 1 行 `session_metrics` 写入。
+    let expected = (ROWS * 2)
         .div_ceil(MAX_ROWS_PER_WRITE_TX)
         .max(events.len().div_ceil(MAX_FRAMES_PER_WRITE_TX));
     assert!(expected > 1, "构造的批必须真的触发切片，实际 {expected} 片");
@@ -202,7 +203,8 @@ fn a_failing_slice_keeps_the_watermark_behind() {
         .collect::<Vec<_>>();
     // 作业帧排在最后：它落在最后一个切片，正好验证「最后一片失败则水位不推」。
     events.push(overflowing_job_event());
-    let expected = ROWS
+    // 每条独立 `turn_metrics` 同时产出 1 行 `turn_activity` 与 1 行 `session_metrics` 写入。
+    let expected = (ROWS * 2)
         .div_ceil(MAX_ROWS_PER_WRITE_TX)
         .max(events.len().div_ceil(MAX_FRAMES_PER_WRITE_TX));
     assert!(expected > 1, "构造的批必须真的触发切片");

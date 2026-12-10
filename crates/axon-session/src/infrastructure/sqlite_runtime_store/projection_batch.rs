@@ -129,7 +129,7 @@ pub(super) fn apply(
     origin_channel: Option<&str>,
     now_ms: u64,
 ) -> Result<(), RuntimeStoreError> {
-    let prepared = prepare(store, session_id, events, now_ms)?;
+    let prepared = prepare(store, session_id, start_sequence, events, now_ms)?;
     let context = WriteContext {
         store,
         session_id,
@@ -154,10 +154,11 @@ pub(super) fn apply(
 fn prepare(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
+    start_sequence: u64,
     events: &[(String, String)],
     now_ms: u64,
 ) -> Result<PreparedBatch, RuntimeStoreError> {
-    let activities = prepare_turn_activities(store, session_id, events, now_ms)?;
+    let activities = prepare_turn_activities(store, session_id, start_sequence, events, now_ms)?;
     let mut metrics = Vec::new();
     for (event_type, payload_json) in events {
         if event_type != TURN_METRICS_EVENT {

@@ -126,7 +126,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   );
 
   const { contextSnapshot, evidence } = useConversationObservations(
-    selection?.sessionId ?? null,
+    selection?.draft === true ? null : (selection?.sessionId ?? null),
     conversation.working,
     conversation.state.turns.length,
     effectiveModel.contextWindow,

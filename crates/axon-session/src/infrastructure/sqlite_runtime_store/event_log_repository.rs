@@ -12,7 +12,7 @@ use super::SqliteRuntimeStore;
 use super::helpers::i64_value;
 use super::helpers::storage;
 use crate::domain::runtime::{DaemonHostRecord, SessionEventRecord};
-use crate::ports::RuntimeStoreError;
+use crate::ports::{CompactedInteractionTail, EventLogStore, RuntimeStore as _, RuntimeStoreError};
 use axon_domain::{DaemonSessionId, InteractionId};
 
 /// 事件面写入失败的观测、水位补偿与有界重试。
@@ -199,9 +199,18 @@ pub(super) fn interaction_tail_window(
         return Ok(Vec::new());
     }
     let keep = usize::try_from(limit).unwrap_or(usize::MAX);
-    // 尾窗同样从尾部倒推：凑够该交互的条数就停，且按交互指纹跳过别条交互的帧。
-    let records = axon_eventlog::read_interaction_tail(&path, interaction_id.as_str(), keep)
-        .map_err(log_error)?;
+    // 尾窗结合 `turn_activity.(first_seq, last_seq)` 跳过早于该轮的历史跨交互帧。
+    let seq_bounds = store
+        .turn_activity_seq_bounds(session_id.as_str(), interaction_id.as_str())
+        .ok()
+        .flatten();
+    let records = axon_eventlog::read_interaction_tail_bounded(
+        &path,
+        interaction_id.as_str(),
+        keep,
+        seq_bounds,
+    )
+    .map_err(log_error)?;
     let records = super::event_body_tiering::hydrate_archived_records(
         store,
         session_id,
@@ -212,6 +221,150 @@ pub(super) fn interaction_tail_window(
         .iter()
         .map(|record| from_runtime_record(session_id, record))
         .collect())
+}
+
+/// 读取某条 Interaction 自身的压缩尾窗帧：倒序边读边折叠连续冗余 `usageUpdate`。
+pub(super) fn interaction_tail_window_compacted(
+    store: &SqliteRuntimeStore,
+    session_id: &DaemonSessionId,
+    interaction_id: &InteractionId,
+    limit: u32,
+) -> Result<CompactedInteractionTail, RuntimeStoreError> {
+    let path = store.event_log(session_id).path();
+    if !path.exists() {
+        return Ok(CompactedInteractionTail::default());
+    }
+    let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+    let seq_bounds = store
+        .turn_activity_seq_bounds(session_id.as_str(), interaction_id.as_str())
+        .ok()
+        .flatten();
+    let compacted = axon_eventlog::read_interaction_tail_compacted_bounded(
+        &path,
+        interaction_id.as_str(),
+        keep,
+        seq_bounds,
+    )
+    .map_err(log_error)?;
+    let records = super::event_body_tiering::hydrate_archived_records(
+        store,
+        session_id,
+        interaction_id.as_str(),
+        compacted.records,
+    );
+    Ok(CompactedInteractionTail {
+        records: records
+            .iter()
+            .map(|record| from_runtime_record(session_id, record))
+            .collect(),
+        has_earlier: compacted.has_earlier,
+    })
+}
+
+impl EventLogStore for SqliteRuntimeStore {
+    fn append_event(
+        &self,
+        session_id: &DaemonSessionId,
+        host: &DaemonHostRecord,
+        event_type: &str,
+        payload_json: &str,
+        now_ms: u64,
+    ) -> Result<SessionEventRecord, RuntimeStoreError> {
+        let batch = [(event_type.to_owned(), payload_json.to_owned())];
+        let session_kind = self.get_session(session_id)?.kind;
+        <Self as EventLogStore>::ensure_session_level_events(session_id, session_kind, &batch)?;
+        let mut records = append_events(self, session_id, host, &batch, now_ms, None)?;
+        records
+            .pop()
+            .ok_or_else(|| RuntimeStoreError::Storage("事件未写入".to_owned()))
+    }
+
+    fn append_events(
+        &self,
+        session_id: &DaemonSessionId,
+        host: &DaemonHostRecord,
+        events: &[(String, String)],
+        now_ms: u64,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        let session_kind = self.get_session(session_id)?.kind;
+        <Self as EventLogStore>::ensure_session_level_events(session_id, session_kind, events)?;
+        append_events(self, session_id, host, events, now_ms, None)
+    }
+
+    fn append_interaction_events(
+        &self,
+        session_id: &DaemonSessionId,
+        host: &DaemonHostRecord,
+        interaction_id: &InteractionId,
+        lease_token: &str,
+        events: &[(String, String)],
+        now_ms: u64,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        append_events(
+            self,
+            session_id,
+            host,
+            events,
+            now_ms,
+            Some((interaction_id, lease_token)),
+        )
+    }
+
+    fn append_attributed_events(
+        &self,
+        session_id: &DaemonSessionId,
+        host: &DaemonHostRecord,
+        interaction_id: &InteractionId,
+        events: &[(String, String)],
+        now_ms: u64,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        append_attributed_events(self, session_id, host, interaction_id, events, now_ms)
+    }
+
+    fn replay_events(
+        &self,
+        session_id: &DaemonSessionId,
+        after_sequence: u64,
+        limit: u32,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        replay_events(self, session_id, after_sequence, limit)
+    }
+
+    fn replay_interaction_events(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &InteractionId,
+        after_sequence: u64,
+        limit: u32,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        replay_interaction_events(self, session_id, interaction_id, after_sequence, limit)
+    }
+
+    fn interaction_tail_window(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &InteractionId,
+        limit: u32,
+    ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
+        interaction_tail_window(self, session_id, interaction_id, limit)
+    }
+
+    fn interaction_tail_window_compacted(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &InteractionId,
+        limit: u32,
+    ) -> Result<CompactedInteractionTail, RuntimeStoreError> {
+        interaction_tail_window_compacted(self, session_id, interaction_id, limit)
+    }
+
+    fn latest_turn_metrics(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_ids: &[InteractionId],
+    ) -> Result<Vec<(String, axon_eventlog::TurnMetrics)>, RuntimeStoreError> {
+        latest_turn_metrics(self, session_id, interaction_ids)
+    }
 }
 
 /// 事件面真正落盘的末条序号与 generation；日志不存在或没有完整帧时返回 `None`。

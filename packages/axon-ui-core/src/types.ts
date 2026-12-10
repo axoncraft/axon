@@ -581,6 +581,8 @@ export interface SessionInteractions {
   effectiveModel?: import('./conversation/viewConfig').SessionEffectiveModel | null;
   /** 最近一次记忆反思的提示文本；该会话还没有记忆动作时为 null。 */
   reflectionNotice?: string | null;
+  /** 首页可选内联的最新一轮尾页；命中且标识一致时首屏免去二次 `/events?tail=1` 往返。 */
+  latestTailPage?: import('./ipc').HistoryPage | null;
 }
 
 /** 中断回执。 */

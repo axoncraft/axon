@@ -119,7 +119,7 @@ pub use session_event_body_archive::{
     SESSION_EVENT_BODY_ARCHIVED_TYPE, body_archive_path, body_archive_ref, read_body_archive,
 };
 pub use sqlite_runtime_store::{
-    CONTROL_DATABASE_FILE_NAME, EventBodyTieringPlan, EventBodyTieringReport,
+    CONTROL_DATABASE_FILE_NAME, EventBodyTieringPlan, EventBodyTieringReport, EventLogRepackReport,
     SESSION_EVENT_ARCHIVE_SUBDIR, SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES,
     SESSION_EVENT_MISSING_ARCHIVE_TYPE, SqliteRuntimeStore, ThreadTurnFacts, TurnActivity,
     WalCheckpoint, conclusive_work_items_without_terminal_kind_sql, message_is_transient_busy,
@@ -138,3 +138,4 @@ mod thread_index_tests;
 pub use sqlite_runtime_store::session_facts_projection::{
     SessionJobFact, SessionPlanFact, SessionPlanStepFact, plan_fact_of,
 };
+pub use sqlite_runtime_store::session_facts_repository::SessionFactsSnapshot;

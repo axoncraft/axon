@@ -142,6 +142,7 @@ pub(crate) fn store(
         file.sync_data()?;
     }
     std::fs::rename(&temporary, &path)?;
+    crate::index::invalidate(log_path);
     Ok(())
 }
 

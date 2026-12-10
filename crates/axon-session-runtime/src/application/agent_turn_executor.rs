@@ -204,8 +204,9 @@ impl<R: ProviderTurnRunner> AgentTurnExecutor<R> {
         .to_string();
         /*
          * 成功轮次的终态由执行器自己组装，sink 收不到这条 `turn_completed`，因此这里
-         * 主动把工具名补上：投影据此直接落库，不必回扫本轮事件日志。清单为空（没有
-         * 工具调用，或执行器没接 sink）时保持原载荷不变。
+         * 主动把工具名补上：投影据此直接落库，不必回扫本轮事件日志。清单为空时写空数组，
+         * 把「确实没有工具」这件事显式告诉投影；没接 sink 时拿不到清单，保持缺键，
+         * 由投影回扫兜底。
          */
         if let Some(sink) = sink {
             response_payload = with_tool_names(response_payload, sink.tool_names());
@@ -327,14 +328,13 @@ fn remote_control_response(preview: &str, _session_id: &str) -> String {
     }
 }
 
-/// 把工具名注入终态载荷；空清单或载荷不可解析时原样返回。
+/// 把工具名注入终态载荷；空清单也写成空数组，载荷不可解析时原样返回。
 ///
 /// 成功轮次的终态由执行器自己组装、不经过 sink 的分派路径，工具名因此要在这里补。
-/// 投影读到 `toolNames` 就直接落库，读不到才回扫事件日志。
+/// 逐轮事实投影靠这个键**是否存在**区分两种情况：「本轮确实没有调用工具」与「老记录
+/// 缺该字段」。零工具轮若省略该键，投影只能回扫本轮最多 4000 帧事件日志才能确认没有
+/// 工具，每个零工具轮都要付一次整轮解压，因此这里始终写入数组。
 fn with_tool_names(payload_json: String, names: Vec<String>) -> String {
-    if names.is_empty() {
-        return payload_json;
-    }
     let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&payload_json) else {
         return payload_json;
     };

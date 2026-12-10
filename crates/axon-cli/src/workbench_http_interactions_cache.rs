@@ -17,9 +17,9 @@
 //! - 运行中的会话不入库。它每落一批事件就换一次键，存进去的条目活不过一次重建，却会把
 //!   同根空闲会话的页挤出去；而「切回刚看过的会话」命中的正是那些空闲页。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use super::runtime_store;
 
@@ -34,17 +34,18 @@ const MAX_ENTRIES: usize = 256;
 /// 缓存载荷总字节上限；单页载荷正常在几百 KB 量级。
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// 一条缓存键：数据根、会话、事件水位、交互条数、三张投影/派生表的更新时间、
-/// 页大小与翻页档。
+/// 一条缓存键：数据根、会话、事件水位、交互条数、投影与派生表的更新时间、
+/// 页大小、翻页档与是否内联最新一轮尾页。
 ///
 /// 水位与条数只证明「事件写了没有」，而派生事实是在水位提交之后才写的：逐轮答案落在
 /// `turn_activity`、累计读数落在 `session_metrics`，没有指标事件的轮次用时兜底读
-/// `work_item_history`。把这三样一起放进键，缓存才覆盖得住「事件已经落定、派生事实
-/// 随后补齐」的那一段。
+/// `work_item_history`。模型别名与能力位来自 `sessions`，计划与作业来自
+/// `projection_state` 之后的投影，反思提示与强度来自 `thread_turn_facts`。这些事实都
+/// 可能在无新事件时单独刷新，因此连同各自的更新时间一起放进键。
 ///
 /// 数据根必须进键：同一进程里 `serve` 与 daemon 可能指向不同运行态目录，测试也是
 /// 各自一个临时根；漏掉它会把 A 根的一页发给 B 根。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
     root: PathBuf,
     session_id: String,
@@ -53,43 +54,172 @@ struct CacheKey {
     activity_updated_ms: u64,
     metrics_updated_ms: u64,
     work_items_updated_ms: u64,
+    session_updated_ms: u64,
+    projection_updated_ms: u64,
+    thread_facts_updated_ms: u64,
     limit: u32,
     brief: bool,
+    include_latest_tail: bool,
 }
 
-/// 进程内索引页缓存。
+/// 并发合流键（Singleflight）：包含完整新鲜度坐标，确保只合并命中同一数据快照的并发请求，
+/// 绝不把更新后的新请求错误合流到旧水位构建上。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SingleflightKey {
+    Snapshot {
+        key: CacheKey,
+        running: bool,
+    },
+    Unindexed {
+        root: PathBuf,
+        session_id: String,
+        limit: u32,
+        brief: bool,
+        include_latest_tail: bool,
+    },
+}
+
+/// 单个合流槽位：领导者完成或异常退出时通过条件变量唤醒所有等待者。
+struct FlightSlot {
+    result: Mutex<Option<Result<Arc<Vec<u8>>, String>>>,
+    ready: Condvar,
+}
+
+impl FlightSlot {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn publish(&self, outcome: Result<Arc<Vec<u8>>, String>) {
+        let mut guard = self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_some() {
+            return;
+        }
+        *guard = Some(outcome);
+        drop(guard);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> Result<Arc<Vec<u8>>, String> {
+        let mut guard = self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(outcome) = guard.as_ref() {
+                return outcome.clone();
+            }
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// 确保领导者 panic 时也能移除在途键并唤醒全部等待者，避免任何死锁。
+struct FlightGuard {
+    key: SingleflightKey,
+    slot: Arc<FlightSlot>,
+    disarmed: bool,
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let mut map = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&self.key);
+        drop(map);
+        self.slot
+            .publish(Err("索引页合流构建被异常中断".to_owned()));
+    }
+}
+
+/// 进程内索引页预序列化字节缓存。
 #[derive(Default)]
 struct Cache {
     /// 最近的条目在前；命中时移到最前，淘汰从尾部开始。
-    entries: VecDeque<(CacheKey, Arc<serde_json::Value>, usize)>,
+    entries: VecDeque<(CacheKey, Arc<Vec<u8>>, usize)>,
     bytes: usize,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
+static IN_FLIGHT: LazyLock<Mutex<HashMap<SingleflightKey, Arc<FlightSlot>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// 新鲜度探测失败只在第一次留痕。
 static FRESHNESS_WARNED: std::sync::Once = std::sync::Once::new();
 
-/// 命中就整页返回，未命中则调用 `build` 组装并入库。
+/// 在 Singleflight 合流下执行一次构建：并发同键请求共享同一份预序列化 JSON 字节。
+fn run_singleflight<F>(key: SingleflightKey, work: F) -> Result<Arc<Vec<u8>>, String>
+where
+    F: FnOnce() -> Result<Arc<Vec<u8>>, String>,
+{
+    let (slot, is_leader) = {
+        let mut map = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = map.get(&key) {
+            (Arc::clone(existing), false)
+        } else {
+            let fresh = Arc::new(FlightSlot::new());
+            map.insert(key.clone(), Arc::clone(&fresh));
+            (fresh, true)
+        }
+    };
+    if !is_leader {
+        return slot.wait();
+    }
+    let mut guard = FlightGuard {
+        key: key.clone(),
+        slot: Arc::clone(&slot),
+        disarmed: false,
+    };
+    let outcome = work();
+    {
+        let mut map = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&key);
+    }
+    slot.publish(outcome.clone());
+    guard.disarmed = true;
+    outcome
+}
+
+/// 命中就直接返回预序列化 JSON 字节，未命中则经 Singleflight 合流组装并入库。
 ///
-/// 会话行不存在时一是取不到水位、二是载荷本身仍可读（能力块为 null），此时直接组装、
-/// 不入缓存：没有水位就没有失效依据，宁可每次重算也不发旧页。
-pub(super) fn cached_page<F>(
+/// 相比缓存 `serde_json::Value`，热路径零树克隆、零二次序列化。
+pub(super) fn cached_page_bytes<F>(
     axon_root: &Path,
     session_id: &str,
     limit: u32,
     brief: bool,
+    include_latest_tail: bool,
     build: F,
-) -> Result<serde_json::Value, String>
+) -> Result<Arc<Vec<u8>>, String>
 where
     F: FnOnce() -> Result<serde_json::Value, String>,
 {
     let Some(freshness) = freshness(axon_root, session_id) else {
-        return build();
+        let sf_key = SingleflightKey::Unindexed {
+            root: axon_root.to_path_buf(),
+            session_id: session_id.to_owned(),
+            limit,
+            brief,
+            include_latest_tail,
+        };
+        return run_singleflight(sf_key, || serialize_payload(build()?));
     };
-    // 运行中的会话每批事件都会换键，入库条目活不过一次重建，却会挤掉同根空闲会话的页。
-    if !freshness.cacheable() {
-        return build();
-    }
     let key = CacheKey {
         root: axon_root.to_path_buf(),
         session_id: session_id.to_owned(),
@@ -98,25 +228,53 @@ where
         activity_updated_ms: freshness.activity_updated_ms,
         metrics_updated_ms: freshness.metrics_updated_ms,
         work_items_updated_ms: freshness.work_items_updated_ms,
+        session_updated_ms: freshness.session_updated_ms,
+        projection_updated_ms: freshness.projection_updated_ms,
+        thread_facts_updated_ms: freshness.thread_facts_updated_ms,
         limit,
         brief,
+        include_latest_tail,
     };
-    if let Some(payload) = lookup(&key) {
-        return Ok(payload);
+    let sf_key = SingleflightKey::Snapshot {
+        key: key.clone(),
+        running: freshness.running,
+    };
+    // 运行中的会话不入空闲 LRU，但同一水位快照上的并发请求仍经 Singleflight 合流。
+    if !freshness.cacheable() {
+        return run_singleflight(sf_key, || serialize_payload(build()?));
     }
-    let payload = build()?;
-    store(&key, &payload);
-    Ok(payload)
+    if let Some(bytes) = lookup(&key) {
+        return Ok(bytes);
+    }
+    run_singleflight(sf_key, || {
+        if let Some(bytes) = lookup(&key) {
+            return Ok(bytes);
+        }
+        let bytes = serialize_payload(build()?)?;
+        store(&key, Arc::clone(&bytes));
+        Ok(bytes)
+    })
+}
+
+fn serialize_payload(payload: serde_json::Value) -> Result<Arc<Vec<u8>>, String> {
+    serde_json::to_vec(&payload)
+        .map(Arc::new)
+        .map_err(|error| format!("索引页序列化失败：{error}"))
 }
 
 /// 这条会话当前的新鲜度键；会话行不存在时为 `None`。
 ///
-/// 四层事实合起来才够：事件水位（有没有新事件）、交互条数（有没有新入站行）、
-/// `turn_activity` 与 `session_metrics` 的更新时间（答案与读数补齐了没有），以及
-/// `work_item_history` 的更新时间（没有指标事件的老记录靠它给出轮次用时）。
+/// 六层事实合起来才够：事件水位（有没有新事件）、交互条数（有没有新入站行）、
+/// `turn_activity` 与 `session_metrics` 的更新时间（答案与读数补齐了没有）、
+/// `work_item_history` 的更新时间（没有指标事件的老记录靠它给出轮次用时），以及
+/// `sessions`、`projection_state`、`thread_turn_facts` 的更新时间（改名、换模型、
+/// 投影重建与轮后治理都可能在无新事件时改变页面内容）。
 fn freshness(axon_root: &Path, session_id: &str) -> Option<Freshness> {
+    use axon_session::RuntimeStore as _;
     use rusqlite::OptionalExtension as _;
-    let row = runtime_store(axon_root)
+    let store = runtime_store(axon_root);
+    store.initialize().ok()?;
+    let row = store
         .with_snapshot_connection(|connection| {
             connection
                 .query_row(
@@ -128,8 +286,14 @@ fn freshness(axon_root: &Path, session_id: &str) -> Option<Freshness> {
                                        WHERE m.session_id = s.session_id), 0),
                             COALESCE((SELECT MAX(h.updated_at_ms) FROM work_item_history AS h
                                        WHERE h.session_id = s.session_id), 0),
+                            s.updated_at_ms,
+                            COALESCE(p.updated_at_ms, 0),
+                            COALESCE((SELECT MAX(t.updated_at_ms) FROM thread_turn_facts AS t
+                                       WHERE t.thread_id = s.current_run_id), 0),
                             s.status
-                       FROM sessions AS s WHERE s.session_id = ?1",
+                       FROM sessions AS s
+                       LEFT JOIN projection_state AS p ON p.session_id = s.session_id
+                      WHERE s.session_id = ?1",
                     [session_id],
                     |row| {
                         Ok((
@@ -138,7 +302,10 @@ fn freshness(axon_root: &Path, session_id: &str) -> Option<Freshness> {
                             row.get::<_, i64>(2)?,
                             row.get::<_, i64>(3)?,
                             row.get::<_, i64>(4)?,
-                            row.get::<_, String>(5)?,
+                            row.get::<_, i64>(5)?,
+                            row.get::<_, i64>(6)?,
+                            row.get::<_, i64>(7)?,
+                            row.get::<_, String>(8)?,
                         ))
                     },
                 )
@@ -166,7 +333,10 @@ fn freshness(axon_root: &Path, session_id: &str) -> Option<Freshness> {
         activity_updated_ms: u64::try_from(row.2).unwrap_or(0),
         metrics_updated_ms: u64::try_from(row.3).unwrap_or(0),
         work_items_updated_ms: u64::try_from(row.4).unwrap_or(0),
-        running: row.5 == "running",
+        session_updated_ms: u64::try_from(row.5).unwrap_or(0),
+        projection_updated_ms: u64::try_from(row.6).unwrap_or(0),
+        thread_facts_updated_ms: u64::try_from(row.7).unwrap_or(0),
+        running: row.8 == "running",
     })
 }
 
@@ -177,6 +347,9 @@ struct Freshness {
     activity_updated_ms: u64,
     metrics_updated_ms: u64,
     work_items_updated_ms: u64,
+    session_updated_ms: u64,
+    projection_updated_ms: u64,
+    thread_facts_updated_ms: u64,
     running: bool,
 }
 
@@ -187,8 +360,8 @@ impl Freshness {
     }
 }
 
-/// 命中则返回整页并把条目提到最前。
-fn lookup(key: &CacheKey) -> Option<serde_json::Value> {
+/// 命中则返回预序列化 JSON 字节并把条目提到最前。
+fn lookup(key: &CacheKey) -> Option<Arc<Vec<u8>>> {
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -197,14 +370,14 @@ fn lookup(key: &CacheKey) -> Option<serde_json::Value> {
         .iter()
         .position(|(candidate, _, _)| candidate == key)?;
     let entry = cache.entries.remove(position)?;
-    let payload = Arc::clone(&entry.1);
+    let bytes = Arc::clone(&entry.1);
     cache.entries.push_front(entry);
-    Some((*payload).clone())
+    Some(bytes)
 }
 
-/// 写入一条载荷；超出条数或字节上限时从最旧开始淘汰。
-fn store(key: &CacheKey, payload: &serde_json::Value) {
-    let size = serde_json::to_vec(payload).map_or(0, |bytes| bytes.len());
+/// 写入一条预序列化载荷；超出条数或字节上限时从最旧开始淘汰。
+fn store(key: &CacheKey, bytes: Arc<Vec<u8>>) {
+    let size = bytes.len();
     if size == 0 || size > MAX_BYTES {
         return;
     }
@@ -219,9 +392,7 @@ fn store(key: &CacheKey, payload: &serde_json::Value) {
     {
         cache.bytes = cache.bytes.saturating_sub(stale);
     }
-    cache
-        .entries
-        .push_front((key.clone(), Arc::new(payload.clone()), size));
+    cache.entries.push_front((key.clone(), bytes, size));
     cache.bytes = cache.bytes.saturating_add(size);
     // 同一数据根只留最近的若干会话：从最旧（尾部）开始删本根多出来的条目。
     let mut seen_same_root = 0usize;
@@ -260,23 +431,35 @@ mod tests {
             activity_updated_ms: 0,
             metrics_updated_ms: 0,
             work_items_updated_ms: 0,
+            session_updated_ms: 0,
+            projection_updated_ms: 0,
+            thread_facts_updated_ms: 0,
             limit: 200,
             brief: false,
+            include_latest_tail: false,
         }
+    }
+
+    fn store_json(key: &CacheKey, value: &serde_json::Value) {
+        store(key, Arc::new(serde_json::to_vec(value).expect("序列化")));
+    }
+
+    fn lookup_json(key: &CacheKey) -> Option<serde_json::Value> {
+        lookup(key).and_then(|bytes| serde_json::from_slice(&bytes).ok())
     }
 
     #[test]
     fn lookup_returns_the_stored_payload_for_the_same_key() {
         let key = key("/root-hit", "session-cache-hit", 7, 3);
-        store(&key, &serde_json::json!({ "interactions": [1, 2] }));
-        let hit = lookup(&key).expect("同键必须命中");
+        store_json(&key, &serde_json::json!({ "interactions": [1, 2] }));
+        let hit = lookup_json(&key).expect("同键必须命中");
         assert_eq!(hit["interactions"][1], 2);
     }
 
     #[test]
     fn a_moving_watermark_or_row_count_misses_the_cache() {
         let stored = key("/root-move", "session-cache-invalidate", 7, 3);
-        store(&stored, &serde_json::json!({ "value": "old" }));
+        store_json(&stored, &serde_json::json!({ "value": "old" }));
         assert!(
             lookup(&key("/root-move", "session-cache-invalidate", 8, 3)).is_none(),
             "事件水位前进后必须失效"
@@ -292,7 +475,7 @@ mod tests {
     #[test]
     fn derived_facts_invalidate_without_an_event() {
         let stored = key("/root-derived", "session-cache-derived", 7, 3);
-        store(&stored, &serde_json::json!({ "value": "old" }));
+        store_json(&stored, &serde_json::json!({ "value": "old" }));
         let mut activity = stored.clone();
         activity.activity_updated_ms = 42;
         assert!(lookup(&activity).is_none(), "逐轮答案补齐后必须失效");
@@ -305,6 +488,21 @@ mod tests {
             lookup(&work_items).is_none(),
             "工作项终态写入后必须失效，否则轮次用时会被缓存成「没有」"
         );
+        let mut session = stored.clone();
+        session.session_updated_ms = 45;
+        assert!(lookup(&session).is_none(), "会话行改名或换模型后必须失效");
+        let mut projection = stored.clone();
+        projection.projection_updated_ms = 46;
+        assert!(
+            lookup(&projection).is_none(),
+            "投影重建后计划或作业刷新必须失效"
+        );
+        let mut thread = stored.clone();
+        thread.thread_facts_updated_ms = 47;
+        assert!(
+            lookup(&thread).is_none(),
+            "轮后治理补写反思提示或模型别名后必须失效"
+        );
         assert!(lookup(&stored).is_some(), "原键仍然命中");
     }
 
@@ -315,12 +513,12 @@ mod tests {
     #[test]
     fn a_new_watermark_replaces_the_previous_page_of_the_same_session() {
         let first = key("/root-slot", "session-slot", 7, 3);
-        store(&first, &serde_json::json!({ "value": "old" }));
+        store_json(&first, &serde_json::json!({ "value": "old" }));
         let second = key("/root-slot", "session-slot", 8, 3);
-        store(&second, &serde_json::json!({ "value": "new" }));
+        store_json(&second, &serde_json::json!({ "value": "new" }));
         assert!(lookup(&first).is_none(), "同一会话的旧页必须被最新页顶掉");
         assert_eq!(
-            lookup(&second).expect("最新页必须命中")["value"],
+            lookup_json(&second).expect("最新页必须命中")["value"],
             "new",
             "最新页的内容必须可读回"
         );
@@ -344,6 +542,9 @@ mod tests {
             activity_updated_ms: 0,
             metrics_updated_ms: 0,
             work_items_updated_ms: 0,
+            session_updated_ms: 0,
+            projection_updated_ms: 0,
+            thread_facts_updated_ms: 0,
             running: true,
         };
         assert!(!running.cacheable(), "运行中的会话不入缓存");
@@ -361,13 +562,13 @@ mod tests {
     #[test]
     fn an_active_session_cannot_evict_the_pages_of_idle_ones() {
         for session in ["session-idle-a", "session-idle-b"] {
-            store(
+            store_json(
                 &key("/root-multi", session, 10, 5),
                 &serde_json::json!({ "session": session }),
             );
         }
         for sequence in 11..31 {
-            store(
+            store_json(
                 &key("/root-multi", "session-active", sequence, 5),
                 &serde_json::json!({ "sequence": sequence }),
             );
@@ -394,7 +595,7 @@ mod tests {
     #[test]
     fn the_cache_stays_within_its_entry_bound() {
         for index in 0..(MAX_SESSIONS_PER_ROOT + 4) {
-            store(
+            store_json(
                 &key("/root-bound", &format!("session-bound-{index}"), 1, 1),
                 &serde_json::json!({ "index": index }),
             );
@@ -420,6 +621,42 @@ mod tests {
             cache.bytes <= MAX_BYTES,
             "字节上限必须生效，实际 {}",
             cache.bytes
+        );
+    }
+
+    #[test]
+    fn singleflight_coalesces_concurrent_cold_builds_into_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let calls = Arc::clone(&calls);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let key = SingleflightKey::Unindexed {
+                    root: PathBuf::from("/root-sf"),
+                    session_id: "session-sf-1".to_owned(),
+                    limit: 20,
+                    brief: false,
+                    include_latest_tail: false,
+                };
+                run_singleflight(key, || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    Ok(Arc::new(br#"{"coalesced":true}"#.to_vec()))
+                })
+            }));
+        }
+        for handle in handles {
+            let bytes = handle.join().expect("线程退出").expect("合流应成功");
+            assert_eq!(bytes.as_slice(), br#"{"coalesced":true}"#);
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "4 路并发同键冷请求必须合流为 1 次构建"
         );
     }
 }

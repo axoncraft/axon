@@ -48,7 +48,8 @@ pub(super) fn snapshot(tool_names: &Mutex<Vec<String>>) -> Vec<String> {
 /// 终态帧带上本轮工具名，供逐轮事实投影直接读取，不必回扫事件日志。
 ///
 /// 载荷仍是 JSON 对象，只多一个 `toolNames` 数组；旧读者忽略未知字段，新读者拿它
-/// 直接写投影。本轮没有工具调用时原样返回，不额外标注。
+/// 直接写投影。**没有工具调用时也必须写空数组**：投影靠这个键存不存在区分「本轮确实
+/// 零工具」与「老记录缺该字段」，缺键会让每个零工具轮回扫最多 4000 帧事件日志。
 pub(super) fn terminal_frame(
     tool_names: &Mutex<Vec<String>>,
     event: &RuntimeEvent,
@@ -57,9 +58,6 @@ pub(super) fn terminal_frame(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    if names.is_empty() {
-        return Ok(event.clone());
-    }
     let mut payload: serde_json::Value = serde_json::from_str(&event.payload_json)
         .map_err(|error| format!("解析终态载荷失败：{error}"))?;
     let serde_json::Value::Object(map) = &mut payload else {

@@ -97,16 +97,15 @@ impl InteractionQueryStore for SqliteRuntimeStore {
         limit: u32,
     ) -> Result<Vec<InteractionTurnHead>, InteractionStoreError> {
         self.initialize().map_err(runtime_error)?;
-        let connection = self.connection().map_err(runtime_error)?;
         let sql = format!(
             "SELECT i.interaction_id,{},i.received_at_ms {INBOX_STATE_JOIN} \
              WHERE i.session_id=?1 AND i.kind='user_input' \
              ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?2",
             inbox_state_expr()
         );
-        let mut statement = connection.prepare(&sql).map_err(storage_error)?;
-        let rows = statement
-            .query_map(params![session_id, i64::from(limit)], |row| {
+        self.with_snapshot_connection(|connection| {
+            let mut statement = connection.prepare(&sql)?;
+            let rows = statement.query_map(params![session_id, i64::from(limit)], |row| {
                 let interaction_id: String = row.get(0)?;
                 let raw_status: String = row.get(1)?;
                 let received_at_ms: i64 = row.get(2)?;
@@ -115,10 +114,10 @@ impl InteractionQueryStore for SqliteRuntimeStore {
                     status: parse_status(&raw_status)?,
                     received_at_ms: u64::try_from(received_at_ms).unwrap_or(0),
                 })
-            })
-            .map_err(storage_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage_error)
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(runtime_error)
     }
     fn sessions_with_transcripts(
         &self,
@@ -128,24 +127,21 @@ impl InteractionQueryStore for SqliteRuntimeStore {
             return Ok(std::collections::HashSet::new());
         }
         self.initialize().map_err(runtime_error)?;
-        let connection = self.connection().map_err(runtime_error)?;
         let placeholders = vec!["?"; session_ids.len()].join(",");
-        let mut statement = connection
-            .prepare(&format!(
+        self.with_snapshot_connection(|connection| {
+            let mut statement = connection.prepare(&format!(
                 "SELECT s.session_id FROM sessions AS s \
                  WHERE s.session_id IN ({placeholders}) \
                    AND (s.last_event_sequence > 0 \
                         OR EXISTS (SELECT 1 FROM inbox AS i WHERE i.session_id = s.session_id))"
-            ))
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map(
+            ))?;
+            let rows = statement.query_map(
                 rusqlite::params_from_iter(session_ids.iter().map(|id| id.as_str())),
                 |row| row.get::<_, String>(0),
-            )
-            .map_err(storage_error)?;
-        rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
-            .map_err(storage_error)
+            )?;
+            rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+        })
+        .map_err(runtime_error)
     }
 
     fn get_interaction(
@@ -153,15 +149,16 @@ impl InteractionQueryStore for SqliteRuntimeStore {
         interaction_id: &InteractionId,
     ) -> Result<Option<InteractionRecord>, InteractionStoreError> {
         self.initialize().map_err(runtime_error)?;
-        self.connection()
-            .map_err(runtime_error)?
-            .query_row(
-                &select_inbox("WHERE i.interaction_id=?1"),
-                params![interaction_id.as_str()],
-                read_record,
-            )
-            .optional()
-            .map_err(storage_error)
+        self.with_snapshot_connection(|connection| {
+            connection
+                .query_row(
+                    &select_inbox("WHERE i.interaction_id=?1"),
+                    params![interaction_id.as_str()],
+                    read_record,
+                )
+                .optional()
+        })
+        .map_err(runtime_error)
     }
 
     fn latest_external_interaction(
@@ -303,31 +300,78 @@ impl InteractionQueryStore for SqliteRuntimeStore {
             ));
         }
         self.initialize().map_err(runtime_error)?;
-        let connection = self.connection().map_err(runtime_error)?;
         // 游标为空取最近一页，给出游标取它之前一页；行值比较与排序同键，故不漏不重。
-        let mut statement = connection
-            .prepare(&select_inbox(
-                "WHERE i.session_id=?1 AND i.kind='user_input' \
-                 AND (?2 IS NULL OR (i.received_at_ms, i.interaction_id) < (?2, ?3)) \
-                 ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?4",
-            ))
-            .map_err(storage_error)?;
-        let mut records = statement
-            .query_map(
-                params![
-                    session_id,
-                    // SQLite 整数是 i64；毫秒时间戳远在其范围内，越界按最大值处理。
-                    before.map(|cursor| i64::try_from(cursor.received_at_ms).unwrap_or(i64::MAX)),
-                    before.map(|cursor| cursor.interaction_id.as_str()),
-                    limit
-                ],
-                read_record,
-            )
-            .map_err(storage_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage_error)?;
+        let mut records = self
+            .with_snapshot_connection(|connection| {
+                let mut statement = connection.prepare(&select_inbox(
+                    "WHERE i.session_id=?1 AND i.kind='user_input' \
+                     AND (?2 IS NULL OR (i.received_at_ms, i.interaction_id) < (?2, ?3)) \
+                     ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?4",
+                ))?;
+                let rows = statement.query_map(
+                    params![
+                        session_id,
+                        // SQLite 整数是 i64；毫秒时间戳远在其范围内，越界按最大值处理。
+                        before
+                            .map(|cursor| i64::try_from(cursor.received_at_ms).unwrap_or(i64::MAX)),
+                        before.map(|cursor| cursor.interaction_id.as_str()),
+                        limit
+                    ],
+                    read_record,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(runtime_error)?;
         records.reverse();
         Ok(records)
+    }
+}
+
+impl SqliteRuntimeStore {
+    /// 批量读取多条会话各自最新的一条轮次头（供子代理名册替代逐会话借还连接）。
+    ///
+    /// 每条会话仍走 `inbox_session_kind_recent` 上的索引点查、取一行即停，代价与会话
+    /// 历史长度无关；改用 `ROW_NUMBER() OVER (PARTITION BY session_id ...)` 会让每个
+    /// 会话都必须扫完自己的全部轮次，长会话子代理的名册因此退化成 O(轮次数)。
+    pub fn latest_interaction_turn_heads_batch(
+        &self,
+        session_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, Vec<InteractionTurnHead>>, InteractionStoreError>
+    {
+        let mut grouped = std::collections::HashMap::new();
+        if session_ids.is_empty() {
+            return Ok(grouped);
+        }
+        self.initialize().map_err(runtime_error)?;
+        self.with_snapshot_connection(|connection| {
+            let sql = format!(
+                "SELECT i.interaction_id,{},i.received_at_ms {INBOX_STATE_JOIN} \
+                 WHERE i.session_id=?1 AND i.kind='user_input' \
+                 ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1",
+                inbox_state_expr()
+            );
+            let mut statement = connection.prepare(&sql)?;
+            for session_id in session_ids {
+                let head = statement
+                    .query_row(params![*session_id], |row| {
+                        let interaction_id: String = row.get(0)?;
+                        let raw_status: String = row.get(1)?;
+                        let received_at_ms: i64 = row.get(2)?;
+                        Ok(InteractionTurnHead {
+                            interaction_id,
+                            status: parse_status(&raw_status)?,
+                            received_at_ms: u64::try_from(received_at_ms).unwrap_or(0),
+                        })
+                    })
+                    .optional()?;
+                if let Some(head) = head {
+                    grouped.insert((*session_id).to_owned(), vec![head]);
+                }
+            }
+            Ok(())
+        })
+        .map_err(runtime_error)?;
+        Ok(grouped)
     }
 }
 

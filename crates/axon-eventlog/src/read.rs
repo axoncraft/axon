@@ -6,7 +6,10 @@ use crate::error::EventLogError;
 use crate::format::{
     FrameSpan, HEADER_FRAME_INDEX, Header, decode_frame, scan_file_frames, scan_frames, step_frame,
 };
-use crate::index;
+use crate::index::{self, FrameIndexEntry};
+use crate::read_batch::{
+    CompactedTailRead, collect_compacted_interaction_tail, visit_spans_coalesced,
+};
 use crate::record::RuntimeEventRecord;
 
 /// 一次完整读取的结果。
@@ -88,10 +91,29 @@ pub fn read_after(
         return Ok(Vec::new());
     };
     let mut file = std::fs::File::open(path)?;
-    let start = index::load(path, len)
-        .and_then(|index| index.locate(after))
-        .map_or(0, |entry| entry.offset);
-    collect_after(&mut file, start, len, after, limit)
+    if let Some(index) = index::load_cached(path, len) {
+        let begin = index.locate(after).map_or(0, |entry| entry.offset);
+        let spans: Vec<FrameSpan> = index
+            .entries()
+            .iter()
+            .filter(|entry| entry.offset >= begin)
+            .filter_map(entry_span)
+            .collect();
+        let mut collected: Vec<RuntimeEventRecord> = Vec::with_capacity(limit.min(1024));
+        visit_spans_coalesced(&mut file, &spans, |_, plain| {
+            for record in decode_records(plain)? {
+                if record.sequence > after {
+                    collected.push(record);
+                    if collected.len() >= limit {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        })?;
+        return Ok(collected);
+    }
+    collect_after(&mut file, 0, len, after, limit)
 }
 
 /// 从 `start` 起顺序读取并收集序号大于 `after` 的事件。
@@ -147,7 +169,7 @@ pub fn index_is_fresh(path: &Path) -> bool {
     let Ok(Some(len)) = log_len(path) else {
         return false;
     };
-    index::load(path, len).is_some()
+    index::load_cached(path, len).is_some()
 }
 
 /// 从尾部倒推读取满足谓词的最后 `limit` 条事件，只解压必要的尾部帧。
@@ -166,82 +188,82 @@ where
         return Ok(Vec::new());
     };
     let mut file = std::fs::File::open(path)?;
-    let mut matched: Vec<RuntimeEventRecord> = Vec::new();
-    // 有索引时按条目倒着解压，连帧结构扫描都省掉。
-    if let Some(index) = index::load(path, len) {
-        for entry in index.entries().iter().rev() {
-            if matched.len() >= limit {
-                break;
+    let spans: Vec<FrameSpan> = if let Some(index) = index::load_cached(path, len) {
+        index
+            .entries()
+            .iter()
+            .rev()
+            .filter_map(entry_span)
+            .collect()
+    } else {
+        let scan = scan_file_frames(&mut file)?;
+        scan.frames
+            .iter()
+            .skip(HEADER_FRAME_INDEX + 1)
+            .rev()
+            .copied()
+            .collect()
+    };
+    let mut matched_rev: Vec<RuntimeEventRecord> = Vec::with_capacity(limit.min(1024));
+    visit_spans_coalesced(&mut file, &spans, |_, plain| {
+        for record in decode_records(plain)?.into_iter().rev() {
+            if predicate(&record) {
+                matched_rev.push(record);
+                if matched_rev.len() >= limit {
+                    return Ok(false);
+                }
             }
-            let (Ok(start), Ok(end)) =
-                (usize::try_from(entry.offset), usize::try_from(entry.end()))
-            else {
-                break;
-            };
-            let span = FrameSpan { start, end };
-            push_matches(
-                &mut matched,
-                frame_records(&mut file, &span)?,
-                &predicate,
-                limit,
-            );
         }
-        return Ok(matched);
-    }
-    let scan = scan_file_frames(&mut file)?;
-    let frames: Vec<FrameSpan> = scan
-        .frames
-        .iter()
-        .skip(HEADER_FRAME_INDEX + 1)
-        .copied()
-        .collect();
-    for span in frames.iter().rev() {
-        if matched.len() >= limit {
-            break;
-        }
-        push_matches(
-            &mut matched,
-            frame_records(&mut file, span)?,
-            &predicate,
-            limit,
-        );
-    }
-    Ok(matched)
+        Ok(true)
+    })?;
+    matched_rev.reverse();
+    Ok(matched_rev)
 }
 
-/// 把一帧里命中谓词的事件按原序并入 `matched`，保持尾部窗口语义。
-fn push_matches<F>(
-    matched: &mut Vec<RuntimeEventRecord>,
-    records: Vec<RuntimeEventRecord>,
-    predicate: &F,
-    limit: usize,
-) where
-    F: Fn(&RuntimeEventRecord) -> bool,
-{
-    let hits: Vec<RuntimeEventRecord> = records
-        .into_iter()
-        .filter(|record| predicate(record))
-        .collect();
-    for record in hits.into_iter().rev() {
-        matched.insert(0, record);
+/// 判定给定索引条目是否与 `[first_seq, last_seq]` 有交集。
+fn entry_overlaps_bounds(
+    entries: &[FrameIndexEntry],
+    pos: usize,
+    bounds: Option<(u64, u64)>,
+) -> bool {
+    let Some((first_seq, last_seq)) = bounds else {
+        return true;
+    };
+    if entries[pos].first_sequence > last_seq {
+        return false;
     }
-    if matched.len() > limit {
-        matched.drain(..matched.len() - limit);
+    if let Some(next) = entries.get(pos + 1)
+        && next.first_sequence <= first_seq
+    {
+        return false;
     }
+    true
+}
+
+fn entry_span(entry: &FrameIndexEntry) -> Option<FrameSpan> {
+    let start = usize::try_from(entry.offset).ok()?;
+    let end = usize::try_from(entry.end()).ok()?;
+    Some(FrameSpan { start, end })
 }
 
 /// 读取某条交互在 `after` 之后的至多 `limit` 条事件。
-///
-/// 索引条目带交互指纹，因此只解压「可能属于这条交互」的帧（指纹相同，或跨交互帧
-/// 这种保守候选），不必为了一条交互把整段会话的帧全解一遍。指纹只是粗筛：命中后
-/// 仍逐条比对 `interaction_id`，碰撞只会多解压一帧，不会返回别条交互的记录。
-///
-/// 没有索引（旧日志、索引落后）时退化为单趟顺序解压加逐条过滤。
 pub fn read_interaction_after(
     path: &Path,
     interaction_id: &str,
     after: u64,
     limit: usize,
+) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
+    read_interaction_after_bounded(path, interaction_id, after, limit, None)
+}
+
+/// 带可选序号边界的交互正向读取：结合 `turn_activity.(first_seq, last_seq)` 仅裁剪边界外的
+/// 无归属跨交互帧（`interaction_tag == 0`），命中目标指纹的带标签帧绝不被裁剪。
+pub fn read_interaction_after_bounded(
+    path: &Path,
+    interaction_id: &str,
+    after: u64,
+    limit: usize,
+    seq_bounds: Option<(u64, u64)>,
 ) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
     if limit == 0 {
         return Ok(Vec::new());
@@ -252,31 +274,32 @@ pub fn read_interaction_after(
     let mut file = std::fs::File::open(path)?;
     let tag = index::interaction_tag(Some(interaction_id));
     let mut collected: Vec<RuntimeEventRecord> = Vec::with_capacity(limit.min(1024));
-    if let Some(index) = index::load(path, len) {
-        // 起点帧之后的条目才可能包含序号大于 `after` 的记录。
+    if let Some(index) = index::load_cached(path, len) {
         let begin = index.locate(after).map_or(0, |entry| entry.offset);
-        for entry in index.entries() {
-            if collected.len() >= limit {
-                break;
-            }
-            if entry.offset < begin || !entry.may_hold(tag) {
-                continue;
-            }
-            let (Ok(start), Ok(end)) =
-                (usize::try_from(entry.offset), usize::try_from(entry.end()))
-            else {
-                break;
-            };
-            for record in frame_records(&mut file, &FrameSpan { start, end })? {
+        let entries = index.entries();
+        let spans: Vec<FrameSpan> = entries
+            .iter()
+            .enumerate()
+            .filter(|(pos, entry)| {
+                entry.offset >= begin
+                    && ((tag != 0 && entry.interaction_tag == tag)
+                        || (entry.interaction_tag == 0
+                            && entry_overlaps_bounds(entries, *pos, seq_bounds)))
+            })
+            .filter_map(|(_, entry)| entry_span(entry))
+            .collect();
+        visit_spans_coalesced(&mut file, &spans, |_, plain| {
+            for record in decode_records(plain)? {
                 if record.sequence <= after || !record_belongs_to(&record, interaction_id) {
                     continue;
                 }
                 collected.push(record);
                 if collected.len() >= limit {
-                    break;
+                    return Ok(false);
                 }
             }
-        }
+            Ok(true)
+        })?;
         return Ok(collected);
     }
     let total = usize::try_from(len).unwrap_or(usize::MAX);
@@ -310,6 +333,49 @@ pub fn read_interaction_tail(
     interaction_id: &str,
     limit: usize,
 ) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
+    read_interaction_tail_bounded(path, interaction_id, limit, None)
+}
+
+fn interaction_tail_spans(
+    path: &Path,
+    len: u64,
+    file: &mut std::fs::File,
+    interaction_id: &str,
+    seq_bounds: Option<(u64, u64)>,
+) -> Result<Vec<FrameSpan>, EventLogError> {
+    let tag = index::interaction_tag(Some(interaction_id));
+    if let Some(index) = index::load_cached(path, len) {
+        let entries = index.entries();
+        return Ok(entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(pos, entry)| {
+                (tag != 0 && entry.interaction_tag == tag)
+                    || (entry.interaction_tag == 0
+                        && entry_overlaps_bounds(entries, *pos, seq_bounds))
+            })
+            .filter_map(|(_, entry)| entry_span(entry))
+            .collect());
+    }
+    let scan = scan_file_frames(file)?;
+    Ok(scan
+        .frames
+        .iter()
+        .skip(HEADER_FRAME_INDEX + 1)
+        .rev()
+        .copied()
+        .collect())
+}
+
+/// 带可选序号边界的交互尾窗读取：结合 `turn_activity.(first_seq, last_seq)` 仅裁剪边界外的
+/// 无归属跨交互帧（`interaction_tag == 0`），命中目标指纹的带标签帧绝不被裁剪。
+pub fn read_interaction_tail_bounded(
+    path: &Path,
+    interaction_id: &str,
+    limit: usize,
+    seq_bounds: Option<(u64, u64)>,
+) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -317,41 +383,50 @@ pub fn read_interaction_tail(
         return Ok(Vec::new());
     };
     let mut file = std::fs::File::open(path)?;
-    let tag = index::interaction_tag(Some(interaction_id));
-    let mut matched: Vec<RuntimeEventRecord> = Vec::new();
-    if let Some(index) = index::load(path, len) {
-        for entry in index.entries().iter().rev() {
-            if matched.len() >= limit {
-                break;
+    let spans = interaction_tail_spans(path, len, &mut file, interaction_id, seq_bounds)?;
+    let mut matched_rev: Vec<RuntimeEventRecord> = Vec::with_capacity(limit.min(1024));
+    visit_spans_coalesced(&mut file, &spans, |_, plain| {
+        for record in decode_records(plain)?.into_iter().rev() {
+            if record_belongs_to(&record, interaction_id) {
+                matched_rev.push(record);
+                if matched_rev.len() >= limit {
+                    return Ok(false);
+                }
             }
-            if !entry.may_hold(tag) {
-                continue;
-            }
-            let (Ok(start), Ok(end)) =
-                (usize::try_from(entry.offset), usize::try_from(entry.end()))
-            else {
-                break;
-            };
-            let records = frame_records(&mut file, &FrameSpan { start, end })?;
-            push_belonging(&mut matched, records, interaction_id, limit);
         }
-        return Ok(matched);
+        Ok(true)
+    })?;
+    matched_rev.reverse();
+    Ok(matched_rev)
+}
+
+/// 带可选序号边界的压缩交互尾窗读取：倒序边读边折叠连续冗余 `usageUpdate` 帧。
+///
+/// 相比先读取固定倍数的原始帧再过滤：普通轮次零读放大，历史 1.4 万帧冗余用量轮次单趟返回全部有效帧。
+pub fn read_interaction_tail_compacted_bounded(
+    path: &Path,
+    interaction_id: &str,
+    limit: usize,
+    seq_bounds: Option<(u64, u64)>,
+) -> Result<CompactedTailRead, EventLogError> {
+    if limit == 0 {
+        return Ok(CompactedTailRead {
+            records: Vec::new(),
+            has_earlier: false,
+        });
     }
-    let scan = scan_file_frames(&mut file)?;
-    for span in scan.frames.iter().skip(HEADER_FRAME_INDEX + 1).rev() {
-        if matched.len() >= limit {
-            break;
-        }
-        let records = frame_records(&mut file, span)?;
-        push_belonging(&mut matched, records, interaction_id, limit);
-    }
-    Ok(matched)
+    let Some(len) = log_len(path)? else {
+        return Ok(CompactedTailRead {
+            records: Vec::new(),
+            has_earlier: false,
+        });
+    };
+    let mut file = std::fs::File::open(path)?;
+    let spans = interaction_tail_spans(path, len, &mut file, interaction_id, seq_bounds)?;
+    collect_compacted_interaction_tail(&mut file, &spans, interaction_id, limit)
 }
 
 /// 记录是否属于目标交互：优先归属列，老记录回落到载荷里的 `interactionId`。
-///
-/// 这条回退与网关侧的历史页判定同口径：升级前写入的事件没有归属列，只认列会让
-/// 老交互整段打不开。
 fn record_belongs_to(record: &RuntimeEventRecord, interaction_id: &str) -> bool {
     match record.interaction_id.as_deref() {
         Some(owner) => owner == interaction_id,
@@ -359,33 +434,7 @@ fn record_belongs_to(record: &RuntimeEventRecord, interaction_id: &str) -> bool 
     }
 }
 
-/// 把一帧里属于目标交互的记录按序并入尾部窗口，并保持不超过 `limit` 条。
-fn push_belonging(
-    matched: &mut Vec<RuntimeEventRecord>,
-    records: Vec<RuntimeEventRecord>,
-    interaction_id: &str,
-    limit: usize,
-) {
-    let hits: Vec<RuntimeEventRecord> = records
-        .into_iter()
-        .filter(|record| record_belongs_to(record, interaction_id))
-        .collect();
-    for record in hits.into_iter().rev() {
-        matched.insert(0, record);
-    }
-    if matched.len() > limit {
-        matched.drain(..matched.len() - limit);
-    }
-}
-
 /// 从尾部倒序扫描记录，由调用方决定何时停下。
-///
-/// 用途固定：历史分页要从最近若干轮里取读数与动作摘要，而「若干轮」换算成帧数随会话
-/// 差异极大。按记录倒序回调，调用方在「已经覆盖到本页最早那一轮」时返回 `false` 即可
-/// 收工：代价正比于这一页真实占用的帧数，与整条日志长度无关。`max_frames` 是硬上限，
-/// 防住异常日志把一次翻页拖成整条会话解压。
-///
-/// 回调收到的是**最新的记录在前**；调用方需要升序时自行收集后反转。
 pub fn read_tail_scan<F>(path: &Path, max_frames: usize, mut visit: F) -> Result<(), EventLogError>
 where
     F: FnMut(&RuntimeEventRecord) -> bool,
@@ -397,41 +446,28 @@ where
         return Ok(());
     };
     let mut file = std::fs::File::open(path)?;
-    let mut frames = 0_usize;
-    if let Some(index) = index::load(path, len) {
-        for entry in index.entries().iter().rev() {
-            if frames >= max_frames {
-                break;
-            }
-            let (Ok(start), Ok(end)) =
-                (usize::try_from(entry.offset), usize::try_from(entry.end()))
-            else {
-                break;
-            };
-            frames += 1;
-            let records = frame_records(&mut file, &FrameSpan { start, end })?;
-            if !visit_records_newest_first(&records, &mut visit) {
-                return Ok(());
-            }
-        }
-        return Ok(());
-    }
-    let scan = scan_file_frames(&mut file)?;
-    let spans: Vec<FrameSpan> = scan
-        .frames
-        .iter()
-        .skip(HEADER_FRAME_INDEX + 1)
-        .rev()
-        .take(max_frames)
-        .cloned()
-        .collect();
-    for span in spans {
-        let records = frame_records(&mut file, &span)?;
-        if !visit_records_newest_first(&records, &mut visit) {
-            return Ok(());
-        }
-    }
-    Ok(())
+    let spans: Vec<FrameSpan> = if let Some(index) = index::load_cached(path, len) {
+        index
+            .entries()
+            .iter()
+            .rev()
+            .take(max_frames)
+            .filter_map(entry_span)
+            .collect()
+    } else {
+        let scan = scan_file_frames(&mut file)?;
+        scan.frames
+            .iter()
+            .skip(HEADER_FRAME_INDEX + 1)
+            .rev()
+            .take(max_frames)
+            .copied()
+            .collect()
+    };
+    visit_spans_coalesced(&mut file, &spans, |_, plain| {
+        let records = decode_records(plain)?;
+        Ok(visit_records_newest_first(&records, &mut visit))
+    })
 }
 
 /// 把一帧里的记录按「新到旧」喂给回调；返回回调是否要求继续。
@@ -448,10 +484,6 @@ where
 }
 
 /// 从尾部倒读取最近若干帧里的全部记录（按序号升序返回）。
-///
-/// 用途固定：一页历史要给十几轮补读数与动作摘要，而这条日志可能很长。按帧从尾部倒推
-/// 并封顶，代价只与「最近这几帧」成正比，与会话总体量无关；页里更早的轮次取不到时
-/// 由调用方按「读数未知」降级，绝不为补一页把整条日志解一遍。
 pub fn read_tail_records(
     path: &Path,
     max_frames: usize,
@@ -463,54 +495,45 @@ pub fn read_tail_records(
         return Ok(Vec::new());
     };
     let mut file = std::fs::File::open(path)?;
-    let mut collected: Vec<RuntimeEventRecord> = Vec::new();
-    if let Some(index) = index::load(path, len) {
-        let entries = index.entries();
-        let first = entries.len().saturating_sub(max_frames);
-        for entry in entries[first..].iter().rev() {
-            let (Ok(start), Ok(end)) =
-                (usize::try_from(entry.offset), usize::try_from(entry.end()))
-            else {
-                break;
-            };
-            let records = frame_records(&mut file, &FrameSpan { start, end })?;
-            for record in records.into_iter().rev() {
-                collected.insert(0, record);
-            }
-        }
+    let spans: Vec<FrameSpan> = if let Some(index) = index::load_cached(path, len) {
+        index
+            .entries()
+            .iter()
+            .rev()
+            .take(max_frames)
+            .filter_map(entry_span)
+            .collect()
     } else {
         let scan = scan_file_frames(&mut file)?;
-        for span in scan
-            .frames
+        scan.frames
             .iter()
             .skip(HEADER_FRAME_INDEX + 1)
             .rev()
             .take(max_frames)
-        {
-            let records = frame_records(&mut file, span)?;
-            for record in records.into_iter().rev() {
-                collected.insert(0, record);
-            }
+            .copied()
+            .collect()
+    };
+    let mut collected_rev: Vec<RuntimeEventRecord> = Vec::new();
+    visit_spans_coalesced(&mut file, &spans, |_, plain| {
+        for record in decode_records(plain)?.into_iter().rev() {
+            collected_rev.push(record);
         }
-    }
-    Ok(collected)
+        Ok(true)
+    })?;
+    collected_rev.reverse();
+    Ok(collected_rev)
 }
 
 /// 读取落盘末条事件；日志不存在或没有完整帧时返回 `None`。
-///
-/// 会话恢复与写入补偿只要这一条事实：有索引时只解压末帧，不必为拿尾记录把整条
-/// 日志解一遍。
 pub fn read_tail_record(path: &Path) -> Result<Option<RuntimeEventRecord>, EventLogError> {
     let Some(len) = log_len(path)? else {
         return Ok(None);
     };
     let mut file = std::fs::File::open(path)?;
-    if let Some(entry) = index::load(path, len).and_then(|index| index.last()) {
-        let (Ok(start), Ok(end)) = (usize::try_from(entry.offset), usize::try_from(entry.end()))
-        else {
+    if let Some(entry) = index::load_cached(path, len).and_then(|index| index.last()) {
+        let Some(span) = entry_span(&entry) else {
             return Ok(None);
         };
-        let span = FrameSpan { start, end };
         return Ok(frame_records(&mut file, &span)?.pop());
     }
     let scan = scan_file_frames(&mut file)?;
@@ -537,7 +560,7 @@ pub fn read_header(path: &Path) -> Result<Option<Header>, EventLogError> {
     if len == 0 {
         return Ok(None);
     }
-    let prefix_len = index::load(path, len)
+    let prefix_len = index::load_cached(path, len)
         .map(|index| index.header_end(len))
         .unwrap_or(HEADER_PREFIX_BYTES)
         .min(len);
@@ -575,7 +598,7 @@ pub(crate) fn frame_records(
 }
 
 /// 把一帧明文拆成事件记录，并校验帧内序号连续。
-fn decode_records(plain: &[u8]) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
+pub(crate) fn decode_records(plain: &[u8]) -> Result<Vec<RuntimeEventRecord>, EventLogError> {
     // 起始序号由控制面决定，这里只校验相邻连续，不假定从 0 开始。
     let mut expected: Option<u64> = None;
     let mut records = Vec::new();

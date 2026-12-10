@@ -217,6 +217,9 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
                  ALTER TABLE inbox DROP COLUMN payload_json; \
                  ALTER TABLE inbox DROP COLUMN dismissed_at_ms; \
                  ALTER TABLE inbox DROP COLUMN client_location_json; \
+                 ALTER TABLE turn_activity DROP COLUMN finalized; \
+                 ALTER TABLE turn_activity DROP COLUMN first_seq; \
+                 ALTER TABLE turn_activity DROP COLUMN last_seq; \
                  PRAGMA user_version = 15;",
             )
             .expect("构造旧版本库");
@@ -261,6 +264,9 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
     for (table, column) in [
         ("sessions", "title_locked"),
         ("inbox", "client_location_json"),
+        ("turn_activity", "finalized"),
+        ("turn_activity", "first_seq"),
+        ("turn_activity", "last_seq"),
     ] {
         let has_col: i64 = migrated
             .with_read_connection(|connection| {
@@ -311,7 +317,11 @@ fn version_20_database_migrates_client_location_column_and_round_trips() {
         let connection = rusqlite::Connection::open(&control).expect("打开控制面库");
         connection
             .execute_batch(
-                "ALTER TABLE inbox DROP COLUMN client_location_json; PRAGMA user_version = 20;",
+                "ALTER TABLE inbox DROP COLUMN client_location_json; \
+                 ALTER TABLE turn_activity DROP COLUMN finalized; \
+                 ALTER TABLE turn_activity DROP COLUMN first_seq; \
+                 ALTER TABLE turn_activity DROP COLUMN last_seq; \
+                 PRAGMA user_version = 20;",
             )
             .expect("构造 v20 库");
     }
@@ -363,23 +373,29 @@ fn version_19_database_migrates_across_multiple_steps_to_v21() {
             .execute_batch(
                 "ALTER TABLE sessions DROP COLUMN title_locked; \
                  ALTER TABLE inbox DROP COLUMN client_location_json; \
+                 ALTER TABLE turn_activity DROP COLUMN finalized; \
+                 ALTER TABLE turn_activity DROP COLUMN first_seq; \
+                 ALTER TABLE turn_activity DROP COLUMN last_seq; \
                  PRAGMA user_version = 19;",
             )
             .expect("构造 v19 库");
     }
 
     let migrated = SqliteRuntimeStore::new(&db_path);
-    migrated.initialize().expect("v19 必须跨多步升级到 v21");
+    migrated.initialize().expect("v19 必须跨多步升级到 v22");
     let version: i64 = migrated
         .with_read_connection(|connection| {
             connection.query_row("PRAGMA user_version", [], |row| row.get(0))
         })
         .expect("读版本");
-    assert_eq!(version, 21);
+    assert_eq!(version, 22);
 
     for (table, column) in [
         ("sessions", "title_locked"),
         ("inbox", "client_location_json"),
+        ("turn_activity", "finalized"),
+        ("turn_activity", "first_seq"),
+        ("turn_activity", "last_seq"),
     ] {
         let has_col: i64 = migrated
             .with_read_connection(|connection| {
@@ -390,6 +406,59 @@ fn version_19_database_migrates_across_multiple_steps_to_v21() {
                 )
             })
             .expect("读表列信息");
-        assert_eq!(has_col, 1, "v19 -> v21 必须补齐 {table}.{column}");
+        assert_eq!(has_col, 1, "v19 -> v22 必须补齐 {table}.{column}");
     }
+}
+
+#[test]
+fn version_21_database_migrates_turn_activity_columns_and_round_trips() {
+    use crate::TurnActivity;
+
+    let directory = axon_test_support::test_temp_dir();
+    let db_path = directory.path().join("runtime.sqlite3");
+    let store = SqliteRuntimeStore::new(&db_path);
+    store.initialize().expect("建库");
+    let control = store.path().to_path_buf();
+    drop(store);
+    {
+        let connection = rusqlite::Connection::open(&control).expect("打开控制面库");
+        connection
+            .execute_batch(
+                "ALTER TABLE turn_activity DROP COLUMN finalized; \
+                 ALTER TABLE turn_activity DROP COLUMN first_seq; \
+                 ALTER TABLE turn_activity DROP COLUMN last_seq; \
+                 PRAGMA user_version = 21;",
+            )
+            .expect("构造 v21 库");
+    }
+
+    let migrated = SqliteRuntimeStore::new(&db_path);
+    migrated.initialize().expect("v21 必须自动升到 v22");
+    let activity = TurnActivity {
+        session_id: "01J8XQ7K3M4N5P6Q7R8S9T0V1W".to_owned(),
+        interaction_id: "interaction-v22-1".to_owned(),
+        received_at_ms: 100,
+        answer_text: Some("完成".to_owned()),
+        tool_names: vec!["read_file".to_owned()],
+        metrics_json: None,
+        finalized: true,
+        first_seq: Some(10),
+        last_seq: Some(25),
+    };
+    migrated
+        .upsert_turn_activity(&activity, 200)
+        .expect("写入逐轮事实");
+    let loaded = migrated
+        .turn_activities_for(&activity.session_id, &[&activity.interaction_id])
+        .expect("读取逐轮事实");
+    let row = loaded.get(&activity.interaction_id).expect("应命中该行");
+    assert!(row.finalized);
+    assert_eq!(row.first_seq, Some(10));
+    assert_eq!(row.last_seq, Some(25));
+    assert_eq!(
+        migrated
+            .turn_activity_seq_bounds(&activity.session_id, &activity.interaction_id)
+            .expect("读序号边界"),
+        Some((10, 25))
+    );
 }

@@ -549,3 +549,106 @@ fn usage_frames_reach_the_live_channel_but_only_the_stream_tail_is_persisted() {
         "按流累加的整轮输出不得因收口而变"
     );
 }
+
+#[test]
+fn boundary_snapshots_usage_and_terminal_event_land_in_one_batch() {
+    let root = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::from_root(root.path().join("data"));
+    let clock = AdvancingClock::new(2_000);
+    let host_id = RuntimeHostId::new("host-boundary-batch").expect("Host ID");
+    let host = store
+        .claim_host(&host_id, 1, None, clock.now_ms(), 60_000)
+        .expect("注册 Host");
+    let session_id = DaemonSessionId::new("session-boundary-batch").expect("Session ID");
+    store
+        .create_session(&session_id, "/workspace", clock.now_ms())
+        .expect("创建会话");
+    let interaction = InteractionRecord::new(
+        axon_domain::DaemonSessionId::new("01J8XQ7K3M4N5P6Q7R8S9T0V1W").expect("合法会话 ID"),
+        InteractionId::new("interaction-boundary-batch").expect("Interaction ID"),
+        InteractionSource::new("cli", "message-boundary-batch").expect("来源"),
+        ScopeRef::global(),
+        AudienceContext::new(AudienceKind::Private, DisclosurePolicy::PrivateOnly),
+        ReplyRoute::new("cli", "terminal").expect("回复路由"),
+        "边界合批",
+        clock.now_ms(),
+    )
+    .expect("Interaction");
+    let interaction_id = interaction.interaction_id.clone();
+    store.append(&interaction).expect("追加 Interaction");
+    let lease = store
+        .claim_processing_by_id(&interaction_id, clock.now_ms(), 60_000)
+        .expect("领取 Interaction")
+        .expect("应领取到一条待处理 Interaction");
+
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let publisher = RecordingPublisher {
+        published: Arc::clone(&published),
+    };
+    let bridge = EventStreamBridge::new();
+    let sink = RuntimeTurnEventSink::new(
+        &store,
+        CommittedEventEgress::new(&publisher, &bridge),
+        &host,
+        &session_id,
+        &interaction_id,
+        &lease.lease_token,
+        &clock,
+        None,
+        Arc::new(ChildSessionSinkFactory {
+            store: store.clone(),
+            host: host.clone(),
+            clock: clock.clone(),
+            stream_bridge: Arc::new(EventStreamBridge::new()),
+        }),
+    );
+
+    // 先累积一段思考增量与一条用量读数，再触发终态事件：四条持久记录必须合进同一批落库。
+    sink.publish(&runtime_event(
+        "wire_event",
+        wire_payload(
+            "reasoningDelta",
+            json!({"partId": "r-1", "reasoningId": "r1", "delta": "先分析"}),
+        ),
+    ))
+    .expect("思考增量投递");
+    sink.publish(&runtime_event(
+        "wire_event",
+        wire_payload(
+            "usageUpdate",
+            json!({"inputTokens": 50, "outputTokens": 12}),
+        ),
+    ))
+    .expect("用量快照暂存");
+    sink.publish(&runtime_event(
+        "turn_completed",
+        json!({
+            "interactionId": interaction_id.as_str(),
+            "response": "最终结论",
+        })
+        .to_string(),
+    ))
+    .expect("终态合批落库");
+
+    let events = store.replay_events(&session_id, 0, 16).expect("回放事件");
+    assert_eq!(
+        events.len(),
+        4,
+        "应落盘思考快照、用量快照、终态与指标四条事件"
+    );
+    let batch_ts = events[0].emitted_at_ms;
+    assert!(
+        events.iter().all(|event| event.emitted_at_ms == batch_ts),
+        "四条边界事件必须共享同一个提交时间戳（单次事务与单帧落盘）"
+    );
+    assert_eq!(events[2].event_type, "turn_completed");
+    assert_eq!(events[3].event_type, "turn_metrics");
+    assert_eq!(
+        published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["turn_completed".to_owned()],
+        "前置快照与尾部指标不得重复推给实时订阅者"
+    );
+}

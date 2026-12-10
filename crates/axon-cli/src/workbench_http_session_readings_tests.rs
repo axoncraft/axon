@@ -601,6 +601,12 @@ fn the_page_counts_as_covered_only_when_every_settled_turn_has_text_and_readings
         !page_covered_by_projection(&["i1", "i2"], &settled(&["i1", "i2"]), &facts),
         "已收口轮次里任何一轮没齐都不得算覆盖"
     );
+    // 历史注入消息或空回答轮标记 finalized 后同样视为已覆盖，不再回扫日志。
+    facts.finalized.insert("i2".to_owned());
+    assert!(
+        page_covered_by_projection(&["i1", "i2"], &settled(&["i1", "i2"]), &facts),
+        "标记 finalized 的已收口轮次必须算作覆盖"
+    );
 }
 
 /// 回源下界：投影水位之前的帧不得被回读，水位之后的照旧补。
@@ -632,5 +638,33 @@ fn the_bounded_fallback_stops_at_the_projection_watermark() {
     assert!(
         full_plan.is_some(),
         "没有下界时同一份日志必须能读到这份计划"
+    );
+}
+
+#[test]
+fn backwards_tail_scan_attributes_turn_metrics_by_turn_id_without_cross_turn_shift() {
+    let mut fixture = Fixture::new();
+    let first = fixture.append_interaction("第一轮");
+    let second = fixture.append_interaction("第二轮");
+    // 生产真实顺序：每轮都是 turn_completed 在前、turn_metrics 紧随其后。
+    fixture.append_completed(&first, "第一轮答复", 111);
+    fixture.append_completed(&second, "第二轮答复", 222);
+
+    let settled: std::collections::HashSet<&str> = [first.as_str(), second.as_str()].into();
+    let facts = page_facts(
+        &fixture.root,
+        &fixture.session_id,
+        &[first.as_str(), second.as_str()],
+        &settled,
+    );
+    assert_eq!(
+        facts.readings.get(&first).and_then(|r| r.active_ms),
+        Some(111),
+        "倒序尾扫必须把第一轮指标归属到第一轮，不得错挂给第二轮"
+    );
+    assert_eq!(
+        facts.readings.get(&second).and_then(|r| r.active_ms),
+        Some(222),
+        "倒序尾扫必须准确读出最新一轮指标，不得因 current 尚未就位而丢失"
     );
 }

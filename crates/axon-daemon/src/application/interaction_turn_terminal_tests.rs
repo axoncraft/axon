@@ -27,8 +27,7 @@ fn truncated_interrupted_payload_is_still_classified_as_interrupt() {
         r#"{"category":"interrupted","code":"run_interrupted","redactedMessage":"任务已由用户中断"}"#,
     ));
     assert!(
-        serde_json::from_str::<serde_json::Value>(&error[error.find('{').unwrap_or(0)..])
-            .is_err(),
+        serde_json::from_str::<serde_json::Value>(&error[error.find('{').unwrap_or(0)..]).is_err(),
         "这条用例必须真的是截断载荷，否则它证明不了任何事"
     );
 
@@ -109,8 +108,7 @@ fn truncated_payload_still_yields_a_readable_reason() {
         r#"{"category":"provider_transport","code":"invalid_parameter","redactedMessage":"Image too small (area=64px), minimum required area: >256px","httpStatus":400,"retryable":true}"#,
     ));
     assert!(
-        serde_json::from_str::<serde_json::Value>(&error[error.find('{').unwrap_or(0)..])
-            .is_err(),
+        serde_json::from_str::<serde_json::Value>(&error[error.find('{').unwrap_or(0)..]).is_err(),
         "这条用例必须真的是截断载荷"
     );
 
@@ -159,6 +157,11 @@ fn terminal_payload_carries_the_structured_failure() {
     assert_eq!(payload["failure"]["code"], "upstream_503");
     assert_eq!(payload["failure"]["httpStatus"], 503);
     assert_eq!(payload["failure"]["retryable"], true);
+    assert_eq!(
+        payload["toolNames"],
+        serde_json::json!([]),
+        "零工具终态必须显式写空数组：投影靠它跳过整轮事件日志回扫"
+    );
     assert!(
         !payload["response"]
             .as_str()

@@ -205,6 +205,9 @@ where
             "interactionId": interaction_id,
             "response": final_text,
             "status": "understood",
+            // 前脑轮不调用工具，但必须写成空数组：逐轮事实投影靠这个键存不存在区分
+            // 「本轮零工具」与「老记录缺该字段」，缺键会让它回扫最多 4000 帧事件日志。
+            "toolNames": [],
         })
         .to_string();
         // 与正常轮次一致写入 `turn_metrics`：缺它会让含前脑轮次的会话历史页退回事件日志尾扫。
