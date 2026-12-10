@@ -93,6 +93,13 @@ object AxonPushNativeBridge {
     return runCatching { nativeSyncInboxOnce() }.getOrDefault(-1)
   }
 
+  /** 后台更新检查：返回网关 `/update/check` 的原始 JSON；未初始化或失败返回 null。 */
+  @JvmStatic
+  fun checkUpdateJson(): String? {
+    if (!initialized) return null
+    return runCatching { nativeCheckUpdateJson() }.getOrNull()
+  }
+
   @JvmStatic
   private external fun nativeInitBackgroundBridge(context: Context, dataDir: String): Boolean
 
@@ -116,4 +123,7 @@ object AxonPushNativeBridge {
 
   @JvmStatic
   private external fun nativeSyncInboxOnce(): Int
+
+  @JvmStatic
+  private external fun nativeCheckUpdateJson(): String?
 }

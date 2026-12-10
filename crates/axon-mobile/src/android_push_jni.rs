@@ -5,7 +5,7 @@
 
 use jni::EnvUnowned;
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::jboolean;
+use jni::sys::{jboolean, jstring};
 
 use crate::{android_tls, background_push, notifications};
 
@@ -149,5 +149,33 @@ pub extern "system" fn Java_com_axon_mobile_AxonPushNativeBridge_nativeSyncInbox
     match outcome {
         jni::Outcome::Ok(code) => code,
         _ => background_push::SYNC_TRANSIENT_ERROR,
+    }
+}
+
+/// 后台更新检查：同步请求网关 `/update/check` 并原样返回 JSON；失败返回空串。
+///
+/// 由 `AxonPushWorker` 在 `WorkManager` 周期任务里调用，结果交给 Kotlin 侧解析并弹通知。
+/// 放在 Rust 侧是为了复用已有的网关地址、Token 与传输层（直连/隧道）分流。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_axon_mobile_AxonPushNativeBridge_nativeCheckUpdateJson<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let outcome = unowned_env
+        .with_env(|env| -> Result<jstring, jni::errors::Error> {
+            let body = crate::commands::update::check_update_blocking();
+            Ok(env.new_string(body)?.into_raw())
+        })
+        .into_outcome();
+    match outcome {
+        jni::Outcome::Ok(raw) => raw,
+        jni::Outcome::Err(err) => {
+            eprintln!("WARNING: nativeCheckUpdateJson 执行失败：{err}");
+            std::ptr::null_mut()
+        }
+        jni::Outcome::Panic(_) => {
+            eprintln!("WARNING: nativeCheckUpdateJson 发生异常中断");
+            std::ptr::null_mut()
+        }
     }
 }

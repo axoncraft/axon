@@ -74,6 +74,26 @@ pub async fn check_update() -> Result<UpdateCheckDto, String> {
     .map_err(|error| format!("更新检查任务异常：{error}"))?
 }
 
+/// 同步执行一次更新检查并原样返回服务端 JSON；失败返回空串。
+///
+/// 供 Android `WorkManager` 的后台任务直接调用：那条链路没有 Tauri runtime，
+/// 不能走 `spawn_blocking`，只能在 Worker 线程里同步阻塞。
+pub fn check_update_blocking() -> String {
+    let current = env!("CARGO_PKG_VERSION");
+    let path = format!("/update/check?channel=mobile&current={current}");
+    match gateway::get_raw_with_timeout(&path, CHECK_TIMEOUT) {
+        Ok((status, body)) if (200..300).contains(&status) => body,
+        Ok((status, body)) => {
+            eprintln!("WARNING: 后台更新检查返回 {status}：{body}");
+            String::new()
+        }
+        Err(error) => {
+            eprintln!("WARNING: 后台更新检查失败：{error}");
+            String::new()
+        }
+    }
+}
+
 /// 下载 APK 到应用缓存目录，返回本地绝对路径（支持直连优先 + 网关代理兜底与断点续传）。
 #[tauri::command]
 pub async fn update_download(
