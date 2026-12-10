@@ -56,6 +56,11 @@ pub enum AgentRuntimeNoteKind {
     /// 为已读，并只以本类型进入上下文；不再另建「子代理下一轮直接读内存 mailbox」
     /// 之类的并行路径，否则同一批消息会有两种注入语义而没有单一事实源。
     AgentMailbox,
+    /// MCP server 发现期熔断：本轮沿用上次成功的工具目录，调用会被快速拒绝。
+    ///
+    /// 与改写 `tools[].description` 的做法刻意分开：工具描述属于静态前缀，随熔断状态
+    /// 抖动会打掉整段缓存；熔断只影响「这轮能不能调通」，用尾部低权威 note 表达即可。
+    McpServerDegraded,
 }
 
 impl AgentRuntimeNoteKind {
@@ -75,6 +80,7 @@ impl AgentRuntimeNoteKind {
             Self::ShellSessionReclaimed => "shell-session-reclaimed",
             Self::ContinuationRestore => "continuation-restore",
             Self::AgentMailbox => "agent-mailbox",
+            Self::McpServerDegraded => "mcp-server-degraded",
         }
     }
 }

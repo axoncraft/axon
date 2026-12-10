@@ -104,15 +104,10 @@ fn negative_health_cache_keeps_last_known_tools_visible_with_marker() {
     assert_eq!(load.disposition.as_str(), "degraded");
     let (_, schemas) = load.loaded.expect("熔断期必须沿用上次工具目录");
     assert_eq!(schemas.len(), 1);
-    assert!(
-        schemas[0].description.contains(MCP_DEGRADED_TOOL_MARKER),
-        "工具描述必须带可见的不可用标记：{}",
-        schemas[0].description
-    );
-    assert!(
-        schemas[0].description.contains("server=mcp_demo"),
-        "标记必须指明是哪台 server：{}",
-        schemas[0].description
+    assert_eq!(
+        schemas[0].description,
+        schema("read").description,
+        "熔断状态不得改写工具描述：否则每次熔断与恢复都会打掉整段静态前缀缓存"
     );
     assert!(load.failure.expect("失败原因仍要留痕").contains("握手超时"));
     let _ = std::fs::remove_dir_all(root);
@@ -148,15 +143,4 @@ fn negative_health_cache_without_cached_catalog_stays_empty() {
             .contains("连接被拒绝")
     );
     let _ = std::fs::remove_dir_all(root);
-}
-
-/// 标记必须可重复叠加而不再增长：同一状态两次构建要产出同一段描述。
-#[test]
-fn degraded_marker_is_idempotent() {
-    let once = mark_degraded_schemas("mcp_demo", vec![schema("read")]);
-    let twice = mark_degraded_schemas("mcp_demo", once.clone());
-
-    assert_eq!(once, twice, "重复加载不能把标记叠加成多份");
-    assert_eq!(once[0].name, "read");
-    assert_eq!(once[0].mcp_name, "read");
 }

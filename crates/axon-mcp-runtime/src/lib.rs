@@ -48,4 +48,5 @@ pub use mcp_resource_tools::{
     execute_runtime_mcp_list_resources, execute_runtime_mcp_list_resources_with_home_for_tests,
     execute_runtime_mcp_read_resource, execute_runtime_mcp_read_resource_with_home_for_tests,
 };
+pub use mcp_schema_cache::MCP_SCHEMA_DISPOSITION_DEGRADED;
 pub use mcp_tool_output::RuntimeMcpToolCallOutput;

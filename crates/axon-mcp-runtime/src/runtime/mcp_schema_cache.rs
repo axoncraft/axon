@@ -20,6 +20,12 @@ const MCP_SCHEMA_CACHE_LIST_CHANGED_TTL_MS: u64 = 5 * 60 * 1_000;
 const MCP_SCHEMA_CACHE_FILE: &str = "mcp_tool_schemas.sqlite3";
 const MCP_SCHEMA_CACHE_BUSY_TIMEOUT_MS: u64 = 2_000;
 
+/// 熔断期沿用缓存目录的 disposition 标记。
+///
+/// 对外只暴露这一个取值：调用方据此决定「要不要用尾部运行时 note 告诉模型」，
+/// 不需要知道其余 disposition 的写法。
+pub const MCP_SCHEMA_DISPOSITION_DEGRADED: &str = "degraded";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpSchemaCacheDisposition {
     Hit,
@@ -39,7 +45,7 @@ impl McpSchemaCacheDisposition {
             Self::Miss => "miss",
             Self::Empty => "empty",
             Self::Refreshed => "refreshed",
-            Self::Degraded => "degraded",
+            Self::Degraded => MCP_SCHEMA_DISPOSITION_DEGRADED,
         }
     }
 }

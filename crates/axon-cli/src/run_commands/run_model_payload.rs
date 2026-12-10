@@ -1,6 +1,7 @@
 //! `axon run` 模型 payload 构造。
 
 use super::RunStartupSnapshot;
+use super::run_startup_snapshot::RunStartupMcpCacheStatus;
 use crate::{
     run_commands::run_workspace_identity::workspace_git_state,
     runtime_capability_routing::CapabilityRoutingFragment,
@@ -9,7 +10,7 @@ use crate::{
 };
 use axon_agent_runtime::{
     AgentMemoryRecallInput, AgentModelMessage, AgentModelPayload, AgentModelStablePrefix,
-    ContextAssemblerConfig, ContextAssemblerInput, ContextAssemblerRuntime,
+    AgentRuntimeNoteKind, ContextAssemblerConfig, ContextAssemblerInput, ContextAssemblerRuntime,
     LedgerContextProjection, MemoryHybridHit, ToolRegistry, model_context_snapshot_budgets,
 };
 use axon_domain::{AudienceContext, AudienceKind, DisclosurePolicy, PaneId};
@@ -192,6 +193,11 @@ pub(super) fn build_cli_run_model_payload(
             format!("<anomaly-state-context>\n{state}\n</anomaly-state-context>"),
         ));
     }
+    if let Some(note) =
+        mcp_degraded_runtime_note(&input.startup.timeline.mcp_schema_cache, &history_messages)
+    {
+        dynamic_context_messages.push(note);
+    }
     let environment_context = cli_environment_context(
         input.transport_context,
         input.notification_chat_id,
@@ -245,6 +251,36 @@ pub(super) fn build_cli_run_model_payload(
     dedupe::dedupe_payload_injected_context(&mut model_payload);
     model_payload.model_tools = registry.model_tools_for_provider();
     Ok((model_payload, skill_selection))
+}
+
+/// 熔断期沿用缓存目录的 MCP server：用尾部低权威 note 告知模型，而不是改写工具描述。
+///
+/// 工具描述属于静态前缀，随熔断状态抖动会把整段缓存打掉两次（熔断一次、恢复一次）；
+/// 熔断只影响「这一轮能不能调通」，用 note 表达既保住前缀，又让模型知道工具为什么调不通。
+/// 同一份提示已经在历史里就不再追加，避免每轮多一条消息。
+fn mcp_degraded_runtime_note(
+    statuses: &[RunStartupMcpCacheStatus],
+    history: &[AgentModelMessage],
+) -> Option<AgentModelMessage> {
+    let degraded = statuses
+        .iter()
+        .filter(|status| status.disposition == axon_mcp_runtime::MCP_SCHEMA_DISPOSITION_DEGRADED)
+        .map(|status| status.server_id.as_str())
+        .collect::<Vec<_>>();
+    if degraded.is_empty() {
+        return None;
+    }
+    let note = AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::McpServerDegraded,
+        format!(
+            "以下 MCP server 的发现期探测失败，本轮沿用上次成功的工具目录：{}。这些工具的调用会被快速拒绝并返回熔断原因，稍后重试即可；不要据此判定该能力不存在。",
+            degraded.join(", ")
+        ),
+    );
+    let already_present = history
+        .iter()
+        .any(|message| message.kind == note.kind && message.content == note.content);
+    (!already_present).then_some(note)
 }
 
 #[cfg(test)]

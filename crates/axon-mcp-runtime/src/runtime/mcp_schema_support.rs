@@ -23,13 +23,11 @@ use super::super::mcp_schema_cache::{
 };
 use super::{RuntimeMcpSchemaLoad, builtin_tool_registry, runtime_now_ms};
 
-/// 沿用缓存目录时写进工具描述的可见标记。
+/// 沿用缓存目录时不再改写工具描述。
 ///
-/// 发现期只熔断 30 秒，但模型看到的却是「这台 server 的工具凭空消失」，并会据此判定该能力
-/// 不可用。标记只带 server 标识、不带失败原文：同一状态下的两次构建必须生成同一段描述，
-/// 否则调用前的契约比对会把一次正常调用误判成 schema 漂移。
-const MCP_DEGRADED_TOOL_MARKER: &str = "[暂时不可用] 该 MCP server 的发现期探测失败，此处沿用上次成功的工具目录；本轮调用会被快速拒绝，稍后重试即可。";
-
+/// 熔断状态只影响「这一轮能不能调通」，不影响工具本身是什么：把它写进 `tools[].description`
+/// 会让 `tools[]` 的字节形状随熔断状态抖动，每次熔断与恢复都把整段静态前缀缓存打掉两次。
+/// 状态改由执行期快速拒绝与尾部运行时 note 表达。
 pub(super) fn load_runtime_mcp_tool_schemas(
     root: &Path,
     registry: &ToolRegistry,
@@ -70,7 +68,7 @@ pub(super) fn load_runtime_mcp_tool_schemas(
                 server_id, startup.config_ref, failure
             ));
             return RuntimeMcpSchemaLoad {
-                loaded: Some((config, mark_degraded_schemas(server_id, schemas))),
+                loaded: Some((config, schemas)),
                 disposition: McpSchemaCacheDisposition::Degraded,
                 failure: Some(failure),
             };
@@ -198,16 +196,6 @@ fn read_runtime_mcp_metadata(config: &McpServerConfig, server_id: &str) -> (Stri
             (String::new(), None)
         }
     }
-}
-
-fn mark_degraded_schemas(server_id: &str, mut schemas: Vec<McpToolSchema>) -> Vec<McpToolSchema> {
-    let marker = format!("\n\n{MCP_DEGRADED_TOOL_MARKER}（server={server_id}）");
-    for schema in &mut schemas {
-        if !schema.description.contains(MCP_DEGRADED_TOOL_MARKER) {
-            schema.description.push_str(&marker);
-        }
-    }
-    schemas
 }
 
 /// 对比新旧 initialize 指纹，把「server 升级导致目录重建」留成可查事实。

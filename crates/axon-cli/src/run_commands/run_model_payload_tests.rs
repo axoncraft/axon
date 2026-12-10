@@ -1,5 +1,5 @@
 use super::*;
-use axon_agent_runtime::AgentModelToolCallMetadata;
+use axon_agent_runtime::{AgentModelMessageKind, AgentModelToolCallMetadata};
 use axon_config::{AxonConfig, ConfigLoader};
 use axon_domain::{ToolDefinition, ToolId, ToolOutputPolicy, ToolPermissionPolicy, ToolSchema};
 use std::fs;
@@ -433,4 +433,62 @@ fn environment_context_omits_absent_session_facts() {
     assert!(!rendered.contains("origin_channel:"));
     assert!(!rendered.contains("session_destination:"));
     assert!(!rendered.contains("notification_chat_id:"));
+}
+
+/// 熔断期沿用缓存目录的 MCP server 用尾部 note 表达，不改写工具描述。
+#[test]
+fn degraded_mcp_server_produces_a_tail_runtime_note() {
+    let statuses = vec![
+        RunStartupMcpCacheStatus {
+            server_id: "mcp_alpha".to_owned(),
+            disposition: axon_mcp_runtime::MCP_SCHEMA_DISPOSITION_DEGRADED.to_owned(),
+            failed: true,
+            failure: Some("握手超时".to_owned()),
+        },
+        RunStartupMcpCacheStatus {
+            server_id: "mcp_beta".to_owned(),
+            disposition: "hit".to_owned(),
+            failed: false,
+            failure: None,
+        },
+    ];
+
+    let note = mcp_degraded_runtime_note(&statuses, &[]).expect("熔断 server 必须产生 note");
+
+    assert_eq!(
+        note.kind,
+        AgentModelMessageKind::RuntimeNote(AgentRuntimeNoteKind::McpServerDegraded)
+    );
+    assert!(note.cache_excluded, "note 不得进入静态前缀");
+    assert!(note.content.contains("mcp_alpha"), "必须点名是哪台 server");
+    assert!(
+        !note.content.contains("mcp_beta"),
+        "健康 server 不得被写进 note"
+    );
+    assert!(note.content.contains("快速拒绝"));
+}
+
+/// 没有熔断 server 时不产生 note；同一份 note 已在历史里就不再重复追加。
+#[test]
+fn degraded_mcp_note_is_absent_or_deduplicated() {
+    let healthy = vec![RunStartupMcpCacheStatus {
+        server_id: "mcp_beta".to_owned(),
+        disposition: "hit".to_owned(),
+        failed: false,
+        failure: None,
+    }];
+    assert!(mcp_degraded_runtime_note(&healthy, &[]).is_none());
+    assert!(mcp_degraded_runtime_note(&[], &[]).is_none());
+
+    let degraded = vec![RunStartupMcpCacheStatus {
+        server_id: "mcp_alpha".to_owned(),
+        disposition: axon_mcp_runtime::MCP_SCHEMA_DISPOSITION_DEGRADED.to_owned(),
+        failed: true,
+        failure: None,
+    }];
+    let first = mcp_degraded_runtime_note(&degraded, &[]).expect("首次必须产生 note");
+    assert!(
+        mcp_degraded_runtime_note(&degraded, &[first]).is_none(),
+        "同一份 note 已在历史里时不得重复追加"
+    );
 }
