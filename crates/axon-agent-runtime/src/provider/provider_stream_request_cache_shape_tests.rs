@@ -368,6 +368,109 @@ fn anthropic_cross_turn_injected_context_does_not_mutate_system_prefix() {
     assert!(second_msg_texts.contains(&"<clock-context>t2</clock-context>"));
 }
 
+/// 计划书 §5.1 的门禁剧本：多步工具循环 + 多轮续聊 + 注入块按轮回放，前缀必须始终只追加。
+///
+/// 覆盖 Phase 1 的三条止血线：工具循环里的断点不得失效（D1）、历史标记从第一条请求起就
+/// 保持确定（D2）、轮内注入块按原字节回放（D3 的判重前提）。任何一处回退都会让比较结果从
+/// `history_appended` 变成 `message_prefix_changed`。
+#[test]
+fn multi_step_tool_loop_keeps_prefix_append_only_across_turns() {
+    const STEPS_PER_TURN: usize = 6;
+    const TURNS: usize = 3;
+    for protocol in [
+        ProviderStreamProtocol::OpenAiResponses,
+        ProviderStreamProtocol::OpenAiCompatible,
+        ProviderStreamProtocol::AnthropicMessages,
+    ] {
+        let mut history = vec![
+            AgentModelMessage::context("system", "SYSTEM"),
+            AgentModelMessage::context(
+                "system",
+                "<assistant-profile-context>SOUL</assistant-profile-context>",
+            ),
+            AgentModelMessage::context(
+                "developer",
+                "<user-agents-context>USER_AGENTS</user-agents-context>",
+            ),
+        ];
+        let mut previous: Option<ProviderVisibleCacheShape> = None;
+        for turn in 0..TURNS {
+            history.push(AgentModelMessage::cache_excluded(
+                "developer",
+                format!("<clock-context>turn={turn}</clock-context>"),
+            ));
+            history.push(AgentModelMessage::text("user", format!("第 {turn} 轮提问")));
+            previous = Some(plan_and_compare(protocol, &history, previous, turn));
+            for step in 0..STEPS_PER_TURN {
+                let call_id = format!("call-{turn}-{step}");
+                history.push(tool_call_message(&call_id));
+                history.push(AgentModelMessage::tool_result(
+                    &call_id,
+                    format!("第 {turn} 轮第 {step} 步输出"),
+                    true,
+                ));
+                previous = Some(plan_and_compare(protocol, &history, previous, turn));
+            }
+            history.push(AgentModelMessage::text(
+                "assistant",
+                format!("第 {turn} 轮答复"),
+            ));
+            previous = Some(plan_and_compare(protocol, &history, previous, turn));
+        }
+    }
+}
+
+fn plan_and_compare(
+    protocol: ProviderStreamProtocol,
+    history: &[AgentModelMessage],
+    previous: Option<ProviderVisibleCacheShape>,
+    turn: usize,
+) -> ProviderVisibleCacheShape {
+    let mut input = request_input(vec![model_tool()]);
+    input.protocol = protocol;
+    input.messages = crate::AgentModelHistorySnapshot::from(history.to_vec())
+        .with_history_window_id(Some(crate::DEFAULT_WINDOW_ID.to_owned()));
+    refresh_prompt_cache_plan(&mut input);
+    let plan = ProviderStreamingHttpRequestRuntime
+        .plan(input)
+        .expect("请求应生成");
+    let shape = ProviderVisibleCacheShape::from_serialized_request(protocol, &plan.body_text)
+        .expect("缓存形状应可提取");
+    if let Some(previous) = previous.as_ref() {
+        let comparison = shape.compare(Some(previous));
+        assert_eq!(
+            comparison.reason,
+            ProviderVisibleCacheBreakReason::HistoryAppended,
+            "{protocol:?} 第 {turn} 轮：工具循环里只允许尾部追加，实际 common={}/{}",
+            comparison.common_prefix_messages,
+            previous.message_hashes.len()
+        );
+        assert_eq!(
+            comparison.common_prefix_messages,
+            previous.message_hashes.len(),
+            "{protocol:?} 第 {turn} 轮：上一轮消息必须全部留在前缀里"
+        );
+    }
+    if protocol == ProviderStreamProtocol::AnthropicMessages {
+        assert_eq!(
+            shape.breakpoint_covered_messages,
+            shape.message_hashes.len(),
+            "第 {turn} 轮：断点必须盖到最新一条消息，工具历史不得落在断点之外"
+        );
+    }
+    shape
+}
+
+fn tool_call_message(call_id: &str) -> AgentModelMessage {
+    AgentModelMessage::text("assistant", "").with_tool_calls(vec![
+        crate::AgentModelToolCallMetadata {
+            id: call_id.to_owned(),
+            name: "builtin.shell_command".to_owned(),
+            input: "{}".into(),
+        },
+    ])
+}
+
 fn provider_visible_texts(protocol: ProviderStreamProtocol, body: &serde_json::Value) -> Vec<&str> {
     match protocol {
         ProviderStreamProtocol::OpenAiResponses => {
