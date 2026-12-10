@@ -158,3 +158,21 @@ fn unreadable_soul_degrades_to_a_warning_instead_of_failing_the_turn() {
         context.warnings
     );
 }
+
+/// 库不可达时沿用同一份 SOUL 的上一份稳定段，而不是按空 styles 重新装配。
+///
+/// 空 styles 会让稳定段字节变化，等价于把静态前缀整体改写一次；风格在几分钟内的时效性
+/// 远不如前缀稳定重要。
+#[test]
+fn degraded_load_reuses_the_last_stable_segment_for_the_same_soul() {
+    let cached =
+        AgentModelMessage::text("developer", "<stable-persona>沿用上一份</stable-persona>");
+    let fingerprint = "persona-test-fingerprint";
+    remember_stable(fingerprint, &Some(cached.clone()));
+
+    assert_eq!(cached_stable(fingerprint).flatten(), Some(cached));
+    assert!(
+        cached_stable("persona-test-other-fingerprint").is_none(),
+        "SOUL 内容变了就不得复用旧稳定段"
+    );
+}

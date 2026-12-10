@@ -3,7 +3,13 @@
 //! 稳定段承载人格内核与已发布习得风格，进 session-stable 缓存分段；动态段承载本轮
 //! 场景读数，进动态尾部且不参与缓存。任何异常都显式降级，不阻断回合。
 
-use std::{fs, io::ErrorKind, path::Path, time::Instant};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::Instant,
+};
 
 use axon_agent_runtime::{
     AgentModelMessage, PromptFragment, PromptFragmentMetadata, PromptFragmentPipeline,
@@ -115,6 +121,8 @@ fn load_persona_context_from_root(
     if raw.trim().is_empty() {
         return Ok(PersonaContext::empty());
     }
+    // 指纹只用来把「同一份 SOUL」的稳定段与降级轮对应起来；单次哈希在 KB 量级，可忽略。
+    let soul_fingerprint = axon_crypto::sha256_hex(raw.as_bytes());
     if let Some(started) = read_started {
         soul_read_us = elapsed_us(started);
     }
@@ -140,12 +148,17 @@ fn load_persona_context_from_root(
         state_query_us = elapsed_us(started);
     }
     let mut state_warnings = Vec::new();
-    // 库不可用或无 owner：只装配稳定段，不伪造状态，也不渲染动态段。
+    // 库不可用或无 owner：沿用上一份稳定段；没有可复用的才退回空 styles，不伪造状态。
     let (state, styles) = match loaded {
         Ok(values) => values,
         Err(reason) => {
-            state_warnings.push(format!("人格状态未装配：{reason}"));
-            let stable = stable_message(&document.core, &[]);
+            let cached = cached_stable(&soul_fingerprint);
+            state_warnings.push(if cached.is_some() {
+                format!("人格状态未装配：{reason}（沿用上一份稳定段）")
+            } else {
+                format!("人格状态未装配：{reason}")
+            });
+            let stable = cached.unwrap_or_else(|| stable_message(&document.core, &[]));
             return Ok(PersonaContext {
                 stable,
                 dynamic: None,
@@ -158,6 +171,7 @@ fn load_persona_context_from_root(
     // 库查询已可能耗尽预算：先判一次，超预算就不再跑策略、直接降级。
     if elapsed_us(started) >= budget_ms.saturating_mul(1_000) {
         let stable = stable_message(&document.core, &styles);
+        remember_stable(&soul_fingerprint, &stable);
         let mut context = PersonaContext {
             stable,
             dynamic: None,
@@ -180,6 +194,7 @@ fn load_persona_context_from_root(
     }
 
     let stable = stable_message(&document.core, &styles);
+    remember_stable(&soul_fingerprint, &stable);
     let stable_len = stable
         .as_ref()
         .map(|message| message.content.len())
@@ -270,6 +285,42 @@ fn scene_frame(input: &PersonaSceneInput, state: &PersonaState, now_ms: u64) -> 
         input.has_workspace,
         idle_gap_ms,
     )
+}
+
+/// 进程内保留的上一份人格稳定段。
+struct CachedStable {
+    soul_fingerprint: String,
+    stable: Option<AgentModelMessage>,
+}
+
+/// 最近一次成功装配的人格稳定段（进程内，按 SOUL 内容指纹区分）。
+///
+/// 库瞬时不可达时沿用它，而不是按空 styles 重新装配：空 styles 会让稳定段字节变化，等于
+/// 把静态前缀整体改写一次，整段 prompt cache 随之作废。人设风格在几分钟内的时效性，远不如
+/// 前缀稳定重要，降级只体现在告警与日志上。
+static LAST_STABLE: OnceLock<Mutex<Option<CachedStable>>> = OnceLock::new();
+
+fn stable_cache() -> &'static Mutex<Option<CachedStable>> {
+    LAST_STABLE.get_or_init(|| Mutex::new(None))
+}
+
+/// 记下本轮成功装配的稳定段，供后续降级轮复用。
+fn remember_stable(soul_fingerprint: &str, stable: &Option<AgentModelMessage>) {
+    if let Ok(mut cache) = stable_cache().lock() {
+        *cache = Some(CachedStable {
+            soul_fingerprint: soul_fingerprint.to_owned(),
+            stable: stable.clone(),
+        });
+    }
+}
+
+/// 取同一份 SOUL 上一轮装配出的稳定段；没有或指纹不同时返回 None。
+fn cached_stable(soul_fingerprint: &str) -> Option<Option<AgentModelMessage>> {
+    let cache = stable_cache().lock().ok()?;
+    cache
+        .as_ref()
+        .filter(|cached| cached.soul_fingerprint == soul_fingerprint)
+        .map(|cached| cached.stable.clone())
 }
 
 fn stable_message(
