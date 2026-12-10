@@ -360,6 +360,9 @@ function applyWireEvent(
       activity: providerActivity(provider),
       activityPhase: providerPhaseText(provider),
       providerRoute: providerRouteOf(provider),
+      // 记的是**本地接收时刻**：本轮耗时同样按本地 now 减起点算（见 refreshLiveElapsed），
+      // 两者相减才是真实沉默时长；服务端记录时间与本地时钟不同源，混用会把时钟偏差算进来。
+      providerFrameAtMs: nowMs,
     }));
   }
 

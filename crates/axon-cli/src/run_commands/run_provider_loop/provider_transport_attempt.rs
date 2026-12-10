@@ -186,30 +186,51 @@ pub(super) fn emit_transport_completion_status(
     connected: &Cell<bool>,
     generating: &Cell<bool>,
 ) {
-    if !matches!(
-        outcome,
-        ProviderStreamingTransportOutcome::AggregatedStream { .. }
-    ) {
-        return;
-    }
     let Some(sink) = progress else {
         return;
     };
-    if !connected.replace(true) {
-        sink.provider_status(provider_status(
-            plan,
-            effective_transport,
-            WireProviderStatusPhase::Connected,
-            attempt_index,
-        ));
-    }
-    if !generating.replace(true) {
-        sink.provider_status(provider_status(
-            plan,
-            effective_transport,
-            WireProviderStatusPhase::Generating,
-            attempt_index,
-        ));
+    match outcome {
+        ProviderStreamingTransportOutcome::AggregatedStream { .. } => {
+            if !connected.replace(true) {
+                sink.provider_status(provider_status(
+                    plan,
+                    effective_transport,
+                    WireProviderStatusPhase::Connected,
+                    attempt_index,
+                ));
+            }
+            if !generating.replace(true) {
+                sink.provider_status(provider_status(
+                    plan,
+                    effective_transport,
+                    WireProviderStatusPhase::Generating,
+                    attempt_index,
+                ));
+            }
+        }
+        /*
+         * 失败必须落成一帧 `Failed`：工作状态行是用户唯一能看见这次失败的地方。
+         *
+         * 上游中途断流（`provider streaming 已取消`、websocket 1013 等）时，传输层只写
+         * 错误日志，状态行会停在最后一次 `Connected`：界面读作「已连接」永不结束，而这
+         * 一轮其实已经在重试或换渠道。重试帧在下一次尝试开头覆盖这一句，这里补上失败事实。
+         */
+        ProviderStreamingTransportOutcome::Error(error) => {
+            let mut status = provider_status(
+                plan,
+                effective_transport,
+                WireProviderStatusPhase::Failed,
+                attempt_index,
+            );
+            status.http_status = error.http_status;
+            if !error.message.trim().is_empty() {
+                status.error_message = Some(error.message.clone());
+            }
+            sink.provider_status(status);
+        }
+        // 其余变体都不是尝试边界的终态：完成信号在聚合时收口，可见输出标记在此之后附加。
+        ProviderStreamingTransportOutcome::StreamCompleted { .. }
+        | ProviderStreamingTransportOutcome::VisibleOutput(_) => {}
     }
 }
 

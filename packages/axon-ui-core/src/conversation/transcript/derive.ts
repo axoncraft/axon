@@ -190,6 +190,32 @@ const PREPARING_PHASE = '正在准备本轮…';
  */
 const WAIT_HINT_MS = 5_000;
 
+/**
+ * 连接阶段停滞判据：状态行停在「已连接 / 正在连接」却迟迟没有后续帧的最短沉默时长。
+ *
+ * 半分钟是一次带推理的供应商请求常见的首字节区间；超过它仍在「已连接」，更可能是上游
+ * 断流而界面没收到下一帧（订阅重连不补帧，或失败帧没有落成事件），而不是真的在正常等待。
+ */
+const PROVIDER_STALL_MS = 30_000;
+
+/** 连接阶段沉默过久时的等待读数；不在连接阶段或还没到阈值时返回 null。 */
+function stalledProviderPhase(turn: TurnState): string | null {
+  const phase = turn.activityPhase;
+  if (phase !== '已连接' && phase !== '正在连接') return null;
+  if (
+    turn.providerFrameAtMs === null ||
+    turn.startedAtMs === null ||
+    turn.elapsedMs === null
+  ) {
+    return null;
+  }
+  // 投影里拿不到墙钟：本轮当前时刻按「起点 + 已用时」取，这两个字段已足以定位现在。
+  const nowMs = turn.startedAtMs + turn.elapsedMs;
+  const silentMs = nowMs - turn.providerFrameAtMs;
+  if (silentMs < PROVIDER_STALL_MS) return null;
+  return `已等待 ${Math.floor(silentMs / 1000)} 秒，供应商未回应`;
+}
+
 /** 工具行「还在跑」的判据：与时间线上那一行同源（见 `Transcript` 的 `ToolBlock`）。 */
 const TOOL_IN_FLIGHT: ReadonlySet<string> = new Set(['running', 'started', 'waiting']);
 
@@ -221,7 +247,18 @@ function turnPhase(turn: TurnState | null, includeRoute = true): string {
   if (runningTool !== null) return routeWith(route, `工具执行中（第 ${runningTool} 个）`);
   if (reasoning) return routeWith(route, '思考中');
   const activity = includeRoute ? turn.activity : turn.activityPhase;
-  if (activity !== null && activity.trim().length > 0) return activity;
+  if (activity !== null && activity.trim().length > 0) {
+    /*
+     * 连接阶段的帧可能永远等不到下一条：上游断流只写后台日志，或者订阅重连丢了那一帧。
+     * 这时不能把「已连接」当成现况一直挂着；过了沉默阈值就把等待读数如实写出来。
+     * 正文已经在流式增长时不做降级，那是有进展，不是停住。
+     */
+    if (!streaming) {
+      const stalled = stalledProviderPhase(turn);
+      if (stalled !== null) return routeWith(route, stalled);
+    }
+    return activity;
+  }
   if (streaming) return '生成中';
   /*
    * 一个阶段事实都没有、但这一轮已经等过阈值：写等待时长，而不是让界面停在中性的

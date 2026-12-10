@@ -66,3 +66,34 @@ test('轮次序号取最后一条真正在跑的轮次，不取数组末尾', ()
   assert.equal(lastRunningTurnIndex([]), -1);
   assert.equal(lastRunningTurnIndex([{ status: 'completed' }]), -1);
 });
+
+/** 造一轮停在连接阶段、且阶段帧已经陈旧的快照。 */
+function stalledTurn(silentMs, cells = []) {
+  const startedAtMs = 1_000_000;
+  return {
+    activity: 'deng/gpt-6.2-sol 已连接',
+    activityPhase: '已连接',
+    providerRoute: 'deng/gpt-6.2-sol',
+    cells,
+    startedAtMs,
+    elapsedMs: silentMs,
+    providerFrameAtMs: startedAtMs,
+  };
+}
+
+test('连接阶段沉默过久时改写等待读数，不假装还连着', () => {
+  // 阶段帧停在起点、已经过了 55 秒：这一行必须说出现在真实的样子。
+  const line = workingLineOf(stalledTurn(55_000), 0, false, 9);
+  assert.equal(line.primary, '第 9 轮 · deng/gpt-6.2-sol 已等待 55 秒，供应商未回应');
+});
+
+test('连接阶段沉默未到阈值时保留真实阶段', () => {
+  const line = workingLineOf(stalledTurn(10_000), 0, false, 9);
+  assert.equal(line.primary, '第 9 轮 · deng/gpt-6.2-sol 已连接');
+});
+
+test('正文已经在流式增长时不做停滞降级', () => {
+  const cells = [{ id: 'assistant-1', role: 'assistant', streaming: true }];
+  const line = workingLineOf(stalledTurn(55_000, cells), 0, false, 9);
+  assert.equal(line.primary, '第 9 轮 · deng/gpt-6.2-sol 已连接');
+});

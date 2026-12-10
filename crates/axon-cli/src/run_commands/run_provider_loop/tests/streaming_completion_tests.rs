@@ -154,3 +154,59 @@ fn streaming_completed_follows_final_usage_snapshot() {
         .expect("StreamingCompleted 必须投影");
     assert!(usage_index < completed_index);
 }
+
+/// 失败尝试必须落成一帧 `Failed`。
+///
+/// 现场：流建立之后被上游掐断（`provider streaming 已取消`、websocket 1013），传输层
+/// 只写错误日志，于是状态行停在最后一次 `Connected`，界面读作「已连接」永不结束。
+/// 这一帧是用户唯一能看见失败的地方，不能省。
+#[test]
+fn failed_attempt_emits_provider_failed_status() {
+    let plan = ProviderTransportPlan {
+        provider_name: "deng".to_owned(),
+        model_id: "gpt-6.2-sol".to_owned(),
+        logical_session: "test-session".to_owned(),
+        endpoint: "https://example.com/v1".to_owned(),
+        wire_transport: ProviderStreamingWireTransport::WebSocket,
+        websocket_url: Some("wss://example.com/v1".to_owned()),
+        enable_request_compression: false,
+        stream_protocol: ProviderStreamProtocol::OpenAiCompatible,
+        timeout: Duration::from_secs(1),
+    };
+    let mut events = Vec::new();
+    {
+        let mut emit = |event| events.push(event);
+        let sink = RunProgressSink::with_session_id(&mut emit, "test-session".to_owned());
+        // 已经连上过：正是「停在已连接」的现场。
+        let connected = std::cell::Cell::new(true);
+        let generating = std::cell::Cell::new(false);
+        emit_transport_completion_status(
+            &plan,
+            Some(&sink),
+            2,
+            ProviderStreamingWireTransport::WebSocket,
+            &interrupted_transport_outcome(),
+            &connected,
+            &generating,
+        );
+    }
+
+    let failed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event.kind {
+            WireEventKind::ProviderStatus(status) => Some(status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "失败尝试必须投影一帧 provider 状态");
+    assert!(
+        matches!(failed[0].phase, WireProviderStatusPhase::Failed),
+        "失败尝试不能停在 Connected"
+    );
+    assert_eq!(
+        failed[0].error_message.as_deref(),
+        Some("任务已由用户中断"),
+        "失败原因要原样带上，界面写「请求失败：原因」"
+    );
+    assert_eq!(failed[0].attempt_index, 2);
+}

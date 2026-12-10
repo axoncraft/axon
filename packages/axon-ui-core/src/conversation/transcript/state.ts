@@ -368,6 +368,13 @@ export interface TurnState {
    * 正是「这一轮跑在哪一家」的答案。
    */
   providerRoute: string | null;
+  /**
+   * 本轮最近一条 provider 状态帧的记录时间（Unix 毫秒）。
+   *
+   * 工作状态行是纯事件驱动的瞬时值：订阅重连（baseline 不补帧）或丢帧之后，它会一直
+   * 停在最后一条 `已连接`。这份时间是判断「这一行还新鲜吗」的唯一依据。
+   */
+  providerFrameAtMs: number | null;
   /** 本轮第一条 durable 事件的记录时间；回放时用来还原真实耗时。 */
   firstEventAtMs: number | null;
   /** 本轮最后一条 durable 事件的记录时间。 */
