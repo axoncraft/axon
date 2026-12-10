@@ -36,16 +36,57 @@ fn pinned_snapshot_is_the_first_one_for_the_window() {
     assert!(Arc::ptr_eq(&pinned, &first), "同一窗口内必须保持首份快照");
 }
 
-/// 冻结键随会话与窗口变化：换窗或新会话必须拿到新的键，否则改动永远不生效。
+/// 冻结键随会话、工作区与窗口变化：换窗、换工作区或新会话都必须拿到新的键，否则改动永远不生效。
 #[test]
-fn freeze_key_is_scoped_to_session_and_window() {
+fn freeze_key_is_scoped_to_workspace_session_and_window() {
     let (config_path, _snapshot) = test_snapshot("key");
-    let same = startup_snapshot_freeze_key(&config_path, "session-a");
-    assert_eq!(same, startup_snapshot_freeze_key(&config_path, "session-a"));
-    assert_ne!(same, startup_snapshot_freeze_key(&config_path, "session-b"));
+    let workspace = config_path
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("配置路径应在运行态根下")
+        .join("workspace");
+    let other_workspace = workspace.with_file_name("workspace-other");
+    let same = startup_snapshot_freeze_key(&config_path, &workspace, "session-a");
+    assert_eq!(
+        same,
+        startup_snapshot_freeze_key(&config_path, &workspace, "session-a")
+    );
+    assert_ne!(
+        same,
+        startup_snapshot_freeze_key(&config_path, &workspace, "session-b")
+    );
+    assert_ne!(
+        same,
+        startup_snapshot_freeze_key(&config_path, &other_workspace, "session-a"),
+        "同一会话切换工作区必须换键：快照里的 Workspace 指令链按 cwd 解析"
+    );
     assert!(
         same.contains(axon_agent_runtime::DEFAULT_WINDOW_ID),
         "没有便签时必须回落到确定性窗口身份：{same}"
+    );
+}
+
+/// 显式刷新必须穿透冻结：同一份配置下所有窗口的条目都要释放，别的配置不受影响。
+#[test]
+fn release_config_drops_every_window_of_that_config_only() {
+    let freeze = StartupSnapshotFreeze::default();
+    let (config_path, snapshot) = test_snapshot("release");
+    let other_config = config_path.with_file_name("other-config.toml");
+    let cwd = config_path
+        .parent()
+        .expect("配置路径应有父目录")
+        .join("workspace");
+    let key = startup_snapshot_freeze_key(&config_path, &cwd, "session-a");
+    let other_key = startup_snapshot_freeze_key(&other_config, &cwd, "session-a");
+    freeze.pin(&key, Arc::clone(&snapshot));
+    freeze.pin(&other_key, Arc::clone(&snapshot));
+
+    freeze.release_config(&config_path);
+
+    assert!(freeze.pinned(&key).is_none(), "刷新后必须释放该配置的冻结");
+    assert!(
+        freeze.pinned(&other_key).is_some(),
+        "别的配置的冻结不得被牵连"
     );
 }
 

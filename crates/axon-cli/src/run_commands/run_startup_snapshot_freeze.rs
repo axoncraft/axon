@@ -76,13 +76,24 @@ impl StartupSnapshotFreeze {
     }
 }
 
-/// 冻结键：配置路径 + 会话 + 当前上下文窗口。///
-/// 窗口身份取自会话便签的 `current_window_id`：换窗即换键，冻结自然失效，不需要额外的失效通知。
+/// 冻结键：配置路径 + 工作区目录 + 会话 + 当前上下文窗口。
+///
+/// 工作区必须进键：启动快照里的 Workspace 指令链、技能目录与 `.mcp.json` 都按 cwd 解析，
+/// 同一会话切到另一个工作区却沿用旧快照，模型会按上一个项目的规则干活。切工作区本来就要
+/// 重写前缀，重建快照不额外损失命中。
+///
+/// 窗口身份取自会话便签的 `current_window_id`：换窗即换键，冻结自然失效，不需要额外的
+/// 失效通知。
 #[must_use]
-pub(crate) fn startup_snapshot_freeze_key(config_path: &Path, session_id: &str) -> String {
+pub(crate) fn startup_snapshot_freeze_key(
+    config_path: &Path,
+    cwd: &Path,
+    session_id: &str,
+) -> String {
     format!(
-        "{}|{session_id}|{}",
+        "{}|{}|{session_id}|{}",
         config_path.display(),
+        cwd.display(),
         current_window_id(config_path, session_id)
     )
 }

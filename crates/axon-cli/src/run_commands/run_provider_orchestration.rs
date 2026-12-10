@@ -161,9 +161,9 @@ pub(crate) fn run_run_with_progress(
         Ok(cwd) => cwd,
         Err(error) => return cli_error(error),
     };
-    // 会话级静态前缀冻结：同一会话的同一上下文窗口内复用首份快照，不按 TTL 复验指纹。
-    // 换窗即换键（键里带当前窗口身份），改动只在下一个窗口或新会话生效。
-    let freeze_key = startup_snapshot_freeze_key(&path, &identities.session_id);
+    // 会话级静态前缀冻结：同一会话、同一工作区、同一上下文窗口内复用首份快照，不按 TTL
+    // 复验指纹。换窗或换工作区即换键，改动只在下一个窗口或新会话生效。
+    let freeze_key = startup_snapshot_freeze_key(&path, &effective_cwd, &identities.session_id);
     let freeze = shared_startup_snapshot_freeze();
     let startup = match freeze.pinned(&freeze_key) {
         Some(snapshot) => snapshot,

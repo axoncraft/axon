@@ -20,6 +20,7 @@ const BODY_TOOLS_FIELD: &str = "tools";
 const BODY_INPUT_FIELD: &str = "input";
 const BODY_MESSAGES_FIELD: &str = "messages";
 const MESSAGE_ROLE_FIELD: &str = "role";
+const MESSAGE_CONTENT_FIELD: &str = "content";
 const MESSAGE_SYSTEM_ROLE: &str = "system";
 /// Anthropic 断点标记键：位置信号，不属于 prompt 内容。
 const CACHE_CONTROL_FIELD: &str = "cache_control";
@@ -347,14 +348,18 @@ fn hash_visible_blocks(system: &serde_json::Value) -> AxonResult<Vec<String>> {
 }
 
 /// 逐条计算剥离断点后的消息哈希，并记录最后一处断点覆盖到第几条消息。
+///
+/// 剥离开销按「消息是否带断点」判定：`without_cache_control` 只在真的带断点时才复制，
+/// 因此这里直接用它的返回值判断断点位置，不再单独遍历一遍消息树。
 fn hash_visible_messages(messages: &[serde_json::Value]) -> AxonResult<(Vec<String>, usize)> {
     let mut hashes = Vec::with_capacity(messages.len());
     let mut breakpoint_covered_messages = 0_usize;
     for (index, message) in messages.iter().enumerate() {
-        if contains_cache_control(message) {
+        let stripped = without_cache_control(message);
+        if matches!(stripped, Cow::Owned(_)) {
             breakpoint_covered_messages = index.saturating_add(1);
         }
-        hashes.push(hash_json(without_cache_control(message).as_ref())?);
+        hashes.push(hash_json(stripped.as_ref())?);
     }
     Ok((hashes, breakpoint_covered_messages))
 }
@@ -369,30 +374,58 @@ fn without_cache_control(value: &serde_json::Value) -> Cow<'_, serde_json::Value
     Cow::Owned(stripped)
 }
 
+/// 判断容器里是否存在块级断点。
+///
+/// 只有块级位置才会出现 Anthropic 的 `cache_control`：容器元素（system 块、消息、工具定义）
+/// 本身，以及消息 `content` 数组下的块。更深层的同名键属于工具入参等业务数据（例如某个
+/// 工具的入参恰好叫 `cache_control`），照常参与哈希，不能被当成断点剥离。
 fn contains_cache_control(value: &serde_json::Value) -> bool {
     match value {
-        serde_json::Value::Object(map) => {
-            map.contains_key(CACHE_CONTROL_FIELD) || map.values().any(contains_cache_control)
-        }
-        serde_json::Value::Array(items) => items.iter().any(contains_cache_control),
+        serde_json::Value::Array(items) => items.iter().any(block_carries_cache_control),
+        other => block_carries_cache_control(other),
+    }
+}
+
+fn block_carries_cache_control(value: &serde_json::Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    if map.contains_key(CACHE_CONTROL_FIELD) {
+        return true;
+    }
+    match map.get(MESSAGE_CONTENT_FIELD) {
+        Some(serde_json::Value::Array(blocks)) => blocks.iter().any(|block| {
+            block
+                .as_object()
+                .is_some_and(|block| block.contains_key(CACHE_CONTROL_FIELD))
+        }),
         _ => false,
     }
 }
 
+/// 按同一口径剥离块级断点：只删容器元素与其 `content` 块的 `cache_control`。
 fn strip_cache_control(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::Object(map) => {
-            map.remove(CACHE_CONTROL_FIELD);
-            for child in map.values_mut() {
-                strip_cache_control(child);
-            }
-        }
         serde_json::Value::Array(items) => {
             for item in items {
-                strip_cache_control(item);
+                strip_block_cache_control(item);
             }
         }
-        _ => {}
+        other => strip_block_cache_control(other),
+    }
+}
+
+fn strip_block_cache_control(block: &mut serde_json::Value) {
+    let Some(map) = block.as_object_mut() else {
+        return;
+    };
+    map.remove(CACHE_CONTROL_FIELD);
+    if let Some(serde_json::Value::Array(blocks)) = map.get_mut(MESSAGE_CONTENT_FIELD) {
+        for block in blocks {
+            if let Some(block) = block.as_object_mut() {
+                block.remove(CACHE_CONTROL_FIELD);
+            }
+        }
     }
 }
 
@@ -512,6 +545,39 @@ mod event_metadata_tests {
         assert_eq!(
             second.compare(Some(&first)).reason,
             ProviderVisibleCacheBreakReason::ExactReplay
+        );
+    }
+
+    /// 工具入参里的同名键是业务数据而不是断点：必须照常参与哈希，也不能被算成断点覆盖。
+    #[test]
+    fn nested_cache_control_inside_tool_input_stays_content() {
+        let body = |value: &str| {
+            format!(
+                r#"{{"model":"m","tools":[],"system":[],"messages":[
+                    {{"role":"assistant","content":[
+                        {{"type":"tool_use","id":"c1","name":"t","input":{{"cache_control":"{value}"}}}}
+                    ]}}
+                ]}}"#
+            )
+        };
+        let first = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            &body("keep"),
+        )
+        .expect("首份形状");
+        let second = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            &body("drop"),
+        )
+        .expect("次份形状");
+
+        assert_ne!(
+            first.message_hashes, second.message_hashes,
+            "入参里的 cache_control 属于内容，改动必须被哈希看见"
+        );
+        assert_eq!(
+            first.breakpoint_covered_messages, 0,
+            "深层同名键不得被当成块级断点"
         );
     }
 

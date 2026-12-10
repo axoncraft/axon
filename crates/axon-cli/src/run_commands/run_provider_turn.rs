@@ -78,9 +78,17 @@ impl CliProviderTurnRunner {
         let command = provider_run_command(&self.config_path, &request)
             .map_err(TurnExecutionError::permanent)?;
         // 快照是纯加速能力：缓存不可用或命中失败时，主路径仍会现场构建，语义不变。
-        let startup_snapshot = self
-            .startup_snapshots
-            .acquire(&self.config_path, Path::new(&request.cwd));
+        //
+        // 冻结命中时不再走 `acquire`：冻结期内 acquire 的重建结果一定被丢弃，白白付掉
+        // 指令链与技能目录的指纹遍历；上一次构建还带失败 MCP server 时，TTL 到期会现场
+        // 重探（秒级），那段延迟会直接压在首字之前。
+        let cwd = Path::new(&request.cwd);
+        let freeze_key =
+            super::startup_snapshot_freeze_key(&self.config_path, cwd, &request.session_id);
+        let startup_snapshot = match super::shared_startup_snapshot_freeze().pinned(&freeze_key) {
+            Some(snapshot) => Some(snapshot),
+            None => self.startup_snapshots.acquire(&self.config_path, cwd),
+        };
         // 该边界内的失败只会发生在注册与准备阶段，尚未发出 Provider 请求，可安全重试。
         let run_result = execute_provider_command(ProviderCommandContext {
             config_path: &self.config_path,

@@ -59,6 +59,7 @@ axon memory inspect <memory-id>
 - Memory 的 JSON 记录包含稳定的 `memoryKind` 字段，取值为 `profile`、`preference`、`experience`、`knowledge` 或 `procedure`；Personal 只允许前两类，Workspace 只允许后三类。
 - 打开旧版本写入的 Memory 库时，缺少 `memoryKind` 列的 `memory_records` 会被整体重命名为 `memory_records_legacy_<毫秒时间戳>` 并释放其索引名，随后建出目标态新表；旧行不删除也不猜测类型。`GET /api/v1/memory/stats` 的 `legacyRecordTables` 会列出这些归档表，界面以告警条呈现。
 - `axon memory consistency` 同时核对两个方向：记录到投影的缺口，以及投影到记录的残留（`orphan: projections=… text_documents=…`）。后者覆盖「记录已不存在但向量投影、Tantivy 文档或 HNSW 向量仍在」的历史残留；`--repair` 会清理这类残留并用完整投影集整体替换物理向量索引。
+- 静态前缀（系统提示、`AGENTS.md`、个人记忆、技能目录、MCP 工具表）在同一会话、同一工作区、同一上下文窗口内复用第一份启动快照：对它们的改动不在会话中途进入前缀，而在新会话或换窗后生效；MCP 工具表还可用显式刷新立即生效，入口是 TUI `/mcp` 与网关 MCP 重探（两者都会释放该配置下所有窗口的冻结）。冻结是进程内能力：Daemon 长驻进程跨轮复用同一份快照，`axon run` 每次都是新进程，因而每次运行都会重建快照、改动立刻生效。
 - 桌面记忆管理通过 Gateway `/api/v1/memory` 使用 `memoryKind`、`scope`、有界游标分页和当前作用域统计；`scope` 取值为 `all`、`personal`、`workspace` 或 `workspace:<namespace>`，实际存在的 scope 由 `/memory/scopes` 列出。`POST /memory/{memoryId}` 以 `supersedesMemoryIds` 形成修改关系，`POST /memory/{memoryId}/forget` 写入 tombstone，`DELETE /memory/{memoryId}` 执行物理删除。仓库类型（`experience`、`knowledge`、`procedure`）写入时必须提供 `workspacePath` 文件夹绝对路径，请求体可以是单条对象、数组或 `{"records": [...]}` 包装体。客户端不得提交 `userRef` 或 `namespaceRef`，回执中的 `needsRepair` 表示索引投影清理状态。
 
 ## Daemon 与 Cron

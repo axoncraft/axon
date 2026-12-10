@@ -286,16 +286,18 @@ fn mcp_degraded_runtime_note(
     (!already_present).then_some(note)
 }
 
-/// 静态前缀在会话内冻结：把「改了为什么没生效」讲清楚。
+/// 静态前缀在会话窗口内保持稳定：把「改了为什么没生效」讲清楚。
 ///
 /// 只在非首次请求时追加一次（历史非空即非首次），历史里已有同类 note 时不再重复。
+/// 措辞按条件句写：命令行单次运行每轮都是新进程，快照会随进程重建、改动立刻生效；
+/// 断言「本会话已冻结」在那种场景下是假话，会让模型误判新内容没被加载。
 fn frozen_prefix_runtime_note(history: &[AgentModelMessage]) -> Option<AgentModelMessage> {
     if history.is_empty() {
         return None;
     }
     let note = AgentModelMessage::runtime_note(
         AgentRuntimeNoteKind::PrefixFrozen,
-        "本会话的静态前缀（系统提示、AGENTS.md、记忆、技能目录、MCP 工具表）在首个请求后冻结；对它们的改动会在新会话或换窗后生效，本会话内以既有前缀为准。",
+        "本会话的静态前缀（系统提示、AGENTS.md、记忆、技能目录、MCP 工具表）在同一上下文窗口内保持稳定。若发现它们与磁盘上的现状不一致，说明这些改动发生在当前窗口建立之后：会在新会话或换窗后生效；MCP 工具表可在 TUI `/mcp` 或网关重探后立即生效。不要据此判定某项能力不存在。",
     );
     let already_present = history.iter().any(|message| message.kind == note.kind);
     (!already_present).then_some(note)
