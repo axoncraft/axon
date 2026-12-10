@@ -249,24 +249,38 @@ const ORIGIN_CHANNEL_KEY: &str = "originChannel";
 const USER_AGENT_CHANNEL_KEY: &str = "userAgentChannel";
 /// 车道渠道的 transport 键：旧载荷没有 `originChannel` 时退回它。
 const CHANNEL_KEY: &str = "channel";
+/// 语音子模态在 `originChannel` 上的标记：User-Agent 回落到宿主端 `channel`（desktop / app）。
+const VOICE_ORIGIN_CHANNEL: &str = "voice";
 
 /// 解析本轮入口渠道。
 ///
 /// 这是对外 User-Agent 的取值来源：同一条会话被另一端续聊时，
 /// `originChannel` 已经是续聊那一端，因此 UA 跟着换，而不是一直挂着会话所属渠道。
-/// 外部事件另有 `userAgentChannel`（webhook），它只影响 UA，不改变来源标注。
+/// 外部事件另有 `userAgentChannel`（webhook），它只影响 UA，不改变来源标注；
+/// 语音子模态保留 `originChannel=voice` 给运行时识别，UA 回到其宿主端渠道（`desktop` / `app`）。
 pub(crate) fn client_channel_of(
     transport_context: Option<&serde_json::Value>,
 ) -> axon_client_identity::ClientChannel {
-    let value = transport_context
-        .and_then(|context| {
-            context
-                .get(USER_AGENT_CHANNEL_KEY)
-                .or_else(|| context.get(ORIGIN_CHANNEL_KEY))
-                .or_else(|| context.get(CHANNEL_KEY))
-        })
-        .and_then(serde_json::Value::as_str);
-    axon_client_identity::ClientChannel::parse(value)
+    let field = |key: &str| {
+        transport_context
+            .and_then(|context| context.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(ua_channel) = field(USER_AGENT_CHANNEL_KEY) {
+        return axon_client_identity::ClientChannel::parse(Some(ua_channel));
+    }
+    if let Some(origin) = field(ORIGIN_CHANNEL_KEY) {
+        if let Some(channel) = axon_client_identity::ClientChannel::parse_explicit(Some(origin)) {
+            return channel;
+        }
+        if origin == VOICE_ORIGIN_CHANNEL {
+            return axon_client_identity::ClientChannel::parse(field(CHANNEL_KEY));
+        }
+        return axon_client_identity::ClientChannel::Cli;
+    }
+    axon_client_identity::ClientChannel::parse(field(CHANNEL_KEY))
 }
 
 /// 把本轮车道登记进问答事件路由，返回 RAII 注销句柄。
@@ -347,5 +361,31 @@ mod tests {
             "userAgentChannel": "webhook",
         });
         assert_eq!(client_channel_of(Some(&context)), ClientChannel::Webhook);
+    }
+
+    #[test]
+    fn voice_turns_fall_back_to_host_client_channel_instead_of_cli() {
+        let desktop_voice = serde_json::json!({
+            "channel": "desktop",
+            "originChannel": "voice",
+            "voice": true,
+        });
+        assert_eq!(
+            client_channel_of(Some(&desktop_voice)),
+            ClientChannel::Desktop
+        );
+
+        let app_voice = serde_json::json!({
+            "channel": "app",
+            "originChannel": "voice",
+            "voice": true,
+        });
+        assert_eq!(client_channel_of(Some(&app_voice)), ClientChannel::App);
+
+        let title_turn = serde_json::json!({
+            "channel": "desktop",
+            "originChannel": "axon-title",
+        });
+        assert_eq!(client_channel_of(Some(&title_turn)), ClientChannel::Cli);
     }
 }

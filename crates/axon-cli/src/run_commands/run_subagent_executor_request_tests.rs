@@ -542,3 +542,28 @@ fn read_only_spawn_agent_child_strips_write_and_shell_tools() {
     );
     let _ = fs::remove_dir_all(config_path.parent().unwrap());
 }
+
+#[test]
+fn child_request_inherits_parent_client_channel() {
+    for expected in [
+        axon_client_identity::ClientChannel::Desktop,
+        axon_client_identity::ClientChannel::App,
+    ] {
+        let config_path = temp_config_path(&format!("subagent-ua-{}", expected.as_str()));
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let mut environment = fixture_environment(config_path.clone());
+        environment.client_channel = expected;
+        environment.cwd = config_path.parent().unwrap().to_path_buf();
+        environment.startup = Arc::new(
+            crate::run_commands::RunStartupSnapshot::build(&config_path, &environment.cwd).unwrap(),
+        );
+        let executor = ProviderRunSubagentExecutor::new(environment);
+        let input = fixture_execution_input("/root/review");
+
+        let child_request = executor
+            .child_request(&input, None)
+            .expect("子代理请求应构造成功");
+        assert_eq!(child_request.client_channel, expected);
+        let _ = fs::remove_dir_all(config_path.parent().unwrap());
+    }
+}

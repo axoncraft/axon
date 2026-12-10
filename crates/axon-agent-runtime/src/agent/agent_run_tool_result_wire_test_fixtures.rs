@@ -1,4 +1,19 @@
-use crate::{AgentRunToolResultReceipt, AgentRunToolResultReceiptFacts, ProviderToolCall};
+use crate::{
+    AgentModelMessage, AgentRunToolOutputPolicy, AgentRunToolResultReceipt,
+    AgentRunToolResultReceiptFacts, ProviderToolCall,
+};
+
+pub(super) fn default_output_policy() -> AgentRunToolOutputPolicy {
+    AgentRunToolOutputPolicy::default()
+}
+
+pub(super) fn tool_result(message: &AgentModelMessage) -> &crate::AgentModelToolResultMetadata {
+    message
+        .provider_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.tool_result.as_ref())
+        .expect("应生成结构化 tool result")
+}
 
 pub(super) fn tool_call(id: &str) -> ProviderToolCall {
     ProviderToolCall::new(id, "builtin.search", "{}")

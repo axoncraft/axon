@@ -27,7 +27,7 @@ impl InTurnToolFoldGuard {
     /// 当未触发换窗且已过冷却步数时尝试执行半程折叠。
     ///
     /// 返回本次净节省的字符数（`None` 表示没有折叠）：调用方据此把 Provider 实测锚点
-    /// 按节省量下调，而不是把锚点整个丢掉——锚点一旦丢失，换窗闸门就会在折叠之后失明。
+    /// 按节省量下调，而不是把锚点整个丢掉；锚点一旦丢失，换窗闸门就会在折叠之后失明。
     pub(super) fn maybe_fold(
         &mut self,
         messages: &mut AgentModelHistorySnapshot,

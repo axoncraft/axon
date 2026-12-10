@@ -66,8 +66,8 @@ pub use crate::agent_run_tool_result_wire::{
     agent_run_tool_result_receipts_from_facts, agent_run_tool_result_requires_archive,
 };
 pub use crate::agent_run_tool_result_wire::{
-    TOOL_RESULT_BATCH_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_TOKENS,
-    TOOL_RESULT_MIN_INLINE_BYTES, TOOL_RESULT_OMISSION_SEPARATOR, retain_head_tail_bytes,
-    tool_result_omission_notice,
+    TOOL_RESULT_BATCH_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_BYTES,
+    TOOL_RESULT_MAX_INLINE_TOKENS, TOOL_RESULT_MIN_INLINE_BYTES, TOOL_RESULT_OMISSION_SEPARATOR,
+    retain_head_tail_bytes, tool_result_omission_notice,
 };
 pub use crate::agent_turn_runtime::{agent_turn_event_part_id, agent_turn_provider_retry_part_id};

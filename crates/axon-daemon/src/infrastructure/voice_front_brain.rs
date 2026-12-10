@@ -147,6 +147,8 @@ pub struct AsrCorrectionRequest {
     pub hot_words: Vec<String>,
     /// 最近数轮对话摘录（用于同音消歧）。
     pub recent_context: Option<String>,
+    /// 发起语音会话的客户端渠道（桌面端或移动端 App）。
+    pub client_channel: axon_client_identity::ClientChannel,
 }
 
 /// 前脑单轮流式请求。
@@ -170,6 +172,8 @@ pub struct FrontBrainRequest {
     pub budget_warning: Option<String>,
     /// 本轮用户语音识别定稿（或系统事件播报请求）。
     pub user_utterance: String,
+    /// 发起语音会话的客户端渠道（桌面端或移动端 App）。
+    pub client_channel: axon_client_identity::ClientChannel,
     /// 本轮取消标志：置 `true` 后应尽快中止流式生成（仅取消当前前脑与朗读，不影响主会话委派）。
     pub cancel: Arc<AtomicBool>,
 }
@@ -205,6 +209,16 @@ pub trait VoiceFrontBrain: Send + Sync {
 
     /// 预热前脑模型连接与静态前缀（守护进程启动、配置变更或语音 `arming` 时调用，失败静默忽略）。
     fn prewarm(&self, _persona_instructions: &str, _tone_tags: &[String]) {}
+
+    /// 按请求方入口渠道预热前脑连接（未覆盖时回落默认预热实现）。
+    fn prewarm_for_channel(
+        &self,
+        _client_channel: axon_client_identity::ClientChannel,
+        persona_instructions: &str,
+        tone_tags: &[String],
+    ) {
+        self.prewarm(persona_instructions, tone_tags);
+    }
 
     /// 对 ASR 定稿文本做轻量同音错字与中英术语纠偏；失败或未启用时返回 `None` 沿用原文。
     fn correct_asr_transcript(&self, _request: AsrCorrectionRequest) -> Option<String> {

@@ -36,7 +36,7 @@ mod helpers;
 mod tools;
 pub(super) use helpers::{
     VoiceWorkspaceGuard, apply_turn_complete_plan, new_session_id, reject_reason, send_speaks,
-    spawn_front_brain_prewarm, voice_envelope,
+    spawn_front_brain_prewarm, voice_client_channel_kind, voice_envelope,
 };
 use helpers::{emit_front_clean_text, send_json};
 use tools::{ToolCallContext, ToolCallFeedback, execute_tool_call};
@@ -374,6 +374,7 @@ impl DualBrainSession {
             active_handoffs: self.handoffs.snapshot(),
             budget_warning: self.history.budget_warning(),
             user_utterance: prompt_text,
+            client_channel: helpers::voice_client_channel_kind(request),
             cancel,
         };
         let tx = self.front_tx.clone();

@@ -75,6 +75,7 @@ fn fixture_environment(config_path: PathBuf) -> ProviderRunSubagentEnvironment {
     let startup =
         Arc::new(crate::run_commands::RunStartupSnapshot::build(&config_path, &cwd).unwrap());
     ProviderRunSubagentEnvironment {
+        client_channel: axon_client_identity::ClientChannel::Cli,
         config,
         config_path,
         parent_session_id: fixture_parent_session_id().to_owned(),

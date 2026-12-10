@@ -113,6 +113,15 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
     }
 
     fn prewarm(&self, persona_instructions: &str, tone_tags: &[String]) {
+        self.prewarm_for_channel(ClientChannel::Desktop, persona_instructions, tone_tags);
+    }
+
+    fn prewarm_for_channel(
+        &self,
+        client_channel: ClientChannel,
+        persona_instructions: &str,
+        tone_tags: &[String],
+    ) {
         let config = self.current_config();
         let Ok(balanced) = resolve_front_model(&config, "voice-prewarm", unix_now_ms()) else {
             return;
@@ -120,7 +129,8 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         let static_system =
             build_front_brain_system_prompt_with_tone_tags(persona_instructions, tone_tags);
         let static_messages = vec![AgentModelMessage::context("system", static_system)];
-        let Ok(transport_input) = build_front_brain_transport_input(&balanced, static_messages)
+        let Ok(transport_input) =
+            build_front_brain_transport_input(&balanced, static_messages, client_channel)
         else {
             return;
         };
@@ -165,8 +175,8 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             server_conversation_state_ref: None,
             anthropic_max_tokens: transport_input.anthropic_max_tokens,
         };
-        let Ok(request_plan) = ProviderStreamingHttpRequestRuntime
-            .plan_with_channel(request_input, ClientChannel::Desktop)
+        let Ok(request_plan) =
+            ProviderStreamingHttpRequestRuntime.plan_with_channel(request_input, client_channel)
         else {
             return;
         };
@@ -227,7 +237,8 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             &request.active_handoffs,
             request.budget_warning.as_deref(),
         );
-        let transport_input = build_front_brain_transport_input(&balanced, messages)?;
+        let transport_input =
+            build_front_brain_transport_input(&balanced, messages, request.client_channel)?;
 
         let endpoint = transport_input.base_url.clone();
         let wire_transport = transport_input.wire_transport;
@@ -344,6 +355,7 @@ fn emit_missing_stream_tail(
 pub(crate) fn build_front_brain_transport_input(
     balanced: &ChannelBalancedModel,
     messages: Vec<AgentModelMessage>,
+    client_channel: ClientChannel,
 ) -> Result<ProviderStreamingTransportInput, String> {
     let protocol = ProviderStreamProtocol::from_code(&balanced.provider.protocol)
         .map_err(|error| format!("前脑模型协议不受支持：{error:?}"))?;
@@ -351,7 +363,7 @@ pub(crate) fn build_front_brain_transport_input(
     let reasoning_effort = front_brain_reasoning_effort(protocol, balanced.model.thinking_off_wire);
     let mut transport_input =
         agent_run_provider_streaming_transport_input::<()>(AgentRunProviderTransportInput {
-            client_channel: ClientChannel::Desktop,
+            client_channel,
             model: &balanced.model,
             provider: &balanced.provider,
             messages,
@@ -652,3 +664,7 @@ fn unix_now_ms() -> u64 {
 #[cfg(test)]
 #[path = "voice_front_brain_adapter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "voice_front_brain_adapter_runtime_tests.rs"]
+mod runtime_tests;

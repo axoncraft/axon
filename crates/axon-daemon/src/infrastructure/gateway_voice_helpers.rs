@@ -342,6 +342,7 @@ pub(super) async fn maybe_correct_final_text(
     hot_words: &[String],
     recent_context: Option<String>,
     raw_text: &str,
+    start_request: Option<&super::StartRequest>,
 ) -> String {
     if should_skip_asr_correction(raw_text) {
         return raw_text.to_owned();
@@ -360,6 +361,10 @@ pub(super) async fn maybe_correct_final_text(
         raw_text: trimmed.to_owned(),
         hot_words: hot_words.to_vec(),
         recent_context,
+        client_channel: start_request.map_or(
+            axon_client_identity::ClientChannel::Desktop,
+            super::super::gateway_voice_dual_brain::voice_client_channel_kind,
+        ),
     };
     /*
      * 纠错是锦上添花，绝不能拖住收口：外层给硬超时，到点直接放行原始文本。

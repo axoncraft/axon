@@ -217,17 +217,44 @@ pub(super) fn interaction_transport_context(interaction: &InteractionRecord) -> 
      * 外部事件没有人类发送端：它对上游一律是 webhook 入口，具体是哪一家（github、jira…）
      * 仍留在 `channel` 上。User-Agent 取这一项，因此外部事件报 `axon-webhook`，
      * 而不是被当成命令行。
+     *
+     * 桌面端、移动端 App 与语音等一方入口同样经网关入站并带 `external:` 幂等前缀，
+     * 不能把它们也标成 webhook，否则桌面与移动端都会被当成 `axon-webhook`。
      */
     if interaction.source.client() == Some("voice") {
         context["voice"] = serde_json::Value::Bool(true);
-    } else if interaction
+    } else if should_mark_webhook_user_agent(interaction) {
+        context["userAgentChannel"] = serde_json::Value::String("webhook".to_owned());
+    }
+    context
+}
+
+/// 判定该入站记录的 User-Agent 是否应强制归为 `webhook`。
+///
+/// 只有走外部事件入口（`external:` 前缀）且入口来源不是一方客户端/内部入口时，
+/// 才需要覆盖 `userAgentChannel = "webhook"`；桌面端（`desktop`）、移动端（`app`）、
+/// 终端与内部任务保留各自来源。
+fn should_mark_webhook_user_agent(interaction: &InteractionRecord) -> bool {
+    if !interaction
         .source
         .source_message_id()
         .starts_with(EXTERNAL_EVENT_SOURCE_PREFIX)
     {
-        context["userAgentChannel"] = serde_json::Value::String("webhook".to_owned());
+        return false;
     }
-    context
+    !matches!(
+        axon_client_identity::ClientChannel::parse_explicit(Some(
+            interaction.source.origin_channel(),
+        )),
+        Some(
+            axon_client_identity::ClientChannel::Tui
+                | axon_client_identity::ClientChannel::Cli
+                | axon_client_identity::ClientChannel::Desktop
+                | axon_client_identity::ClientChannel::App
+                | axon_client_identity::ClientChannel::Cron
+                | axon_client_identity::ClientChannel::Goal
+        )
+    )
 }
 
 /// 由投递项派生的主 turn 所对应的投递项通知 ID。
@@ -423,5 +450,43 @@ mod tests {
         assert_eq!(resumed_ctx["channel"], serde_json::json!("desktop"));
         assert_eq!(resumed_ctx["originChannel"], serde_json::json!("app"));
         assert!(resumed_ctx.get("userAgentChannel").is_none());
+    }
+
+    #[test]
+    fn desktop_and_app_external_ingress_do_not_receive_webhook_user_agent() {
+        for (channel, client, expected_origin) in [
+            ("desktop", Some("desktop"), "desktop"),
+            ("desktop", None, "desktop"),
+            ("app", Some("app"), "app"),
+            ("desktop", Some("app"), "app"),
+        ] {
+            let mut record = interaction(None);
+            let mut source =
+                InteractionSource::new(channel, "external:sha256-digest").expect("合法网关来源");
+            if let Some(client) = client {
+                source = source.with_client(client).expect("合法客户端");
+            }
+            record.source = source;
+            let context = interaction_transport_context(&record);
+            assert_eq!(context["channel"], serde_json::json!(channel));
+            assert_eq!(context["originChannel"], serde_json::json!(expected_origin));
+            assert!(
+                context.get("userAgentChannel").is_none(),
+                "经网关入站的 {expected_origin} 不得被误标为 webhook"
+            );
+        }
+
+        for ext_channel in ["webhook", "http", "jira"] {
+            let mut record = interaction(None);
+            record.source = InteractionSource::new(ext_channel, "external:sha256-webhook")
+                .and_then(|source| source.with_client(ext_channel))
+                .expect("合法外部事件来源");
+            let context = interaction_transport_context(&record);
+            assert_eq!(
+                context["userAgentChannel"],
+                serde_json::json!("webhook"),
+                "外部事件 {ext_channel} 必须继续标注为 webhook"
+            );
+        }
     }
 }

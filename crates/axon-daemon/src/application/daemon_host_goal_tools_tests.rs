@@ -648,3 +648,41 @@ fn workspace_disclosure_shares_workspace_ledger_but_hides_global_goals() {
         .expect_err("群聊不能更新 Global Goal");
     assert!(update_error.to_string().contains("不可见"));
 }
+
+#[test]
+fn goal_created_from_webhook_strips_user_agent_channel_override() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let workspace_id = register_workspace(&store, directory.path());
+    let host = start_host(&store, "goal-ua-host");
+
+    let mut request = tool_request(
+        Some(&workspace_id),
+        "goal-from-webhook",
+        GoalToolCommand::Create(create_command(true)),
+    );
+    request.transport_context = Some(serde_json::json!({
+        "channel": "github",
+        "originChannel": "github",
+        "userAgentChannel": "webhook",
+        "destination": "github-issue-1",
+        "audience": axon_domain::AudienceContext::new(
+            axon_domain::AudienceKind::Private,
+            DisclosurePolicy::PrivateOnly,
+        ),
+    }));
+    let receipt = host.goal_tool_value(request).expect("创建 Goal 应成功");
+    let goal_id = goal_id_of(&receipt);
+    let executions = store
+        .list_executions_for_goal(&goal_id, 5)
+        .expect("读取 Goal execution");
+    assert_eq!(executions.len(), 1);
+    let payload: Value =
+        serde_json::from_str(&executions[0].payload_json).expect("解析 execution payload");
+    let transport = &payload["transportContext"];
+    assert_eq!(transport["originChannel"], json!("goal"));
+    assert!(
+        transport.get("userAgentChannel").is_none(),
+        "Goal 执行上下文不得继承创建轮次的 userAgentChannel"
+    );
+}

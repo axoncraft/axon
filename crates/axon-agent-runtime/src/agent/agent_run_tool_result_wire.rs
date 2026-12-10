@@ -23,8 +23,8 @@ mod agent_run_tool_result_output;
 pub use agent_run_tool_result_output::{
     AgentRunToolOutputPolicy, TOOL_RESULT_BATCH_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_BYTES,
     TOOL_RESULT_MAX_INLINE_TOKENS, TOOL_RESULT_MIN_INLINE_BYTES, TOOL_RESULT_OMISSION_SEPARATOR,
-    agent_run_tool_result_archive_text,
-    agent_run_tool_result_requires_archive, retain_head_tail_bytes, tool_result_omission_notice,
+    agent_run_tool_result_archive_text, agent_run_tool_result_requires_archive,
+    retain_head_tail_bytes, tool_result_omission_notice,
 };
 use agent_run_tool_result_output::{
     tool_result_output, tool_result_shadow_archive_path, tool_result_success,

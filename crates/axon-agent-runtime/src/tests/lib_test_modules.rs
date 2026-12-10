@@ -2,6 +2,8 @@ pub use crate::*;
 
 #[path = "../agent/agent_run_tool_result_wire_message_tests.rs"]
 mod agent_run_tool_result_wire_message_tests;
+#[path = "../agent/agent_run_tool_result_wire_metadata_tests.rs"]
+mod agent_run_tool_result_wire_metadata_tests;
 #[path = "../agent/agent_run_tool_result_wire_test_fixtures.rs"]
 mod agent_run_tool_result_wire_test_fixtures;
 #[path = "../agent/agent_run_tool_result_wire_tests.rs"]

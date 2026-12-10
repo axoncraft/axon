@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 axon-eventlog = { path = "../axon-eventlog" }
 axon-agent-runtime = { path = "../axon-agent-runtime" }
+axon-client-identity = { path = "../axon-client-identity" }
 axon-config = { path = "../axon-config" }
 axon-crypto = { path = "../axon-crypto" }
 axon-domain = { path = "../axon-domain" }

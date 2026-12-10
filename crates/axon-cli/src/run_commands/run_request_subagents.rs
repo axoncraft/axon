@@ -32,6 +32,7 @@ pub(super) struct RunSubagentExecutionWiring {
 }
 
 pub(super) struct RunSubagentExecutionWiringInput<'a> {
+    pub(super) client_channel: axon_client_identity::ClientChannel,
     pub(super) config: &'a AxonConfig,
     pub(super) config_path: &'a Path,
     /// 父会话身份（`sessions.session_id`）。
@@ -85,6 +86,7 @@ pub(super) fn run_subagent_execution_wiring(
     let subagent_cancel_tokens = Arc::new(Mutex::new(HashMap::new()));
     let subagent_executor = Arc::new(ProviderRunSubagentExecutor::new(
         ProviderRunSubagentEnvironment {
+            client_channel: input.client_channel,
             config: input.config.clone(),
             config_path: input.config_path.to_path_buf(),
             parent_session_id: input.session_id.to_owned(),

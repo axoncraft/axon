@@ -108,6 +108,7 @@ pub(crate) trait RunSubagentExecutor: Send + Sync {
 /// provider child turn 执行所需的父运行环境快照。
 #[derive(Clone)]
 pub(crate) struct ProviderRunSubagentEnvironment {
+    pub(crate) client_channel: axon_client_identity::ClientChannel,
     pub(crate) config: axon_config::AxonConfig,
     pub(crate) config_path: std::path::PathBuf,
     /// 父会话身份（`sessions.session_id`）：子会话登记与续接引用挂在它上面。
@@ -233,7 +234,7 @@ impl ProviderRunSubagentExecutor {
                 transport_context: None,
                 notification_chat_id: None,
                 config_path: &self.environment.config_path,
-                client_channel: axon_client_identity::ClientChannel::Cli,
+                client_channel: self.environment.client_channel,
                 config: &self.environment.config,
                 cwd: &self.environment.cwd,
                 command: &command,
@@ -305,7 +306,7 @@ impl ProviderRunSubagentExecutor {
         .unwrap_or(CLI_RUN_DEFAULT_MODEL_PROFILE_ID);
 
         Ok(assemble_run_request(RunRequestAssemblyInput {
-            client_channel: axon_client_identity::ClientChannel::Cli,
+            client_channel: self.environment.client_channel,
             config_path: self.environment.config_path.clone(),
             session_id,
             run_session_id,

@@ -23,21 +23,31 @@ pub enum ClientChannel {
 }
 
 impl ClientChannel {
+    /// 仅识别显式已知的入口渠道字符串；未知或缺失取值返回 `None`。
+    ///
+    /// [`Self::parse`] 会在未知值时回落为 [`Self::Cli`]，而网关投递与子模态路由需要区分
+    /// 「明确的一方入口」和「外部渠道 / 语音子模态」，避免把它们误判成命令行或 webhook。
+    #[must_use]
+    pub fn parse_explicit(value: Option<&str>) -> Option<Self> {
+        match value.map(str::trim).unwrap_or_default() {
+            "tui" => Some(Self::Tui),
+            "cli" => Some(Self::Cli),
+            "desktop" => Some(Self::Desktop),
+            "app" => Some(Self::App),
+            "webhook" => Some(Self::Webhook),
+            "cron" => Some(Self::Cron),
+            "goal" => Some(Self::Goal),
+            _ => None,
+        }
+    }
+
     /// 从本轮来源渠道的字符串解析入口。
     ///
     /// 入参应当是「客户端优先、没有客户端退回来源渠道」的那一份（transport context 的
     /// `originChannel`）；未知取值按命令行处理，不编造新的产品名。
     #[must_use]
     pub fn parse(value: Option<&str>) -> Self {
-        match value.map(str::trim).unwrap_or_default() {
-            "tui" => Self::Tui,
-            "desktop" => Self::Desktop,
-            "app" => Self::App,
-            "webhook" => Self::Webhook,
-            "cron" => Self::Cron,
-            "goal" => Self::Goal,
-            _ => Self::Cli,
-        }
+        Self::parse_explicit(value).unwrap_or(Self::Cli)
     }
 
     const fn product(self) -> &'static str {
@@ -104,6 +114,23 @@ mod tests {
         assert_eq!(ClientChannel::parse(Some("goal")), ClientChannel::Goal);
         assert_eq!(ClientChannel::parse(Some("unknown")), ClientChannel::Cli);
         assert_eq!(ClientChannel::parse(None), ClientChannel::Cli);
+
+        assert_eq!(
+            ClientChannel::parse_explicit(Some("cli")),
+            Some(ClientChannel::Cli)
+        );
+        assert_eq!(
+            ClientChannel::parse_explicit(Some("desktop")),
+            Some(ClientChannel::Desktop)
+        );
+        assert_eq!(
+            ClientChannel::parse_explicit(Some("app")),
+            Some(ClientChannel::App)
+        );
+        assert_eq!(ClientChannel::parse_explicit(Some("github")), None);
+        assert_eq!(ClientChannel::parse_explicit(Some("voice")), None);
+        assert_eq!(ClientChannel::parse_explicit(Some(" ")), None);
+        assert_eq!(ClientChannel::parse_explicit(None), None);
     }
 
     #[test]

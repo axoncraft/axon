@@ -72,6 +72,9 @@ pub(super) struct DurableGovernancePayload {
     /// 轮前场景帧快照，保证结算与轮前判断使用同一份事实。
     #[serde(default)]
     persona_scene: Option<serde_json::Value>,
+    /// 原回合入口渠道记号（使治理与自我迭代子代理沿用同源 User-Agent）。
+    #[serde(default)]
+    client_channel: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,8 +126,23 @@ impl DurableGovernancePayload {
             persona_disclosure: Some(job.request.goal_disclosure_policy),
             agent_identity: Some(agent_identity_token(job.request.goal_disclosure_policy)),
             persona_scene: Some(persona_scene_snapshot(&job.request)),
+            client_channel: Some(job.request.client_channel.as_str().to_owned()),
         }
     }
+}
+
+/// 由载荷还原入口渠道；兼容未写新字段的旧载荷（回退到 `persona_scene.channel`）。
+fn payload_client_channel(
+    payload: &DurableGovernancePayload,
+) -> axon_client_identity::ClientChannel {
+    let token = payload.client_channel.as_deref().or_else(|| {
+        payload
+            .persona_scene
+            .as_ref()
+            .and_then(|scene| scene.get("channel"))
+            .and_then(serde_json::Value::as_str)
+    });
+    axon_client_identity::ClientChannel::parse(token)
 }
 
 /// 由载荷里的身份记号还原执行身份；缺失时保守按主代理私有处理。
@@ -519,7 +537,7 @@ fn rebuild_request(
         Some(cwd),
         RunRequestBuildOptions {
             transport_context: None,
-            client_channel: axon_client_identity::ClientChannel::Cli,
+            client_channel: payload_client_channel(payload),
             startup: Arc::clone(&startup),
             cancel_token: None,
             subagent_event_bus: None,
@@ -556,6 +574,7 @@ fn rewire_subagents(
     startup: &Arc<RunStartupSnapshot>,
 ) -> Result<(), String> {
     let wiring = run_subagent_execution_wiring(RunSubagentExecutionWiringInput {
+        client_channel: request.client_channel,
         config,
         config_path: &request.config_path,
         session_id: &request.session_id,
@@ -630,26 +649,5 @@ fn reasoning_message_from_record(record: &RunReasoningMessageRecord) -> AgentRun
 }
 
 #[cfg(test)]
-mod failure_classification_tests {
-    use super::governance_error_is_retryable;
-
-    #[test]
-    fn authentication_and_payload_errors_are_not_retried() {
-        assert!(!governance_error_is_retryable(
-            "API key 环境变量未设置：ANTHROPIC_AUTH_TOKEN"
-        ));
-        assert!(!governance_error_is_retryable(
-            "governance payload JSON 无效"
-        ));
-        assert!(!governance_error_is_retryable(
-            "governance 会话记录不可用：session_id=s1, assistant_part_id=a1"
-        ));
-    }
-
-    #[test]
-    fn transient_self_iteration_failure_remains_retryable() {
-        assert!(governance_error_is_retryable(
-            "governance 自我迭代有 1 个子任务未完成"
-        ));
-    }
-}
+#[path = "run_post_run_governance_worker_tests.rs"]
+mod failure_classification_tests;

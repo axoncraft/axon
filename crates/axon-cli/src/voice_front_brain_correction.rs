@@ -9,7 +9,6 @@ use axon_agent_runtime::{
     AgentModelMessage, AgentRunProviderTransportInput, ProviderStreamProtocol,
     ProviderStreamingTransportRuntime, agent_run_provider_streaming_transport_input,
 };
-use axon_client_identity::ClientChannel;
 use axon_config::AxonConfig;
 use axon_daemon::{
     AsrCorrectionRequest, build_asr_correction_system_prompt, should_skip_asr_correction,
@@ -47,7 +46,7 @@ pub(super) fn run_asr_correction(
 
     let mut transport_input =
         agent_run_provider_streaming_transport_input::<()>(AgentRunProviderTransportInput {
-            client_channel: ClientChannel::Desktop,
+            client_channel: request.client_channel,
             model: &balanced.model,
             provider: &balanced.provider,
             messages,

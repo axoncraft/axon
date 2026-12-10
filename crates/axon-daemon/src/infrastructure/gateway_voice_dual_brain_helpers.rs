@@ -18,10 +18,26 @@ use super::{GatewayHttpState, HandoffEvent};
 use crate::application::ExternalEventEnvelope;
 use crate::infrastructure::gateway_kernel::{GatewayContext, GatewayKernelError};
 
-/// 语音与文本共用 `desktop` 渠道（INV-13：不新增渠道）。
-const VOICE_CHANNEL: &str = "desktop";
 /// 语音事件的存活上限：超过这个时长的转写不再进入 turn。
 const VOICE_EVENT_TTL_MS: u64 = 60_000;
+
+/// 从语音会话请求解析发起端渠道枚举（移动端 `app-*` 走 `App`，其余走 `Desktop`）。
+pub(in crate::infrastructure::gateway_http) fn voice_client_channel_kind(
+    request: &StartRequest,
+) -> axon_client_identity::ClientChannel {
+    if request.client_session_id.starts_with("app-") {
+        axon_client_identity::ClientChannel::App
+    } else {
+        axon_client_identity::ClientChannel::Desktop
+    }
+}
+
+/// 从语音会话请求解析持久化与委派渠道记号（`"app"` 或 `"desktop"`）。
+pub(in crate::infrastructure::gateway_http) fn voice_client_channel(
+    request: &StartRequest,
+) -> &'static str {
+    voice_client_channel_kind(request).as_str()
+}
 
 /// RAII 工作区语音互斥锁：同工作区同一时刻只允许一路活跃语音会话。
 pub(in crate::infrastructure::gateway_http) struct VoiceWorkspaceGuard {
@@ -160,9 +176,10 @@ pub(in crate::infrastructure::gateway_http) fn voice_envelope(
     content: &str,
 ) -> ExternalEventEnvelope {
     let now_ms = system_now_ms();
+    let channel = voice_client_channel(request);
     ExternalEventEnvelope {
         client: Some("voice".to_owned()),
-        source_channel: VOICE_CHANNEL.to_owned(),
+        source_channel: channel.to_owned(),
         event_id: format!("voice-{connection_session_id}-{seq}"),
         session_id: Some(session_id.clone()),
         workspace_id: request.workspace_id.clone(),
@@ -171,7 +188,7 @@ pub(in crate::infrastructure::gateway_http) fn voice_envelope(
         content: content.to_owned(),
         title: None,
         correlation_key: None,
-        reply_channel: VOICE_CHANNEL.to_owned(),
+        reply_channel: channel.to_owned(),
         reply_destination: request.reply_destination.clone(),
         attachments: Vec::new(),
         model: request.model.clone(),
@@ -214,6 +231,7 @@ pub(in crate::infrastructure::gateway_http) fn new_session_id() -> String {
 pub(in crate::infrastructure::gateway_http) fn spawn_front_brain_prewarm(
     state: &Arc<GatewayHttpState>,
     metrics: &Arc<VoiceMetrics>,
+    client_channel: axon_client_identity::ClientChannel,
 ) {
     let Some(front_brain) = state.voice_front_brain.as_ref().map(Arc::clone) else {
         return;
@@ -223,7 +241,7 @@ pub(in crate::infrastructure::gateway_http) fn spawn_front_brain_prewarm(
     std::thread::spawn(move || {
         let persona = runtime.persona_instructions();
         let tone_tags = runtime.default_tone_tags().to_vec();
-        front_brain.prewarm(&persona, &tone_tags);
+        front_brain.prewarm_for_channel(client_channel, &persona, &tone_tags);
     });
 }
 
@@ -233,4 +251,52 @@ fn system_now_ms() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StartRequest, voice_client_channel, voice_client_channel_kind, voice_envelope};
+    use axon_client_identity::ClientChannel;
+    use axon_domain::DaemonSessionId;
+
+    fn sample_request(client_session_id: &str) -> StartRequest {
+        StartRequest {
+            client_session_id: client_session_id.to_owned(),
+            workspace_id: "ws-voice".to_owned(),
+            reply_destination: "dest-voice".to_owned(),
+            session_id: "sess-voice".to_owned(),
+            lang: "zh-CN".to_owned(),
+            tts: false,
+            submit: true,
+            model: None,
+            reasoning_effort: None,
+            client_location: None,
+        }
+    }
+
+    #[test]
+    fn voice_helpers_derive_client_channel_from_session_prefix() {
+        let session_id = DaemonSessionId::new("01J8Z0000000000000000000V1").expect("合法会话 ID");
+
+        let app_req = sample_request("app-123");
+        assert_eq!(voice_client_channel_kind(&app_req), ClientChannel::App);
+        assert_eq!(voice_client_channel(&app_req), "app");
+        let app_env = voice_envelope(&app_req, &session_id, "conn-app", 1, "你好");
+        assert_eq!(app_env.source_channel, "app");
+        assert_eq!(app_env.reply_channel, "app");
+        assert_eq!(app_env.client.as_deref(), Some("voice"));
+        assert!(app_env.voice);
+
+        let desktop_req = sample_request("desktop-123");
+        assert_eq!(
+            voice_client_channel_kind(&desktop_req),
+            ClientChannel::Desktop
+        );
+        assert_eq!(voice_client_channel(&desktop_req), "desktop");
+        let desktop_env = voice_envelope(&desktop_req, &session_id, "conn-desktop", 2, "测试");
+        assert_eq!(desktop_env.source_channel, "desktop");
+        assert_eq!(desktop_env.reply_channel, "desktop");
+        assert_eq!(desktop_env.client.as_deref(), Some("voice"));
+        assert!(desktop_env.voice);
+    }
 }

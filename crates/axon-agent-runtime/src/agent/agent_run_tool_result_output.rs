@@ -12,7 +12,7 @@ use super::{AgentRunToolResultReceipt, agent_run_tool_receipt_completed_from_fac
 /// 取 1（中文与代码的实测口径，约 1 字符/token），而不是英文语料的 4：
 /// 用 4 会把「12 500 token」的预算实际放成 50 000 字节 ≈ 50 000 token，
 /// 加上头尾各留一份，一条 `builtin.read_file` 就能吃掉 5% 的百万窗口。
-/// 取 1 后英文场景只是更保守——超出部分一律进归档，模型凭路径可回读，不丢信息。
+/// 取 1 后英文场景只是更保守：超出部分一律进归档，模型凭路径可回读，不丢信息。
 const APPROX_BYTES_PER_TOKEN: u64 = 1;
 /// 单条工具结果进入事件流前的固定内联预算（估算 token）。
 ///

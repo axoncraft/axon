@@ -2,17 +2,17 @@
 
 use axon_domain::{AxonError, AxonResult, TurnId};
 
-#[cfg(test)]
-use crate::ModelToolDefinition;
 use crate::runtime_limits::{MAX_IDLE_CONTINUE_ROUNDS, PRE_FINAL_GUARD_MAX_DELAY_ROUNDS};
 use crate::{
     AgentModelHistorySnapshot, AgentModelMessage, AgentModelMessageKind, AgentRuntimeNoteKind,
-    AgentTurnSteerInput, ProviderStreamingTransportInput, ProviderStreamingTransportOutcome,
+    ProviderStreamingTransportInput, ProviderStreamingTransportOutcome,
     ProviderStreamingTransportReport, ProviderStreamingTransportRequest,
     ProviderStreamingTransportResult, ProviderStreamingTransportRuntime, TokenUsageTelemetry,
     insert_then_compress::{CompressionOutcome, WindowRolloverRuntime},
     project_steer_inputs, provider_streaming_prompt_cache_plan,
 };
+#[cfg(test)]
+use crate::{AgentTurnSteerInput, ModelToolDefinition};
 
 #[path = "agent_turn_runtime/provider_retry.rs"]
 mod provider_retry;
@@ -22,6 +22,8 @@ mod request_window;
 mod tool_failure_loop_guard;
 #[path = "agent_turn_runtime/tool_fold_guard.rs"]
 mod tool_fold_guard;
+#[path = "agent_turn_runtime/types.rs"]
+mod types;
 
 #[cfg(test)]
 #[path = "agent_turn_runtime/agent_turn_runtime_test_support.rs"]
@@ -30,6 +32,10 @@ mod test_support;
 use provider_retry::*;
 use tool_failure_loop_guard::ToolLoopGuard;
 use tool_fold_guard::InTurnToolFoldGuard;
+pub use types::{
+    AgentTurnIterationReport, AgentTurnRuntimeReport, AgentTurnSteerSource, AgentTurnToolDecision,
+};
+use types::{pre_final_guard_note, provider_generated_prefix_len};
 
 mod turn_id_serde {
     use axon_domain::TurnId;
@@ -56,102 +62,9 @@ pub use events::{
     AgentTurnEvent, AgentTurnEventKind, agent_turn_event_part_id, agent_turn_provider_retry_part_id,
 };
 
-/// 单轮 provider turn 报告。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTurnIterationReport {
-    /// 当前 turn ID。
-    pub turn_id: TurnId,
-    /// provider transport 报告。
-    pub transport_report: ProviderStreamingTransportReport,
-}
-
-/// 单轮工具阶段决策。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentTurnToolDecision<TReceipt> {
-    /// 工具已执行并生成下一轮消息。
-    Continue {
-        /// 当前轮工具回执。
-        receipts: Vec<TReceipt>,
-        /// 继续下一轮所需消息。
-        next_messages: Vec<AgentModelMessage>,
-    },
-    /// 当前轮需要等待外部审批或外部动作。
-    AwaitExternal {
-        /// 当前轮已记录的工具回执。
-        receipts: Vec<TReceipt>,
-    },
-}
-
-/// 统一 turn runtime 最终报告。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTurnRuntimeReport<TReceipt> {
-    /// 最终内容。
-    pub content: String,
-    /// HTTP 状态码。
-    pub http_status: u16,
-    /// token usage。
-    pub token_usage: Option<TokenUsageTelemetry>,
-    /// 工具回执。
-    pub tool_receipts: Vec<TReceipt>,
-    /// 按 turn 聚合的 provider 报告。
-    pub turn_reports: Vec<AgentTurnIterationReport>,
-    /// 统一 runtime 事件。
-    pub turn_events: Vec<AgentTurnEvent>,
-    /// 本轮任一 provider step 是否被输出 token 上限截断过。
-    ///
-    /// 一旦某一步被截断就**保持为真**（与 DSH 的粘性语义一致）：后一步即使正常
-    /// 结束，也不能把「这一轮曾被预算掐断」这一事实抹掉，否则终态与退出原因
-    /// 会随最后一步的运气而漂移。
-    pub max_tokens_truncated: bool,
-    /// 本轮内已被折叠成单行定位符的工具回执 `call_id` 列表。
-    pub folded_tool_call_ids: Vec<String>,
-}
-
-/// 当前 turn 在安全边界吸收运行中用户输入的来源。
-pub trait AgentTurnSteerSource {
-    /// 取出当前已排队输入，保持后续输入通道开启。
-    fn drain(&self) -> Vec<AgentTurnSteerInput>;
-
-    /// 原子关闭输入通道并取出最后一批输入。
-    fn close_and_drain(&self) -> Vec<AgentTurnSteerInput>;
-
-    /// 当前 turn 需要继续请求 provider 时重新开放输入通道。
-    fn reopen(&self);
-
-    /// 最终答复前仍未终态的后台作业数量（合同 §5.1.6 的 pre-final 守卫判据）。
-    ///
-    /// 默认 0：不承载后台作业的执行面无需感知作业注册表。
-    fn pending_background_jobs(&self) -> usize {
-        0
-    }
-}
-
-/// 守卫提醒正文：告知当前仍有后台作业在跑、无需阻塞等待，避免误导模型轮询。
-fn pre_final_guard_note(pending_jobs: usize) -> String {
-    format!(
-        "当前仍有 {pending_jobs} 个后台作业正在运行，无需在此阻塞等待：\
-         它们跑完会自动通知（结果会作为一条新消息送到你这里）。\
-         如果还有不依赖它们的工作请继续推进；不再需要的作业可用 builtin.job_kill 终止；\
-         若当前阶段已可向用户汇报进展，可直接给出最终答复。"
-    )
-}
-
 /// 统一 Agent turn runtime。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentTurnRuntime;
-
-fn provider_generated_prefix_len(messages: &[AgentModelMessage]) -> usize {
-    messages
-        .iter()
-        .rposition(|message| {
-            message
-                .provider_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.tool_calls.as_ref())
-                .is_some()
-        })
-        .map_or(0, |index| index.saturating_add(1))
-}
 
 impl AgentTurnRuntime {
     /// 执行统一 provider turn loop，CLI/UI 只需提供 transport 与工具执行适配。
@@ -273,8 +186,7 @@ impl AgentTurnRuntime {
                 // 只在真有锚点时判定，避免仅凭估算误换窗（真机教训：实测 188K、触发线
                 // 800K，却被全量估算判成超线，反复重建窗口）。
                 // 锚点能一直存在，是因为折叠只按净节省量下调它、从不清空。
-                let mut compression_reading =
-                    current_context_tokens.and(estimated_context_tokens);
+                let mut compression_reading = current_context_tokens.and(estimated_context_tokens);
                 if !explicit_rollover
                     && compression_reading
                         .is_some_and(|tokens| tokens >= active.runtime.policy.trigger_tokens / 2)
@@ -291,12 +203,12 @@ impl AgentTurnRuntime {
                     // 折叠改写了前缀，服务端会话状态随之作废；但 Provider 的输入 token 读数
                     // 与缓存无关，折叠后仍是可靠上界。这里按净节省量下调锚点，而不是清空：
                     // 清空会让换窗闸门在折叠之后彻底失明（真机：显示 194K，实际发出 1.31M）。
-                    // 每字符按 2 token 折算，宁可少减——少减只会提前换窗，不会漏判。
+                    // 每字符按 2 token 折算，宁可少减；少减只会提前换窗，不会漏判。
                     let saved_tokens = (saved_chars as u64).div_ceil(2);
-                    current_context_tokens = current_context_tokens
-                        .map(|tokens| tokens.saturating_sub(saved_tokens));
-                    compression_reading = compression_reading
-                        .map(|tokens| tokens.saturating_sub(saved_tokens));
+                    current_context_tokens =
+                        current_context_tokens.map(|tokens| tokens.saturating_sub(saved_tokens));
+                    compression_reading =
+                        compression_reading.map(|tokens| tokens.saturating_sub(saved_tokens));
                 }
                 let compression_outcome = if explicit_rollover {
                     active.maybe_compress_requested(

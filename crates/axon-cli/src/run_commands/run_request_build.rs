@@ -133,6 +133,7 @@ impl RunRequest {
         };
         let workspace_files = Arc::new(WorkspaceFileSession::default());
         let subagents = run_subagent_execution_wiring(RunSubagentExecutionWiringInput {
+            client_channel,
             config,
             config_path,
             session_id: &session_id,

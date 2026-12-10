@@ -205,24 +205,6 @@ pub(crate) fn execute_local_cron_agent(
     }
 }
 
-/// 执行一次 Cron 并按任务的显式唤醒目标派发结果。
-///
-/// 失败同样派发：任务已经跑完是事实，沉默会让用户无法判断它是没触发还是失败了。
-pub(crate) fn execute_cron_job(
-    adapter: &dyn CronExecutionAdapter,
-    job: &CronJob,
-    started_at_ms: u64,
-) -> axon_domain::CronRunRecord {
-    let source_key = cron_source_key(
-        &job.job_id,
-        true,
-        job.next_run_at_ms.unwrap_or(started_at_ms),
-        started_at_ms,
-    );
-    let outcome = run_cron_job(adapter, job, &source_key);
-    finish_cron_job(adapter, job, started_at_ms, outcome)
-}
-
 /// 只执行任务体、不落账：脚本任务没有 provider 轮，也就没有「中断」这一种收口。
 pub(crate) fn run_cron_job(
     adapter: &dyn CronExecutionAdapter,
@@ -416,6 +398,22 @@ mod tests {
     use axon_domain::{CronJobInput, CronWakeTarget};
 
     use super::*;
+
+    /// 执行一次 Cron 并按任务的显式唤醒目标派发结果（测试用便捷组合）。
+    fn execute_cron_job(
+        adapter: &dyn CronExecutionAdapter,
+        job: &CronJob,
+        started_at_ms: u64,
+    ) -> axon_domain::CronRunRecord {
+        let source_key = cron_source_key(
+            &job.job_id,
+            true,
+            job.next_run_at_ms.unwrap_or(started_at_ms),
+            started_at_ms,
+        );
+        let outcome = run_cron_job(adapter, job, &source_key);
+        finish_cron_job(adapter, job, started_at_ms, outcome)
+    }
 
     /// 记录派发动作的测试 adapter；不触达任何外部系统。
     struct RecordingAdapter {

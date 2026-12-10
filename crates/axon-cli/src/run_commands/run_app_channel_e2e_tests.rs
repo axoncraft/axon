@@ -1,8 +1,10 @@
-//! `app` 渠道端到端集成测试：串联入站来源、Daemon transportContext 与上游 HTTP 真实抓包 User-Agent。
+//! `desktop` / `app` / `voice` / `webhook` 渠道端到端集成测试：
+//! 串联真实 `DaemonGatewayBridge` -> `ExternalEventIngress` -> `DaemonHost` -> `InteractionTurnRunner`
+//! -> `client_channel_of` -> 上游 HTTP 真实抓包 User-Agent。
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use axon_agent_runtime::{
@@ -12,13 +14,81 @@ use axon_agent_runtime::{
 };
 use axon_client_identity::{ClientChannel, user_agent};
 use axon_config::ProviderCapabilities;
-use axon_domain::{
-    AudienceContext, AudienceKind, DaemonSessionId, DisclosurePolicy, InteractionId,
-    InteractionRecord, InteractionSource, ReplyRoute, ScopeRef,
+use axon_daemon::{
+    DaemonGatewayBridge, DaemonHost, ExternalEventEnvelope, GatewayIngress as _, ProcessIdentity,
 };
+use axon_domain::{ConsumerCursor, RuntimeHostId};
 use axon_provider_transport::{ProviderHttpTransportInput, ProviderHttpTransportRuntime};
+use axon_session::{
+    CheckpointTelemetry, NewSessionRequest, RuntimeStore as _, SessionEventRecord,
+    SqliteRuntimeStore, WorkspaceResolver, WorkspaceStore as _,
+};
+use axon_session_runtime::{
+    ActionExecutionRequest, EventPublisher, ProviderTurnRequest, RuntimeClock, TurnExecutionError,
+    TurnExecutionOutcome, TurnExecutor, application::build_provider_turn_request,
+    model::RuntimeEvent,
+};
 
 use super::client_channel_of;
+
+#[derive(Clone, Copy)]
+struct FixedClock(u64);
+
+impl RuntimeClock for FixedClock {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TestProcess;
+
+impl ProcessIdentity for TestProcess {
+    fn pid(&self) -> u32 {
+        1
+    }
+
+    fn process_start_id(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NoopPublisher;
+
+impl EventPublisher for NoopPublisher {
+    fn publish(&self, _event: &SessionEventRecord, _cursor: &ConsumerCursor) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct CapturingTurnExecutor {
+    captured: Arc<Mutex<Vec<ProviderTurnRequest>>>,
+}
+
+impl TurnExecutor for CapturingTurnExecutor {
+    fn execute(
+        &self,
+        request: ActionExecutionRequest,
+    ) -> Result<TurnExecutionOutcome, TurnExecutionError> {
+        let provider_request =
+            build_provider_turn_request(&request.action, &request.context, request.runtime_profile)
+                .map_err(TurnExecutionError::permanent)?;
+        self.captured
+            .lock()
+            .expect("捕获执行请求")
+            .push(provider_request);
+        Ok(TurnExecutionOutcome {
+            events: vec![RuntimeEvent {
+                event_type: "turn_completed".to_owned(),
+                payload_json: serde_json::json!({ "response": "ok" }).to_string(),
+            }],
+            next_execution: None,
+            checkpoint: CheckpointTelemetry::default(),
+        })
+    }
+}
 
 fn capture_upstream_once() -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("应能绑定本地回环端口");
@@ -60,36 +130,9 @@ fn capture_upstream_once() -> (String, mpsc::Receiver<String>, thread::JoinHandl
     (format!("http://{address}/v1"), receiver, handle)
 }
 
-#[test]
-fn app_channel_turn_sends_axon_app_user_agent_to_upstream_provider() {
-    // 1. 构造「桌面会话由移动端 App 续聊」的入站 Interaction，校验 origin_channel 为 app。
-    let source = InteractionSource::new("desktop", "app-e2e-1")
-        .and_then(|source| source.with_client("app"))
-        .expect("合法 app 来源");
-    let record = InteractionRecord::new(
-        DaemonSessionId::new("01J8XQ7K3M4N5P6Q7R8S9T0V1W").expect("合法会话 ID"),
-        InteractionId::new("interaction-app-e2e").expect("合法交互 ID"),
-        source,
-        ScopeRef::workspace("workspace-a").expect("合法作用域"),
-        AudienceContext::new(AudienceKind::Private, DisclosurePolicy::PrivateOnly),
-        ReplyRoute::new("app", "desktop-session-1").expect("合法路由"),
-        "从手机继续这条会话",
-        1,
-    )
-    .expect("应成功构造 Interaction");
-
-    let transport_context = serde_json::json!({
-        "channel": record.source.channel(),
-        "originChannel": record.source.origin_channel(),
-    });
-    assert_eq!(record.source.origin_channel(), "app");
-
-    // 2. 经入口通道解析函数得到 ClientChannel::App，规划上游 HTTP 请求并真实发往本地抓包服务端。
-    let resolved_channel = client_channel_of(Some(&transport_context));
-    assert_eq!(resolved_channel, ClientChannel::App);
-
+fn send_and_capture_user_agent(resolved_channel: ClientChannel) -> String {
     let (base_url, header_rx, server_handle) = capture_upstream_once();
-    let messages = vec![AgentModelMessage::text("user", "ping from app")];
+    let messages = vec![AgentModelMessage::text("user", "ping")];
     let prompt_cache_plan = ProviderPromptCachePlanRuntime
         .plan(ProviderPromptCachePlanInput {
             provider_name: "local-capture".to_owned(),
@@ -158,10 +201,7 @@ fn app_channel_turn_sends_axon_app_user_agent_to_upstream_provider() {
 
     let captured_headers = header_rx.recv().expect("应收到抓包请求头");
     server_handle.join().expect("本地抓包服务线程正常收口");
-
-    let expected_ua = user_agent(ClientChannel::App);
-    assert!(expected_ua.starts_with("axon-app/"));
-    let captured_ua = captured_headers
+    captured_headers
         .lines()
         .find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -169,6 +209,195 @@ fn app_channel_turn_sends_axon_app_user_agent_to_upstream_provider() {
                 .eq_ignore_ascii_case("user-agent")
                 .then(|| value.trim().to_owned())
         })
-        .expect("上游请求必须包含 User-Agent 头");
-    assert_eq!(captured_ua, expected_ua);
+        .expect("上游请求必须包含 User-Agent 头")
+}
+
+#[test]
+fn gateway_ingress_routes_desktop_app_voice_and_webhook_to_exact_user_agent() {
+    let dir = axon_test_support::test_temp_dir();
+    let workspace_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace_dir).expect("创建临时工作区");
+    let now_ms = 1_700_000_000_000_u64;
+    let store = SqliteRuntimeStore::new(dir.path().join("runtime.sqlite3"));
+    let workspace = WorkspaceResolver
+        .resolve(&workspace_dir, now_ms)
+        .expect("解析工作区");
+    store.register_workspace(&workspace).expect("注册工作区");
+    let workspace_id = workspace.workspace_id.as_str().to_owned();
+
+    let executor = CapturingTurnExecutor::default();
+    let mut host = DaemonHost::new(
+        store.clone(),
+        executor.clone(),
+        NoopPublisher,
+        FixedClock(now_ms),
+        TestProcess,
+        RuntimeHostId::new("ua-e2e-host").expect("合法 Host ID"),
+        60_000,
+        60_000,
+    );
+    host.start().expect("启动 DaemonHost");
+    let bridge = DaemonGatewayBridge::new(host.gateway_dependencies());
+
+    let desktop_session = axon_session::new_session_id();
+    let mut created = NewSessionRequest::primary(
+        desktop_session.clone(),
+        workspace.workspace_root.as_str(),
+        now_ms,
+    );
+    created.workspace_id = Some(workspace_id.clone());
+    store.create_session_with(&created).expect("创建桌面会话");
+
+    let cases = [
+        (
+            "desktop-turn",
+            ExternalEventEnvelope {
+                source_channel: "desktop".to_owned(),
+                client: Some("desktop".to_owned()),
+                event_id: "evt-desktop-1".to_owned(),
+                session_id: Some(desktop_session.clone()),
+                workspace_id: workspace_id.clone(),
+                observed_at_ms: now_ms,
+                expires_at_ms: now_ms + 60_000,
+                content: "来自桌面端".to_owned(),
+                title: None,
+                correlation_key: None,
+                reply_channel: "desktop".to_owned(),
+                reply_destination: desktop_session.as_str().to_owned(),
+                attachments: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                voice: false,
+                client_location: None,
+            },
+            ClientChannel::Desktop,
+        ),
+        (
+            "app-resume-desktop-turn",
+            ExternalEventEnvelope {
+                source_channel: "app".to_owned(),
+                client: Some("app".to_owned()),
+                event_id: "evt-app-1".to_owned(),
+                session_id: Some(desktop_session.clone()),
+                workspace_id: workspace_id.clone(),
+                observed_at_ms: now_ms,
+                expires_at_ms: now_ms + 60_000,
+                content: "从手机续聊桌面会话".to_owned(),
+                title: None,
+                correlation_key: None,
+                reply_channel: "app".to_owned(),
+                reply_destination: desktop_session.as_str().to_owned(),
+                attachments: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                voice: false,
+                client_location: None,
+            },
+            ClientChannel::App,
+        ),
+        (
+            "desktop-voice-turn",
+            ExternalEventEnvelope {
+                source_channel: "desktop".to_owned(),
+                client: Some("voice".to_owned()),
+                event_id: "evt-voice-desktop-1".to_owned(),
+                session_id: Some(desktop_session.clone()),
+                workspace_id: workspace_id.clone(),
+                observed_at_ms: now_ms,
+                expires_at_ms: now_ms + 60_000,
+                content: "桌面语音委派".to_owned(),
+                title: None,
+                correlation_key: None,
+                reply_channel: "desktop".to_owned(),
+                reply_destination: desktop_session.as_str().to_owned(),
+                attachments: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                voice: true,
+                client_location: None,
+            },
+            ClientChannel::Desktop,
+        ),
+        (
+            "app-voice-turn",
+            ExternalEventEnvelope {
+                source_channel: "app".to_owned(),
+                client: Some("voice".to_owned()),
+                event_id: "evt-voice-app-1".to_owned(),
+                session_id: Some(desktop_session.clone()),
+                workspace_id: workspace_id.clone(),
+                observed_at_ms: now_ms,
+                expires_at_ms: now_ms + 60_000,
+                content: "手机语音委派".to_owned(),
+                title: None,
+                correlation_key: None,
+                reply_channel: "app".to_owned(),
+                reply_destination: desktop_session.as_str().to_owned(),
+                attachments: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                voice: true,
+                client_location: None,
+            },
+            ClientChannel::App,
+        ),
+        (
+            "github-webhook-turn",
+            ExternalEventEnvelope {
+                source_channel: "github".to_owned(),
+                client: None,
+                event_id: "evt-github-1".to_owned(),
+                session_id: None,
+                workspace_id,
+                observed_at_ms: now_ms,
+                expires_at_ms: now_ms + 60_000,
+                content: "PR merged".to_owned(),
+                title: None,
+                correlation_key: None,
+                reply_channel: "github".to_owned(),
+                reply_destination: "pr-1".to_owned(),
+                attachments: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                voice: false,
+                client_location: None,
+            },
+            ClientChannel::Webhook,
+        ),
+    ];
+
+    for (label, envelope, expected_channel) in cases {
+        let receipt = bridge
+            .submit_external_event(envelope)
+            .unwrap_or_else(|err| panic!("{label} 入站失败：{err:?}"));
+        let tick = host.primary_turn_tick(4).expect("执行 primary_turn_tick");
+        assert!(tick.understood >= 1, "{label} 应被执行");
+        let requests = executor.captured.lock().expect("读取捕获请求");
+        let executed = requests
+            .iter()
+            .rev()
+            .find(|req| {
+                req.transport_context
+                    .as_ref()
+                    .and_then(|ctx| ctx.get("interactionId"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some(receipt.interaction_id.as_str())
+            })
+            .unwrap_or_else(|| panic!("{label} 必须捕获到对应 ProviderTurnRequest"));
+
+        let resolved_channel = client_channel_of(executed.transport_context.as_ref());
+        assert_eq!(
+            resolved_channel, expected_channel,
+            "{label} 的解析渠道与期望不符：transportContext={:?}",
+            executed.transport_context
+        );
+        drop(requests);
+
+        let captured_ua = send_and_capture_user_agent(resolved_channel);
+        assert_eq!(
+            captured_ua,
+            user_agent(expected_channel),
+            "{label} 的上游抓包 User-Agent 不符"
+        );
+    }
 }

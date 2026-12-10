@@ -697,6 +697,7 @@ name = "axon-daemon"
 version = "0.0.10"
 dependencies = [
  "axon-agent-runtime",
+ "axon-client-identity",
  "axon-config",
  "axon-crypto",
  "axon-domain",

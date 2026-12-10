@@ -8,6 +8,7 @@ use super::GatewayHttpState;
 use super::gateway_http_response::{bearer, unauthorized};
 use super::gateway_voice_dual_brain::{
     DualBrainSession, VoiceWorkspaceGuard, new_session_id, spawn_front_brain_prewarm,
+    voice_client_channel_kind,
 };
 use super::gateway_voice_frames::{CancelReason, Classified, StartRequest, classify};
 use super::gateway_voice_metrics::VoiceMetrics;
@@ -315,8 +316,9 @@ async fn serve_session(
                                     collect_session_hot_words(state, &request_wire.workspace_id)
                                         .await;
                                 dual.set_workspace_terms(session_hot_words.clone());
+                                let prewarm_channel = voice_client_channel_kind(&request_wire);
                                 request = Some(request_wire);
-                                spawn_front_brain_prewarm(state, metrics);
+                                spawn_front_brain_prewarm(state, metrics, prewarm_channel);
                                 let Some(sender) = out_sender.take() else {
                                     reject(&mut socket, "protocol_sequence").await;
                                     break;
@@ -516,6 +518,7 @@ async fn serve_session(
                                 &session_hot_words,
                                 dual.recent_context_for_correction(),
                                 &text,
+                                request.as_ref(),
                             )
                             .await
                         };
