@@ -397,3 +397,132 @@ fn compacted_history_strips_leading_stable_prefix_to_prevent_post_rollover_dupli
     assert!(parsed[0].content.contains("交接摘要"));
     assert_eq!(parsed[1].content, "继续任务");
 }
+
+fn text_turn(sequence: u64, question: &str, answer: &str) -> Turn {
+    Turn {
+        turn_id: format!("turn-{sequence}"),
+        sequence,
+        started_at_ms: sequence * 1_000,
+        completed_at_ms: Some(sequence * 1_000 + 10),
+        interrupted_at_ms: None,
+        status: axon_session::TurnStatus::Completed,
+        failure: None,
+        token_usage_json: None,
+        history_items: vec![
+            ThreadHistoryItem::UserMessage {
+                sequence: 0,
+                part_id: format!("u-{sequence}"),
+                content: question.to_owned(),
+                local_images: Vec::new(),
+                local_files: Vec::new(),
+                provider_metadata: None,
+            },
+            ThreadHistoryItem::AssistantMessage {
+                sequence: 1,
+                part_id: format!("a-{sequence}"),
+                content: answer.to_owned(),
+                provider_metadata: None,
+            },
+        ],
+    }
+}
+
+fn thread_detail(turns: Vec<Turn>, compaction: Option<ThreadCompaction>) -> ThreadDetail {
+    ThreadDetail {
+        thread: axon_session::Thread {
+            thread_id: "thread-prefix".to_owned(),
+            session_root_id: "thread-prefix".to_owned(),
+            parent_thread_id: None,
+            forked_from_thread_id: None,
+            name: Some("prefix".to_owned()),
+            status: axon_session::ThreadStatus::Idle,
+            source: axon_session::ThreadSource::CliRun,
+            ephemeral: false,
+            settings: axon_session::ThreadSettings {
+                cwd: ".".to_owned(),
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+                selected_skill_name: None,
+            },
+            child_origin: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            archived_at_ms: None,
+        },
+        turns,
+        compacted_history: compaction,
+        folded_tool_call_ids: BTreeSet::new(),
+    }
+}
+
+fn model_history_values(detail: &ThreadDetail) -> Vec<serde_json::Value> {
+    serde_json::from_str(&thread_model_history_json(detail).expect("历史应可装配"))
+        .expect("历史应为 JSON 数组")
+}
+
+/// 续接一轮只能追加：既有轮次的消息必须逐字节留在前缀里，否则整段缓存作废。
+#[test]
+fn appending_a_turn_keeps_previous_model_history_as_prefix() {
+    let mut detail = thread_detail(
+        vec![
+            text_turn(0, "第一问", "第一答"),
+            text_turn(1, "第二问", "第二答"),
+        ],
+        None,
+    );
+    let before = model_history_values(&detail);
+
+    detail.turns.push(text_turn(2, "第三问", "第三答"));
+    let after = model_history_values(&detail);
+
+    assert_eq!(after.len(), before.len() + 2);
+    assert_eq!(
+        &after[..before.len()],
+        &before[..],
+        "上一轮已装配的消息必须逐字节不变，只允许尾部追加"
+    );
+}
+
+/// 换窗那轮的注入块与提问已经进了摘要尾部时，重新投影不得再追加一份。
+#[test]
+fn rollover_replay_does_not_duplicate_the_repeated_injected_question() {
+    let injected =
+        AgentModelMessage::injected_context("developer", "<clock-context>t1</clock-context>");
+    let question = AgentModelMessage::text("user", "同一句提问");
+    let history_json =
+        serde_json::to_string(&vec![injected.clone(), question]).expect("摘要序列化");
+    let mut turn = text_turn(1, "同一句提问", "答复");
+    turn.history_items.insert(
+        0,
+        ThreadHistoryItem::InjectedContext {
+            sequence: 0,
+            part_id: "ctx-1".to_owned(),
+            message_json: serde_json::to_string(&injected).expect("注入块序列化"),
+        },
+    );
+    let detail = thread_detail(
+        vec![turn],
+        Some(ThreadCompaction {
+            history_json,
+            through_sequence: 1,
+            checkpoint_text: "交接摘要".to_owned(),
+            recorded_at_ms: 5,
+        }),
+    );
+
+    let messages = model_history_values(&detail);
+
+    assert_eq!(
+        messages.len(),
+        3,
+        "换窗那轮的注入块与提问不得重复写入：{messages:?}"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message["role"] == "user" && message["content"] == "同一句提问")
+            .count(),
+        1,
+        "同一句提问只能出现一次"
+    );
+}
