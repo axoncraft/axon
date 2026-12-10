@@ -373,6 +373,10 @@ fn anthropic_cross_turn_injected_context_does_not_mutate_system_prefix() {
 /// 覆盖 Phase 1 的三条止血线：工具循环里的断点不得失效（D1）、历史标记从第一条请求起就
 /// 保持确定（D2）、轮内注入块按原字节回放（D3 的判重前提）。任何一处回退都会让比较结果从
 /// `history_appended` 变成 `message_prefix_changed`。
+///
+/// 断点覆盖读数（字符占比，D1 修复前后在同一剧本上实测）：修复后 24 次请求全程 100%；
+/// 修复前的基线在工具循环中段掉到 7.79%（1/13 条消息、115/1477 字符），只在每轮末尾的
+/// 最终答复消息上回弹到 100%。也就是说工具循环里的每一步工具输出都要按全价重算。
 #[test]
 fn multi_step_tool_loop_keeps_prefix_append_only_across_turns() {
     const STEPS_PER_TURN: usize = 6;
@@ -452,13 +456,57 @@ fn plan_and_compare(
         );
     }
     if protocol == ProviderStreamProtocol::AnthropicMessages {
+        // 计划书 §6.1 离线指标层：断点覆盖的输入占比必须 >= 98%，否则每步工具结果都要按
+        // 全价重算。以序列化字符数作 token 的等比替代（同一请求内比例稳定）。
+        let coverage = breakpoint_char_coverage(&plan.body_text);
         assert_eq!(
             shape.breakpoint_covered_messages,
             shape.message_hashes.len(),
             "第 {turn} 轮：断点必须盖到最新一条消息，工具历史不得落在断点之外"
         );
+        assert!(
+            coverage.0 * 100 >= coverage.1 * 98,
+            "第 {turn} 轮：断点覆盖的输入占比必须 >= 98%，实际 {}/{}",
+            coverage.0,
+            coverage.1
+        );
     }
     shape
+}
+
+/// 断点覆盖的字符占比：返回（最后一处断点之前含本身的字符数，全部消息字符数）。
+fn breakpoint_char_coverage(body_text: &str) -> (usize, usize) {
+    let body: serde_json::Value = serde_json::from_str(body_text).expect("body 应为 JSON");
+    let messages = body["messages"]
+        .as_array()
+        .expect("Anthropic messages 数组");
+    let mut weights = Vec::with_capacity(messages.len());
+    let mut last_marked = None;
+    for (index, message) in messages.iter().enumerate() {
+        weights.push(
+            serde_json::to_string(message)
+                .map(|text| text.chars().count())
+                .unwrap_or_default(),
+        );
+        if contains_breakpoint(message) {
+            last_marked = Some(index);
+        }
+    }
+    let total = weights.iter().sum();
+    let covered = last_marked
+        .map(|index| weights[..=index].iter().sum())
+        .unwrap_or(0);
+    (covered, total)
+}
+
+fn contains_breakpoint(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.contains_key("cache_control") || map.values().any(contains_breakpoint)
+        }
+        serde_json::Value::Array(items) => items.iter().any(contains_breakpoint),
+        _ => false,
+    }
 }
 
 fn tool_call_message(call_id: &str) -> AgentModelMessage {
