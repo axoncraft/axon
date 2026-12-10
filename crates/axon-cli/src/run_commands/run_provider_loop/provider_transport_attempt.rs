@@ -279,6 +279,7 @@ pub(super) fn record_prompt_cache_observation(
         &transport_request.cache_shape,
         transport_outcome_succeeded(outcome),
         transport_outcome_token_usage(outcome).as_ref(),
+        transport_request.context_composition.as_ref(),
     );
 }
 

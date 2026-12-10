@@ -91,7 +91,7 @@ Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon
 | **桌面 UI 契约** | `python tools/check-ui-contract.py` | 校验无破折号、无全局滚动监听、动效与令牌合规 |
 | **编译期 lint 豁免** | `python tools/check-lint-allows.py` | 未登记的 `#[allow(...)]` 与 `#![allow(...)]` 一律失败，白名单见 `tools/lint-allowlist.txt` |
 | **门禁隔离运行** | `pwsh -File tools/run-gates.ps1` | 在临时 `USERPROFILE`/`HOME` 与临时运行态根里执行测试与性能测量，并校验真实 daemon 存活；凡是会执行代码的门禁一律走这个入口，直接裸跑 `cargo test` 会与运行中的 daemon 抢租约。脚本固定用 6 路编译与测试并发（内存约束下的经验值：实测 8 路 release 编译会把可用内存压到 1333MB 并进入换页区），避免压穿内存反而拖停真实 daemon。性能契约默认不跑（需确定性构建，用 `-Perf` 显式触发） |
-| **Prompt Cache 诊断** | `python tools/prompt-cache-report.py --since-hours 24` | 不是门禁，用于按会话汇总运行时落盘的缓存样本：累计命中率、首调命中也、前缀稳定率、断点覆盖占比与断裂原因分布；`--dir` 可指向任意样本目录，缺省读运行态根下的 `data/prompt-cache-metrics` |
+| **Prompt Cache 诊断** | `python tools/prompt-cache-report.py --since-hours 24` | 不是门禁，用于按会话汇总运行时落盘的缓存样本：累计命中率、首调命中也、前缀稳定率、断点覆盖占比、平均静态前缀与对话 token、断裂原因分布；`--dir` 可指向任意样本目录，缺省读运行态根下的 `data/prompt-cache-metrics` |
 
 **UI 门禁的触发范围**：`crates/axon-desktop/ui/**` 与 `crates/axon-mobile/ui/**` 各自只点亮本端；
 `packages/axon-ui-core/**` 是两端共同消费的共享源码（两端 `tsconfig.json` 均把 `packages/axon-ui-core/src` 纳入 `include`，并用 `@axon/ui-core/*` 路径映射直取源码），

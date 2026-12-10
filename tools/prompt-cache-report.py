@@ -67,6 +67,9 @@ def new_bucket() -> dict:
         "first_sampled_at_ms": None,
         "first_total_input_tokens": 0,
         "first_cached_input_tokens": 0,
+        "static_prefix_tokens_sum": 0,
+        "conversation_tokens_sum": 0,
+        "composition_rows": 0,
         "breaks": defaultdict(int),
     }
 
@@ -90,6 +93,12 @@ def add_sample(bucket: dict, sample: dict) -> None:
     if coverage is not None:
         bucket["coverage_basis_points_sum"] += int(coverage)
         bucket["coverage_rows"] += 1
+    prefix = sample.get("staticPrefixTokens")
+    conversation = sample.get("conversationTokens")
+    if prefix is not None and conversation is not None:
+        bucket["static_prefix_tokens_sum"] += int(prefix)
+        bucket["conversation_tokens_sum"] += int(conversation)
+        bucket["composition_rows"] += 1
 
 
 def hit_rate(bucket: dict) -> float:
@@ -112,6 +121,16 @@ def first_call_warm(bucket: dict) -> float:
     return 0.0 if total <= 0 else bucket["first_cached_input_tokens"] * 100.0 / total
 
 
+def mean_static_prefix(bucket: dict) -> int:
+    rows = bucket["composition_rows"]
+    return 0 if rows <= 0 else bucket["static_prefix_tokens_sum"] // rows
+
+
+def mean_conversation(bucket: dict) -> int:
+    rows = bucket["composition_rows"]
+    return 0 if rows <= 0 else bucket["conversation_tokens_sum"] // rows
+
+
 def break_summary(bucket: dict) -> str:
     items = sorted(bucket["breaks"].items(), key=lambda item: (-item[1], item[0]))
     return ", ".join(f"{reason}={count}" for reason, count in items)
@@ -121,6 +140,7 @@ def render(sessions: dict, total: dict) -> None:
     print(
         f"{'会话':<20}{'请求':>6}{'输入token':>14}{'缓存token':>14}"
         f"{'累计命中':>10}{'首调命中也':>12}{'前缀稳定':>10}{'断点覆盖':>10}"
+        f"{'平均前缀':>10}{'平均对话':>10}"
     )
     for name in sorted(sessions):
         bucket = sessions[name]
@@ -129,12 +149,14 @@ def render(sessions: dict, total: dict) -> None:
             f"{bucket['cached_input_tokens']:>14}{hit_rate(bucket):>9.2f}%"
             f"{first_call_warm(bucket):>11.2f}%"
             f"{stability_rate(bucket):>9.2f}%{coverage_rate(bucket):>9.2f}%"
+            f"{mean_static_prefix(bucket):>10}{mean_conversation(bucket):>10}"
         )
     print(
         f"{'合计':<20}{total['requests']:>6}{total['total_input_tokens']:>14}"
         f"{total['cached_input_tokens']:>14}{hit_rate(total):>9.2f}%"
         f"{'-':>12}"
         f"{stability_rate(total):>9.2f}%{coverage_rate(total):>9.2f}%"
+        f"{mean_static_prefix(total):>10}{mean_conversation(total):>10}"
     )
     print()
     print(f"断点分布：{break_summary(total)}")
