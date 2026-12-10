@@ -41,6 +41,8 @@ mod imp {
         pub share_class: Global<JClass<'static>>,
         /// `com.axon.mobile.AxonPushController` 类引用。
         pub push_controller_class: Global<JClass<'static>>,
+        /// `com.axon.mobile.AxonAudioFocus` 类引用（播报期间的媒体音频焦点代办）。
+        pub audio_focus_class: Global<JClass<'static>>,
     }
 
     static HANDLES: OnceLock<AndroidBridgeHandles> = OnceLock::new();
@@ -133,6 +135,7 @@ mod imp {
         let ui_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonNativeUi")?;
         let sh_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonShareBridge")?;
         let pc_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonPushController")?;
+        let af_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonAudioFocus")?;
         let _ = HANDLES.set(AndroidBridgeHandles {
             vm,
             app_context: app_ctx_global,
@@ -142,6 +145,7 @@ mod imp {
             native_ui_class: ui_global,
             share_class: sh_global,
             push_controller_class: pc_global,
+            audio_focus_class: af_global,
         });
         Ok(())
     }

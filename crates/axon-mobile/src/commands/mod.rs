@@ -30,5 +30,7 @@ mod update_download_tunnel;
 pub mod update_notify;
 /// 移动端连续语音双脑对话命令。
 pub mod voice;
+/// 移动端语音播报的 Android 音频焦点代办命令。
+pub mod voice_focus;
 /// 工作区与会话目录命令。
 pub mod workspace;

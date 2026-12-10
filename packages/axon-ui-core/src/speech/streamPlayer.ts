@@ -1,4 +1,5 @@
 import { levelOfSamples, publishLevel, resetLevel } from './levelBus';
+import { acquireVoiceAudioFocus, releaseVoiceAudioFocus } from './audioFocus';
 
 /*
  * 下行朗读音频的实时播放器。
@@ -141,6 +142,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     clearSuspendFallback();
     drained = true;
     resetLevel();
+    releaseVoiceAudioFocus();
     events.onDrained();
   };
 
@@ -154,6 +156,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     if (closed || pcmBase64.length === 0) return;
     const ctx = ensureContext();
     if (ctx === null) return;
+    acquireVoiceAudioFocus();
     const bytes = decodeBase64(pcmBase64);
     const samples = toFloatSamples(bytes);
     if (samples.length === 0) return;
@@ -238,6 +241,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     ended = shouldDrain;
     clearSources();
     resetLevel();
+    releaseVoiceAudioFocus();
     if (shouldDrain) finish();
   };
 
@@ -253,6 +257,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     closed = true;
     clearSources();
     resetLevel();
+    releaseVoiceAudioFocus();
     if (context !== null) {
       void context.close().catch(() => undefined);
       context = null;

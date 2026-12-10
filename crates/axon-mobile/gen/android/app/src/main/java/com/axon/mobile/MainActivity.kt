@@ -1,12 +1,15 @@
 package com.axon.mobile
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
@@ -146,6 +149,32 @@ class MainActivity : TauriActivity() {
       }
       webView.evaluateJavascript(script, null)
     }
+  }
+
+  /**
+   * 把 App 内的硬件音量键统一路由到媒体流。
+   *
+   * WebView 的 Web Audio 不会让 AudioService 把当前活跃流判定为 STREAM_MUSIC
+   * （Chromium issue 429192），系统于是按「最近调整过的流」兜底，实测在 MagicOS 上
+   * 会落到通话音量，媒体音量纹丝不动。这里直接接管：Axon 在前台时音量键只调媒体
+   * 音量，并照常弹出系统媒体音量条，避免播报时越按越静音。
+   */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val direction = when (event.keyCode) {
+      KeyEvent.KEYCODE_VOLUME_UP -> AudioManager.ADJUST_RAISE
+      KeyEvent.KEYCODE_VOLUME_DOWN -> AudioManager.ADJUST_LOWER
+      else -> return super.dispatchKeyEvent(event)
+    }
+    if (event.action == KeyEvent.ACTION_UP) {
+      return true
+    }
+    if (event.action != KeyEvent.ACTION_DOWN) {
+      return super.dispatchKeyEvent(event)
+    }
+    val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      ?: return super.dispatchKeyEvent(event)
+    manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    return true
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

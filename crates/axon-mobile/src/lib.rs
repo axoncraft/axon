@@ -86,6 +86,7 @@ use commands::voice::{
     voice_audio, voice_cancel, voice_microphone_status, voice_open_microphone_settings,
     voice_playback_drained, voice_runtime_status, voice_start, voice_stop, voice_tts,
 };
+use commands::voice_focus::{voice_audio_focus_acquire, voice_audio_focus_release};
 use commands::workspace::{
     session_create, session_draft, session_rename, session_reorder, session_set_archived,
     session_set_pinned, workspace_add, workspace_list, workspace_remove,
@@ -306,6 +307,8 @@ pub fn run() {
             voice_tts,
             voice_microphone_status,
             voice_open_microphone_settings,
+            voice_audio_focus_acquire,
+            voice_audio_focus_release,
             location_status,
             location_refresh_daemon,
             location_test_provider,
