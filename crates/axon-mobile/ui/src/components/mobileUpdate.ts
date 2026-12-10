@@ -20,6 +20,9 @@ import { registerForegroundHandler, registerOpenUpdateHandler } from '../layout/
 
 const SKIPPED_VERSION_KEY = 'axon.mobile.skippedUpdateVersion';
 const PREFER_PROXY_KEY = 'axon.mobile.preferProxyUpdate';
+/** 自动检查的节流窗口：6 小时。GitHub 匿名 API 每小时只有 60 次，重开 App 不该每次都打。 */
+const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const LAST_CHECKED_AT_KEY = 'axon.mobile.lastUpdateCheckedAt';
 
 /** 移动端更新阶段。 */
 export type MobileUpdatePhase =
@@ -80,6 +83,17 @@ function writeStoredString(key: string, value: string | null): void {
   }
 }
 
+function readStoredNumber(key: string): number | null {
+  const raw = readStoredString(key);
+  if (raw === null) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function writeStoredNumber(key: string, value: number): void {
+  writeStoredString(key, String(value));
+}
+
 const INITIAL: MobileUpdateState = {
   phase: 'idle',
   result: null,
@@ -102,7 +116,7 @@ const listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
 let actionInFlight: Promise<void> | null = null;
 let pendingRetryProxy: boolean | undefined;
-let autoStarted = false;
+let lastCheckedAt: number | null = null;
 let bridgeWired = false;
 const cleanupHandlers: Array<() => void> = [];
 
@@ -272,6 +286,11 @@ export function checkForUpdate(): Promise<void> {
         : result.update_available
           ? 'available'
           : 'idle';
+      // 只有拿到可信结果才记账：失败或服务端报错时留空，下次回前台还能立刻重试。
+      if (result.error.length === 0) {
+        lastCheckedAt = Date.now();
+        writeStoredNumber(LAST_CHECKED_AT_KEY, lastCheckedAt);
+      }
       publish({
         ...state,
         phase: nextPhase,
@@ -294,11 +313,11 @@ export function checkForUpdate(): Promise<void> {
   return inFlight;
 }
 
-/** 启动时自动检测一次。 */
+/** 启动与回到前台时自动检测；距上次成功检测不足 6 小时则跳过，避免打爆匿名 API 限流。 */
 export function ensureUpdateChecked(): void {
   wireNativeListeners();
-  if (autoStarted) return;
-  autoStarted = true;
+  if (lastCheckedAt === null) lastCheckedAt = readStoredNumber(LAST_CHECKED_AT_KEY);
+  if (lastCheckedAt !== null && Date.now() - lastCheckedAt < AUTO_CHECK_INTERVAL_MS) return;
   void checkForUpdate();
 }
 

@@ -225,6 +225,8 @@ export function useMobileWorkspaceLifecycle({
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         consumeDeepLink();
+        // 回到前台顺便看一眼新版本；内部有 6 小时节流，不会每次打接口。
+        ensureUpdateChecked();
         if (!isConnected && snapshot?.activeId && !factBusy) void retryProbe();
         else void retryWorkspaces();
       }
