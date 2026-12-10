@@ -372,8 +372,9 @@ pub fn delete_json_at(path: &str) -> Result<serde_json::Value, String> {
 /// 401 是凭据问题、404 是服务端不含该接口（版本过旧），二者修复动作完全不同，
 /// 不能笼统报「调用失败」；网关自身的错误码原样附在后面，便于定位。
 pub(crate) fn gateway_status_message(status: u16, body: &str) -> String {
-    let code = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
+    let payload = serde_json::from_str::<serde_json::Value>(body).ok();
+    let code = payload
+        .as_ref()
         .and_then(|value| {
             value.get("error").and_then(|error| {
                 error.as_str().map(str::to_owned).or_else(|| {
@@ -390,6 +391,15 @@ pub(crate) fn gateway_status_message(status: u16, body: &str) -> String {
     } else {
         format!("（{code}）")
     };
+    // 没有专用分支的状态码必须带上网关给出的具体原因：只报状态码与错误码时，
+    // 「上游配额用尽」和「请求参数非法」读起来一模一样，用户不知道该改配置还是该重试。
+    let hint = payload
+        .as_ref()
+        .and_then(|value| value.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     match status {
         // 401 是凭据问题，403 是网关入口策略拒绝了这条事件（字段、附件或时效不合规）：
         // 两者的修复动作不同，共用一句「凭据不匹配」会把内容问题报成配置问题。
@@ -397,8 +407,8 @@ pub(crate) fn gateway_status_message(status: u16, body: &str) -> String {
         403 if code == "event_rejected" => {
             // 服务端补了 reason/message 时直接照它的说法报：附件过多、已过期与时钟
             // 偏差的处置完全不同，三选一的猜测只会让用户原样重发同一条消息。
-            let payload = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
-            let reason = payload
+            let payload = payload.unwrap_or_default();
+            let server_reason = payload
                 .get("reason")
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
@@ -409,10 +419,10 @@ pub(crate) fn gateway_status_message(status: u16, body: &str) -> String {
                 .trim();
             if message.is_empty() {
                 format!("网关拒绝了这条消息：内容、附件或时效不合规{suffix}")
-            } else if reason.is_empty() {
+            } else if server_reason.is_empty() {
                 format!("网关拒绝了这条消息：{message}{suffix}")
             } else {
-                format!("网关拒绝了这条消息：{message}（{reason}）")
+                format!("网关拒绝了这条消息：{message}（{server_reason}）")
             }
         }
         403 => format!("网关拒绝访问：凭据缺失或不匹配{suffix}"),
@@ -426,7 +436,10 @@ pub(crate) fn gateway_status_message(status: u16, body: &str) -> String {
         }
         404 => format!("网关不含该接口，后台服务版本可能过旧{suffix}"),
         429 => format!("网关繁忙，请稍后重试{suffix}"),
-        _ => format!("网关返回状态码 {status}{suffix}"),
+        _ => match hint {
+            Some(hint) => format!("网关返回状态码 {status}{suffix}：{hint}"),
+            None => format!("网关返回状态码 {status}{suffix}"),
+        },
     }
 }
 
@@ -493,6 +506,24 @@ mod tests {
             other_code,
             "网关不含该接口，后台服务版本可能过旧（NOT_FOUND）"
         );
+    }
+
+    #[test]
+    fn unattributed_status_keeps_the_gateway_reason() {
+        // 位置刷新这类失败只回状态码与错误码时，用户看不出是配额、密钥还是参数问题；
+        // 网关给了具体原因就必须带出来。
+        let message = gateway_status_message(
+            400,
+            r#"{"error":"location_resolve_failed","message":"地图服务返回错误：此key每日调用量已达到上限（status=121）"}"#,
+        );
+        assert_eq!(
+            message,
+            "网关返回状态码 400（location_resolve_failed）：地图服务返回错误：此key每日调用量已达到上限（status=121）"
+        );
+
+        // 没有 message 时退回原口径，不额外拼接空冒号。
+        let bare = gateway_status_message(400, r#"{"error":"invalid_coordinates"}"#);
+        assert_eq!(bare, "网关返回状态码 400（invalid_coordinates）");
     }
 
     #[test]

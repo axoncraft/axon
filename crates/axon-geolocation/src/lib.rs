@@ -29,6 +29,11 @@ pub const DISTANCE_THRESHOLD_METERS: f64 = 150.0;
 pub const MAX_ACCURACY_METERS: f64 = 500.0;
 /// 桌面端 / 网关原生定位单次等待上限（毫秒）。
 pub const NATIVE_TIMEOUT_DESKTOP_MS: u64 = 2_500;
+/// 手动刷新原生定位的单次等待上限（毫秒）。
+///
+/// 用户主动点「刷新」时不在发消息热路径上，可以等系统定位引擎冷启动：
+/// 桌面端与网关共用这一预算，避免首次点击必然报「获取本机位置超时」。
+pub const NATIVE_TIMEOUT_MANUAL_MS: u64 = 10_000;
 /// 移动端原生定位单次等待上限（毫秒）。
 pub const NATIVE_TIMEOUT_MOBILE_MS: u64 = 3_000;
 /// 逆地理编码 HTTP 单次超时上限（毫秒）。

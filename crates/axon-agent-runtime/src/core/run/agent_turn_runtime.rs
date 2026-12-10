@@ -1,6 +1,6 @@
 //! 统一 Agent turn runtime。
 
-use axon_domain::{AxonError, AxonResult, TurnId};
+use axon_domain::{AxonError, AxonResult, ProviderError, TurnId};
 
 use crate::runtime_limits::{MAX_IDLE_CONTINUE_ROUNDS, PRE_FINAL_GUARD_MAX_DELAY_ROUNDS};
 use crate::{
@@ -108,8 +108,8 @@ impl AgentTurnRuntime {
         let mut force_rollover = false;
         let mut overflow_retries_used = 0_u32;
         // 溢出放弃重试时要把原始错误一并带出：只给一句「放弃重试」会丢掉上游给的
-        // 上下文上限读数（现场排查全靠它）。
-        let mut overflow_error_text: Option<String> = None;
+        // 上下文上限读数（现场排查全靠它）。只保留供应商原文与 HTTP 状态，不写 Debug 结构。
+        let mut overflow_error_text: Option<(String, Option<u16>)> = None;
         // 模型主动请求换窗（builtin.new_context）每个 turn 只兑现一次。
         // 请求以运行时提示的形式留在历史里，换窗后新窗口仍会看到它；不设上限时，
         // 模型每次迭代都会再次命中同一个请求，于是一轮 turn 内无限换窗（真机实测
@@ -250,12 +250,12 @@ impl AgentTurnRuntime {
             }
             // 门禁放在压缩块之外：没有压缩运行时、或压缩没被兑现时同样拒绝重试。
             if force_rollover {
-                let original = overflow_error_text.take().unwrap_or_default();
+                let (original, status) = overflow_error_text.take().unwrap_or_default();
                 return Err(AxonError::provider_transport(
                     format!(
                         "{original}；上下文超出后未能替换窗口，放弃重试（maxOverflowRetries=1）"
                     ),
-                    None,
+                    status,
                 ));
             }
             request_input.messages = messages
@@ -296,12 +296,25 @@ impl AgentTurnRuntime {
                 Err(error) => {
                     // DSH 的溢出恢复：仅当本轮还没用过重试且失败被标记为上下文溢出时，
                     // 强制换窗后重发一次；其余错误原样上抛。
-                    let overflow_marked = format!("{error:?}").contains(
-                        crate::provider_stream_transport::PROVIDER_CONTEXT_OVERFLOW_MARKER,
+                    let overflow_marked = matches!(
+                        &error,
+                        AxonError::Provider(ProviderError::Transport { message, .. })
+                            if message.contains(
+                                crate::provider_stream_transport::PROVIDER_CONTEXT_OVERFLOW_MARKER,
+                            )
                     );
                     if overflow_marked && overflow_retries_used == 0 {
                         overflow_retries_used = overflow_retries_used.saturating_add(1);
-                        overflow_error_text = Some(format!("{error:?}"));
+                        // 只保留供应商原始说明与 HTTP 状态：Debug 结构会以 Rust 语法与
+                        // 转义把正文刷成一屏乱码，客户端也解析不出错误码。
+                        overflow_error_text = Some(match &error {
+                            AxonError::Provider(ProviderError::Transport {
+                                message,
+                                http_status,
+                                ..
+                            }) => (message.clone(), *http_status),
+                            other => (format!("{other:?}"), None),
+                        });
                         force_rollover = true;
                         continue;
                     }

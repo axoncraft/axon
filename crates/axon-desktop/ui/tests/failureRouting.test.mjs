@@ -127,3 +127,100 @@ test('解读不出结构的失败仍然原样显示，不丢信息', () => {
         .map((cell) => cell.text);
     assert.equal(assistant.includes('本轮执行未完成：网络不可达'), true);
 });
+
+/**
+ * 真机样本：运行侧把上下文溢出的原始失败说明连同 Rust Debug 外壳写进了正文。
+ */
+const TRANSPORT_DEBUG =
+    '本轮执行未完成： 全部 1 个渠道均失败，最后错误： Provider(Transport { message: "provider_code=context_window_exceeded; {\\"error\\": {\\"code\\":400,\\"message\\":\\"The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1314469.\\",\\"status\\":\\"INVALID_ARGUMENT\\"}}", http_status: Some(400), provider_event_type: None, upstream_request_id: None });; 上下文超出后未能替换窗口，放弃重试（maxOverflowRetries=1） (runtime_failed)';
+
+test('RunLifecycle 抢先收口后，turn_completed 仍补齐失败卡并清掉正文回声', () => {
+    const state = frames(openTurn(), [
+        {
+            kind: 'frame',
+            subscribeId: 'interaction:i1',
+            eventType: 'wire_event',
+            payloadJson: JSON.stringify({
+                eventId: 'assistant-final',
+                recordedAtMs: NOW + 500,
+                kind: {
+                    type: 'assistantMessage',
+                    payload: {
+                        partId: 'assistant:daemon-primary',
+                        messageId: 'assistant-message-final',
+                        content: TRANSPORT_DEBUG,
+                        delta: false,
+                    },
+                },
+            }),
+        },
+        {
+            kind: 'frame',
+            subscribeId: 'interaction:i1',
+            eventType: 'wire_event',
+            payloadJson: JSON.stringify({
+                eventId: 'run-failed',
+                recordedAtMs: NOW + 600,
+                kind: {
+                    type: 'turnLifecycle',
+                    payload: {
+                        partId: 'lifecycle:run',
+                        turnId: 'run',
+                        phase: 'regularTurn',
+                        status: 'failed',
+                        title: 'Run failed',
+                        kind: 'RunLifecycle',
+                        summary: 'failed',
+                    },
+                },
+            }),
+        },
+        {
+            kind: 'frame',
+            subscribeId: 'interaction:i1',
+            eventType: 'turn_completed',
+            payloadJson: JSON.stringify({
+                response: TRANSPORT_DEBUG,
+                status: 'failed',
+                failure: {
+                    category: 'runtime',
+                    code: 'runtime_failed',
+                    redactedMessage: TRANSPORT_DEBUG,
+                    retryable: false,
+                },
+            }),
+        },
+    ]);
+
+    const cards = failureCells(state);
+    assert.equal(cards.length, 1, '失败卡必须补上，不能只剩正文');
+    assert.equal(cards[0].report.code, 'context_window_exceeded');
+    assert.equal(cards[0].report.category, 'provider_transport');
+    assert.equal(cards[0].report.httpStatus, 400);
+    assert.equal(cards[0].report.reason, '输入 1,314,469 tokens，超过窗口上限 1,048,576 tokens。');
+
+    const assistant = state.turns
+        .flatMap((turn) => turn.cells)
+        .filter((cell) => cell.role === 'assistant');
+    assert.deepEqual(assistant, [], '失败结论不再作为助手正文重复渲染');
+});
+
+test('没有结构化 failure 时，正文里的 Debug 原文自己解成失败卡', () => {
+    const state = frames(openTurn(), [
+        {
+            kind: 'frame',
+            subscribeId: 'interaction:i1',
+            eventType: 'turn_completed',
+            payloadJson: JSON.stringify({ response: TRANSPORT_DEBUG, status: 'failed' }),
+        },
+    ]);
+
+    const cards = failureCells(state);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].report.code, 'context_window_exceeded');
+    assert.equal(cards[0].report.httpStatus, 400);
+    const assistant = state.turns
+        .flatMap((turn) => turn.cells)
+        .filter((cell) => cell.role === 'assistant');
+    assert.deepEqual(assistant, []);
+});

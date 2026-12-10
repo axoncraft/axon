@@ -47,12 +47,19 @@ export function failureHeadline(report: FailureReport): string {
   // `User location is not supported for the API use.`（status: FAILED_PRECONDITION）。
   // 这类失败与请求内容无关，改渠道或换模型才过得去，因此单独给一句结论。
   if (LOCATION_BLOCKED.test(report.reason)) return '该渠道不支持当前地区';
+  if (OVERFLOW_REASON.test(report.reason)) return '上下文超出窗口';
   // 协议与参数类：请求本身没被接受，改协议字段或参数才过得去。
   if (code === 'unknown_field' || code === 'unrecognized_field') return '请求字段不被供应商接受';
   if (code === 'invalid_parameter' || code === 'invalid_request_error') return '请求未被供应商接受';
   if (code === 'unsupported_parameter') return '该供应商不支持请求里的参数';
   // 容量与配额类。
-  if (code === 'context_overflow' || code === 'context_length_exceeded') return '上下文超出窗口';
+  if (
+    code === 'context_overflow' ||
+    code === 'context_length_exceeded' ||
+    code === 'context_window_exceeded'
+  ) {
+    return '上下文超出窗口';
+  }
   if (code === 'rate_limited' || code === 'rate_limit_exceeded' || code === 'too_many_requests') {
     return '供应商限流';
   }
@@ -115,35 +122,43 @@ function reportFromProviderEnvelope(payload: Record<string, unknown>, raw: strin
 export function parseFailureReport(text: string): FailureReport | null {
   const source = text.trim();
   if (source.length === 0) return null;
+  // 供应商失败原文（`provider_code=` 标记或 Rust Debug 外壳）按它自己的读数解读。
+  const transport = reportFromTransportText(source);
   const raw = extractJsonObject(source);
-  if (raw === null) return null;
-  const parsed = tryParse(raw);
-  if (parsed !== null) {
-    const report = reportFromPayload(parsed, raw);
-    if (report !== null) return report;
+  if (raw !== null) {
+    const parsed = tryParse(raw);
+    if (parsed !== null) {
+      const report = reportFromPayload(parsed, raw);
+      if (report !== null) return report;
+    }
+    // 载荷被截断或整体不可解析：字段本身往往还在，按名扫一遍仍然能给出一句人话。
+    const reason = scanStringField(raw, 'message') ?? scanStringField(raw, 'redactedMessage');
+    const code = scanStringField(raw, 'code');
+    if (reason !== null || code !== null) {
+      const scanned: FailureReport = {
+        reason: reason ?? code ?? '',
+        category: scanStringField(raw, 'category') ?? '',
+        code: code ?? '',
+        provider: scanStringField(raw, 'provider') ?? '',
+        model: scanStringField(raw, 'model') ?? '',
+        httpStatus: scanNumberField(raw, 'httpStatus'),
+        retryable: scanBooleanField(raw, 'retryable') ?? false,
+        attemptCount: scanNumberField(raw, 'attemptCount'),
+        providerEventType: scanStringField(raw, 'providerEventType') ?? '',
+        upstreamRequestId: scanStringField(raw, 'upstreamRequestId') ?? '',
+        providerErrorType: scanStringField(raw, 'providerErrorType') ?? '',
+        providerErrorParam: scanStringField(raw, 'providerErrorParam') ?? '',
+        failureKind: scanStringField(raw, 'failureKind') ?? '',
+        missingField: scanStringField(raw, 'missingField') ?? '',
+        callIndex: scanNumberField(raw, 'callIndex'),
+        raw,
+      };
+      // 正文里的标记带着更具体的错误码与状态：拼上去，别让结构化载荷的缺项吞掉读数。
+      return transport === null ? scanned : enrichFailureReport(scanned, transport);
+    }
   }
-  // 载荷被截断或整体不可解析：字段本身往往还在，按名扫一遍仍然能给出一句人话。
-  const reason = scanStringField(raw, 'message') ?? scanStringField(raw, 'redactedMessage');
-  const code = scanStringField(raw, 'code');
-  if (reason === null && code === null) return null;
-  return {
-    reason: reason ?? code ?? '',
-    category: scanStringField(raw, 'category') ?? '',
-    code: code ?? '',
-    provider: scanStringField(raw, 'provider') ?? '',
-    model: scanStringField(raw, 'model') ?? '',
-    httpStatus: scanNumberField(raw, 'httpStatus'),
-    retryable: scanBooleanField(raw, 'retryable') ?? false,
-    attemptCount: scanNumberField(raw, 'attemptCount'),
-    providerEventType: scanStringField(raw, 'providerEventType') ?? '',
-    upstreamRequestId: scanStringField(raw, 'upstreamRequestId') ?? '',
-    providerErrorType: scanStringField(raw, 'providerErrorType') ?? '',
-    providerErrorParam: scanStringField(raw, 'providerErrorParam') ?? '',
-    failureKind: scanStringField(raw, 'failureKind') ?? '',
-    missingField: scanStringField(raw, 'missingField') ?? '',
-    callIndex: scanNumberField(raw, 'callIndex'),
-    raw,
-  };
+  // 供应商失败原文：Rust Debug 外壳（`Provider(Transport { … })`）或 `provider_code=` 标记。
+  return transport;
 }
 
 /**
@@ -346,4 +361,151 @@ function scanBooleanField(text: string, field: string): boolean | null {
   if (rest.startsWith('true')) return true;
   if (rest.startsWith('false')) return false;
   return null;
+}
+
+/** 供应商窗口超限的文案特征；各家中转渠道都原样透传这句英文。 */
+const OVERFLOW_REASON =
+  /input token count exceeds|maximum number of tokens|maximum context length|context (?:window|length) (?:exceeded|is too long)/i;
+
+/** Rust Debug 形状的 Provider 传输错误头；旧版正文把它连同结构一起写给了用户。 */
+const TRANSPORT_DEBUG_HEAD = 'Provider(Transport {';
+
+/** 供应商失败原文里的稳定标记：`provider_code=context_window_exceeded`。 */
+const PROVIDER_CODE_MARKER = /provider_code=([A-Za-z0-9_.-]+)/;
+
+/**
+ * 从供应商失败原文里解读失败。
+ *
+ * 运行侧把 Provider 的原始说明直接写进正文时有两种形状：旧版带一层 Rust Debug
+ * （`Provider(Transport { message: "…", http_status: Some(400) })`），新版只留
+ * `provider_code=…; {json}`。两者给出同一组事实：错误码、HTTP 状态与一句人话；
+ * 供应商英文原文留在原始回执里，现场不丢。
+ */
+function reportFromTransportText(source: string): FailureReport | null {
+  const marker = PROVIDER_CODE_MARKER.exec(source);
+  const debugHead = source.indexOf(TRANSPORT_DEBUG_HEAD);
+  let message = '';
+  let httpStatus: number | null = null;
+  if (debugHead >= 0) {
+    const body = source.slice(debugHead + TRANSPORT_DEBUG_HEAD.length);
+    message = debugStringField(body, 'message') ?? '';
+    const status = /http_status:\s*Some\((\d{3})\)/.exec(body);
+    httpStatus = status === null ? null : Number(status[1]);
+  }
+  const carrier = message.length > 0 ? message : source;
+  const envelope = tryParse(extractJsonObject(carrier) ?? '');
+  const providerError = envelope === null ? null : envelope.error;
+  const inner =
+    providerError !== null && typeof providerError === 'object'
+      ? (providerError as Record<string, unknown>)
+      : null;
+  const innerMessage = stringOf(inner?.message);
+  const innerCode = inner?.code;
+  const code = marker?.[1] ?? (typeof innerCode === 'string' ? innerCode.trim() : '');
+  const reasonText = innerMessage.length > 0 ? innerMessage : message;
+  if (code.length === 0 && reasonText.length === 0) return null;
+  const status = httpStatus ?? (typeof innerCode === 'number' ? innerCode : null);
+  const overflow = OVERFLOW_REASON.test(reasonText) || OVERFLOW_REASON.test(message);
+  return {
+    reason: overflow ? overflowReadout(reasonText) : reasonText || code,
+    category: 'provider_transport',
+    code,
+    provider: '',
+    model: '',
+    httpStatus: status,
+    retryable: status !== null && (status === 429 || status >= 500),
+    attemptCount: null,
+    providerEventType: '',
+    upstreamRequestId: '',
+    providerErrorType: stringOf(inner?.type),
+    providerErrorParam: '',
+    failureKind: '',
+    missingField: '',
+    callIndex: null,
+    raw: source,
+  };
+}
+
+/** 读 Rust Debug 里的字符串字段：`message: "…"`，按最小转义集还原。 */
+function debugStringField(text: string, field: string): string | null {
+  const needle = `${field}: "`;
+  const start = text.indexOf(needle);
+  if (start < 0) return null;
+  let value = '';
+  let escaped = false;
+  for (const character of text.slice(start + needle.length)) {
+    if (escaped) {
+      value +=
+        character === 'n' ? '\n' : character === 'r' ? '\r' : character === 't' ? '\t' : character;
+      escaped = false;
+      continue;
+    }
+    if (character === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (character === '"') break;
+    value += character;
+  }
+  return value.length > 0 ? value : null;
+}
+
+/**
+ * 卡片上的一行结论：窗口溢出的英文读数翻成中文 token 读数。
+ *
+ * 供应商原文往往是一整句英文（`The input token count exceeds …; input token count:
+ * 1314469.`）；把窗口上限与本次输入两个数提出来就够读者判断差距，英文原文仍在
+ * 原始回执里。其余失败原样返回供应商说明。
+ */
+export function failureReason(report: FailureReport): string {
+  if (!OVERFLOW_REASON.test(report.reason)) return report.reason;
+  return overflowReadout(report.reason);
+}
+
+function overflowReadout(message: string): string {
+  const input = /input token count[:：]?\s*([\d,]+)/i.exec(message);
+  const limit =
+    /maximum number of tokens allowed\s*\(([\d,]+)\)/i.exec(message) ??
+    /maximum context length is\s*([\d,]+)/i.exec(message);
+  const grouped = (value: string) =>
+    value.replace(/,/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if (input !== null && limit !== null) {
+    return `输入 ${grouped(input[1])} tokens，超过窗口上限 ${grouped(limit[1])} tokens。`;
+  }
+  if (input !== null) return `输入 ${grouped(input[1])} tokens，超出模型窗口。`;
+  if (limit !== null) return `请求超出模型窗口上限 ${grouped(limit[1])} tokens。`;
+  return message;
+}
+
+/**
+ * 结构化失败与正文解析结果合并：结构化字段优先，缺的用正文里的读数补齐。
+ *
+ * 运行侧的结构化 `failure` 有时缺错误码或状态（旧版只把整段原文写进脱敏结论），
+ * 而正文回声里仍带着 `provider_code=…` 与窗口读数；两者拼起来才是完整的事实。
+ * 窗口溢出以正文里的中文读数结论为准，供应商英文原文留在原始回执。
+ */
+export function enrichFailureReport(
+  base: FailureReport,
+  extra: FailureReport | null,
+): FailureReport {
+  if (extra === null) return base;
+  const overflow = extra.code === 'context_window_exceeded';
+  return {
+    ...base,
+    reason: overflow && extra.reason.length > 0 ? extra.reason : base.reason || extra.reason,
+    category: overflow && extra.category.length > 0 ? extra.category : base.category || extra.category,
+    code: overflow && extra.code.length > 0 ? extra.code : base.code || extra.code,
+    httpStatus: overflow ? extra.httpStatus ?? base.httpStatus : base.httpStatus ?? extra.httpStatus,
+    retryable: overflow ? extra.retryable : base.retryable,
+    attemptCount: base.attemptCount ?? extra.attemptCount,
+    providerEventType: base.providerEventType || extra.providerEventType,
+    upstreamRequestId: base.upstreamRequestId || extra.upstreamRequestId,
+    providerErrorType: base.providerErrorType || extra.providerErrorType,
+    providerErrorParam: base.providerErrorParam || extra.providerErrorParam,
+    failureKind: base.failureKind || extra.failureKind,
+    missingField: base.missingField || extra.missingField,
+    callIndex: base.callIndex ?? extra.callIndex,
+    // 原始回执取两段里更完整的那一份：正文原文通常比内嵌 JSON 更能还原现场。
+    raw: extra.raw.length > base.raw.length ? extra.raw : base.raw,
+  };
 }

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    enrichFailureReport,
     failureHeadline,
+    failureReason,
     failureReportFromPayload,
     failureReportFromRuntimeFailure,
     parseFailureReport,
@@ -145,4 +147,56 @@ test('上游按地区拒绝服务时给中文结论，而不是让英文原文�
             reason,
         );
     }
+});
+
+/**
+ * 真机样本：运行侧把上下文溢出的原始失败说明连同 Rust Debug 外壳写进了正文，
+ * 界面只剩一大段转义 JSON，既没有结论也没有读数。
+ */
+const TRANSPORT_DEBUG =
+    '本轮执行未完成： 全部 1 个渠道均失败，最后错误： Provider(Transport { message: "provider_code=context_window_exceeded; {\\"error\\": {\\"code\\":400,\\"message\\":\\"The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1314469.\\",\\"status\\":\\"INVALID_ARGUMENT\\"}}", http_status: Some(400), provider_event_type: None, upstream_request_id: None });; 上下文超出后未能替换窗口，放弃重试（maxOverflowRetries=1） (runtime_failed)';
+
+test('Rust Debug 外壳的传输错误解成失败卡事实，并给中文读数结论', () => {
+    const report = parseFailureReport(TRANSPORT_DEBUG);
+    assert.ok(report !== null);
+    assert.equal(report.code, 'context_window_exceeded');
+    assert.equal(report.category, 'provider_transport');
+    assert.equal(report.httpStatus, 400);
+    assert.equal(report.retryable, false, '窗口溢出不是换个渠道就能好的失败');
+    assert.equal(failureHeadline(report), '上下文超出窗口');
+    assert.equal(failureReason(report), '输入 1,314,469 tokens，超过窗口上限 1,048,576 tokens。');
+    assert.equal(report.raw, TRANSPORT_DEBUG, '原始回执整段保留给展开查看');
+});
+
+test('去掉 Debug 外壳的 provider_code 原文同样解出事实', () => {
+    const report = parseFailureReport(
+        '本轮执行未完成：provider_code=context_window_exceeded; {"error":{"code":400,"message":"The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1314469.","status":"INVALID_ARGUMENT"}}；上下文超出后未能替换窗口，放弃重试（maxOverflowRetries=1）',
+    );
+    assert.ok(report !== null);
+    assert.equal(report.code, 'context_window_exceeded');
+    assert.equal(report.httpStatus, 400);
+    assert.equal(failureReason(report), '输入 1,314,469 tokens，超过窗口上限 1,048,576 tokens。');
+});
+
+test('结构化失败缺错误码时由正文读数补齐，供应商与尝试次数不丢', () => {
+    const base = failureReportFromPayload({
+        provider: 'cpa',
+        model: 'gemini-4-neon-xhigh',
+        failure: {
+            category: 'runtime',
+            code: 'runtime_failed',
+            redactedMessage: '全部 1 个渠道均失败，最后错误： Provider(Transport { … })；上下文超出后未能替换窗口，放弃重试',
+            attemptCount: 1,
+        },
+    });
+    assert.ok(base !== null);
+    const merged = enrichFailureReport(base, parseFailureReport(TRANSPORT_DEBUG));
+    assert.equal(merged.code, 'context_window_exceeded');
+    assert.equal(merged.category, 'provider_transport');
+    assert.equal(merged.httpStatus, 400);
+    assert.equal(merged.reason, '输入 1,314,469 tokens，超过窗口上限 1,048,576 tokens。');
+    assert.equal(merged.provider, 'cpa');
+    assert.equal(merged.model, 'gemini-4-neon-xhigh');
+    assert.equal(merged.attemptCount, 1);
+    assert.equal(merged.raw, TRANSPORT_DEBUG);
 });

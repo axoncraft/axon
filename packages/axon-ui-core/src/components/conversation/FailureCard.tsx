@@ -1,5 +1,5 @@
 import React from 'react';
-import { failureHeadline, type FailureReport } from '../../conversation/failureReport';
+import { failureHeadline, failureReason, type FailureReport } from '../../conversation/failureReport';
 import type { RetryPrompt } from '../../conversation/transcript/retryPrompt';
 import { useConversationActions } from './actions';
 import { ErrorCard } from './ErrorCard';
@@ -23,12 +23,15 @@ export interface FailureCardProps {
   fallbackText: string;
   /** 这一轮发起时的用户请求；为空时只给「可重试」标记，不给入口。 */
   retryPrompt?: RetryPrompt | null;
+  /** 移动端阅读模式：透传给共用卡片，收紧原始回执展开区。 */
+  mobile?: boolean;
 }
 
 export const FailureCard: React.FC<FailureCardProps> = ({
   report,
   fallbackText,
   retryPrompt = null,
+  mobile = false,
 }) => {
   const actions = useConversationActions();
   const actionable = actions !== null;
@@ -53,11 +56,12 @@ export const FailureCard: React.FC<FailureCardProps> = ({
   return (
     <ErrorCard
       title={failureHeadline(report)}
-      reason={report.reason}
+      reason={failureReason(report)}
       retryable={retryable}
       onRetry={retryEntryAvailable ? requestRetry : undefined}
       retrySent={retrySent}
       hint={actionable ? channelHint(report) : ''}
+      mobile={mobile}
       raw={report.raw.length > 0 ? report.raw : fallbackText}
       meta={[
         report.provider.length > 0 || report.model.length > 0
@@ -86,6 +90,14 @@ export const FailureCard: React.FC<FailureCardProps> = ({
  * 只对可重试的传输失败给出，避免把参数类、额度类失败的处置方式也说成换渠道。
  */
 export function channelHint(report: FailureReport): string {
+  // 窗口溢出与渠道健康无关：换渠道救不了，能做的只有压缩上下文或换更大窗口的模型。
+  if (
+    report.code === 'context_window_exceeded' ||
+    report.code === 'context_overflow' ||
+    report.code === 'context_length_exceeded'
+  ) {
+    return '上下文已超出模型窗口；可压缩上下文，或换用窗口更大的模型后重试。';
+  }
   if (report.category.toLowerCase() !== 'provider_transport' || !report.retryable) return '';
   return '该渠道本次请求未成功，可切换模型或渠道后重试。';
 }

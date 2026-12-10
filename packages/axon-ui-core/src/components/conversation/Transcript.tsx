@@ -648,7 +648,12 @@ export const TranscriptCellView: React.FC<{
        * 带回执的失败仍然走失败卡，结论、归因与原始回执都在。
        */
       return cell.report === null ? null : (
-        <FailureCard report={cell.report} fallbackText={cell.text} retryPrompt={retryPrompt} />
+        <FailureCard
+          report={cell.report}
+          fallbackText={cell.text}
+          retryPrompt={retryPrompt}
+          mobile={mobile}
+        />
       );
     case 'summary':
       return <SummaryBlock cell={cell} />;

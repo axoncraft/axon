@@ -16,10 +16,16 @@
  */
 
 import { parsePayload, type InteractionStatus } from '../wire';
-import { failureReportFromPayload, parseFailureReport, type FailureReport } from '../failureReport';
+import {
+  enrichFailureReport,
+  failureReportFromPayload,
+  parseFailureReport,
+  type FailureReport,
+} from '../failureReport';
 import {
   appendTurnSummary,
   closeAssistant,
+  detachCells,
   durationFromEvents,
   hasTurnSummary,
   settleTurn,
@@ -192,6 +198,48 @@ function payloadFailure(turn: TurnState): FailureReport | null {
   return cell !== undefined && cell.role === 'failure' ? cell.report : null;
 }
 
+/** 失败事实：结构化载荷优先，正文里的供应商原文补齐缺项。 */
+function failureReportFor(
+  turn: TurnState,
+  response: string | null,
+  failure: FailureReport | null,
+): FailureReport | null {
+  const structured = failure ?? payloadFailure(turn);
+  const parsed = parseFailureReport(response ?? '');
+  return structured === null ? parsed : enrichFailureReport(structured, parsed);
+}
+
+/**
+ * 失败结论：有结构化失败就落卡并清掉正文回声，判不出结构才把原文留在正文。
+ *
+ * 运行侧会把失败结论先写成一条助手正文（`assistant:daemon-primary`）再发终态；
+ * 有了失败卡，这段回声就是同一件事的第二遍。只摘与结论逐字相同的助手单元，
+ * 正文里任何真实回答都保留。
+ */
+function concludeFailure(
+  turn: TurnState,
+  response: string | null,
+  report: FailureReport | null,
+  atMs: number,
+): TurnState {
+  const settled = closeAssistant(turn, report === null ? response : null, atMs);
+  if (report === null) return settled;
+  const echo = (response ?? '').trim();
+  const echoed =
+    echo.length === 0
+      ? []
+      : settled.cells
+          .filter((cell) => cell.role === 'assistant' && cell.text.trim() === echo)
+          .map((cell) => cell.id);
+  const withoutEcho = echoed.length > 0 ? detachCells(settled, echoed) : settled;
+  return upsertCell(withoutEcho, {
+    id: `turn-failure:${turn.id}`,
+    role: 'failure',
+    report,
+    text: response ?? '',
+  });
+}
+
 /** 轮次完成帧：中断是独立分支，正文不当作助手回答渲染。 */
 export function applyTurnCompleted(
   state: ConversationState,
@@ -203,8 +251,24 @@ export function applyTurnCompleted(
   interactionId: string | null = null,
 ): ConversationState {
   const position = targetTurnIndex(state, interactionId);
-  // 已收口：迟到的收尾帧不得重写用时、分割线或中断结论。
-  if (!isOpenTurn(state.turns[position])) return state;
+  const current = state.turns[position];
+  if (current === undefined) return state;
+  /*
+   * 已收口：迟到的收尾帧不得重写用时、分割线或中断结论。但 RunLifecycle 只带状态、
+   * 不带失败事实，它先到时这一轮已经按「失败」结算，随后到达的 turn_completed 才是
+   * 失败卡与正文回声的出处：读数一个字不改，只把缺的失败结论补上。
+   */
+  if (!isOpenTurn(current)) {
+    if (status !== 'failed' || current.status !== 'failed') return state;
+    return withTurn(state, position, (turn) =>
+      concludeFailure(
+        turn,
+        response,
+        failureReportFor(turn, response, failure),
+        turn.lastEventAtMs ?? turn.firstEventAtMs ?? nowMs,
+      ),
+    );
+  }
   return withTurn(state, position, (turn) => {
     if (status === 'interrupted') {
       const elapsed = durationFromEvents(turn, nowMs);
@@ -241,22 +305,13 @@ export function applyTurnCompleted(
      */
     if (status === 'failed') {
       const elapsed = durationFromEvents(turn, nowMs);
-      const report = failure ?? payloadFailure(turn) ?? parseFailureReport(response ?? '');
-      const settled = closeAssistant(
+      const concluded = concludeFailure(
         turn,
-        report === null ? response : null,
+        response,
+        failureReportFor(turn, response, failure),
         turn.lastEventAtMs ?? turn.firstEventAtMs ?? nowMs,
       );
-      const withCard =
-        report === null
-          ? settled
-          : upsertCell(settled, {
-              id: `turn-failure:${turn.id}`,
-              role: 'failure',
-              report,
-              text: response ?? '',
-            });
-      const summarized = appendTurnSummary(settleTurn(withCard, 'failed', elapsed), elapsed);
+      const summarized = appendTurnSummary(settleTurn(concluded, 'failed', elapsed), elapsed);
       return generation === null ? summarized : withGenerationMetrics(summarized, generation);
     }
     // 收口补齐的正文：时间取本轮最后一条 durable 事件的记录时间，回放时才是历史时间。

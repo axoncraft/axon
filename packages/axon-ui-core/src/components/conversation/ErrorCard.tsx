@@ -33,6 +33,8 @@ export const ErrorCard: React.FC<{
   raw?: string;
   /** 卡片右下角的动作。 */
   action?: ErrorCardAction;
+  /** 移动端阅读模式：原始回执展开区更低，按钮走触控热区。 */
+  mobile?: boolean;
 }> = ({
   title,
   reason,
@@ -43,6 +45,7 @@ export const ErrorCard: React.FC<{
   retrySent = false,
   raw = '',
   action,
+  mobile = false,
 }) => {
   const [open, setOpen] = React.useState(false);
   const metaParts = meta.filter((part) => part.length > 0);
@@ -93,7 +96,7 @@ export const ErrorCard: React.FC<{
                 type="button"
                 aria-expanded={open}
                 onClick={() => setOpen((value) => !value)}
-                className="inline-flex items-center gap-1 text-row text-text-tertiary transition-colors duration-100 hover:text-text-primary"
+                className="axon-touch-target inline-flex items-center gap-1 text-row text-text-tertiary transition-colors duration-100 hover:text-text-primary"
               >
                 <ChevronRightIcon
                   size={12}
@@ -106,14 +109,16 @@ export const ErrorCard: React.FC<{
               <button
                 type="button"
                 onClick={action.onClick}
-                className="h-6 px-2 rounded-xs hairline border-border-strong text-meta text-text-secondary transition-colors duration-100 hover:text-text-primary"
+                className="axon-touch-target h-6 px-2 rounded-xs hairline border-border-strong text-meta text-text-secondary transition-colors duration-100 hover:text-text-primary"
               >
                 {action.label}
               </button>
             )}
           </div>
           {open && raw.length > 0 && (
-            <pre className="mt-1 mb-0 px-2 py-1.5 rounded-sm bg-surface-sunken hairline border-border-hairline max-h-[240px] overflow-auto font-mono text-code text-text-secondary whitespace-pre-wrap break-words">
+            <pre
+              className={`mt-1 mb-0 px-2 py-1.5 rounded-sm bg-surface-sunken hairline border-border-hairline ${mobile ? 'max-h-[160px]' : 'max-h-[240px]'} overflow-auto overscroll-contain font-mono text-code text-text-secondary whitespace-pre-wrap break-words`}
+            >
               {raw}
             </pre>
           )}

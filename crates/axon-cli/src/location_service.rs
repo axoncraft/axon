@@ -13,7 +13,7 @@ use axon_config::{
 };
 use axon_geolocation::{
     GeoCoordinates, GeoPositionSource, GeocodeProvider, NATIVE_TIMEOUT_DESKTOP_MS,
-    NativeLocationError, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress,
+    NATIVE_TIMEOUT_MANUAL_MS, NativeLocationError, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress,
     filter::filter_coordinates,
     native::{NativeCapabilityStatus, capture_native_location},
     now_unix_ms,
@@ -542,7 +542,7 @@ pub(crate) fn refresh_daemon_location(
         return Err("请先配置密钥".to_owned());
     };
     let coords =
-        capture_native_location(NATIVE_TIMEOUT_DESKTOP_MS).map_err(|error| error.to_string())?;
+        capture_native_location(NATIVE_TIMEOUT_MANUAL_MS).map_err(|error| error.to_string())?;
     let (address, _, resolved_at_ms) = resolve_coords_with_l2(
         runtime_root,
         provider,

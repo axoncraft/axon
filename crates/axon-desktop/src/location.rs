@@ -27,7 +27,7 @@ use axon_client_core::{
 };
 use axon_config::atomic_write::replace_file_atomically;
 use axon_geolocation::{
-    NATIVE_TIMEOUT_DESKTOP_MS, NativeLocationError,
+    NATIVE_TIMEOUT_DESKTOP_MS, NATIVE_TIMEOUT_MANUAL_MS, NativeLocationError,
     native::{NativeCapabilityStatus, capture_native_location, probe_native_capability},
     now_unix_ms,
 };
@@ -549,7 +549,7 @@ pub fn client_refresh_location() -> Result<ClientLocationStateView, String> {
         guard.capture_failure_until_ms = None;
         guard.capability_cache = None;
     }
-    let coords = capture_native_location(NATIVE_TIMEOUT_DESKTOP_MS).map_err(|error| {
+    let coords = capture_native_location(NATIVE_TIMEOUT_MANUAL_MS).map_err(|error| {
         let message = error.to_string();
         let mut guard = runtime_mutex()
             .lock()
