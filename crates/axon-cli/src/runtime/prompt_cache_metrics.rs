@@ -49,6 +49,9 @@ const PROMPT_CACHE_RECENT_SCOPE_CAP: usize = 64;
 pub(crate) struct PromptCacheSample {
     /// 采样时刻（毫秒时间戳）。
     pub sampled_at_ms: u64,
+    /// 会话指纹：用于把同一会话的请求聚合成累计命中率，不落原始会话 ID。
+    #[serde(default)]
+    pub session_fingerprint: String,
     /// 进程标识。
     pub pid: u32,
     /// Provider 名称。
@@ -249,6 +252,7 @@ pub(crate) fn record(
     let comparison = compact.compare(previous.as_ref());
     let mut sample = build_sample(
         sampled_at_ms,
+        &fingerprint(&axon_crypto::sha256_hex(scope_key.as_bytes())),
         provider,
         model,
         protocol,
@@ -270,6 +274,7 @@ pub(crate) fn record(
 /// 组装采样，供落盘与测试共用同一口径。
 fn build_sample(
     sampled_at_ms: u64,
+    session_fingerprint: &str,
     provider: &str,
     model: &str,
     protocol: ProviderStreamProtocol,
@@ -287,6 +292,7 @@ fn build_sample(
         .unwrap_or_else(|| input_tokens.saturating_add(cached_input_tokens));
     PromptCacheSample {
         sampled_at_ms,
+        session_fingerprint: session_fingerprint.to_owned(),
         pid: std::process::id(),
         provider: provider.to_owned(),
         model: model.to_owned(),
@@ -503,6 +509,7 @@ mod tests {
     fn sample(break_reason: &str) -> PromptCacheSample {
         PromptCacheSample {
             sampled_at_ms: 1,
+            session_fingerprint: String::new(),
             pid: 1,
             provider: "p".to_owned(),
             model: "m".to_owned(),
@@ -546,6 +553,7 @@ mod tests {
         };
         let built = build_sample(
             1_700_000_000_000,
+            "session-fingerprint",
             "probe-provider",
             "probe-model",
             ProviderStreamProtocol::OpenAiCompatible,
@@ -558,7 +566,9 @@ mod tests {
         assert_eq!(built.cache_hit_rate_basis_points, 9_000);
         let line = serde_json::to_string(&built).expect("序列化");
         assert!(
-            line.contains("\"cacheBreakReason\"") && line.contains("\"cachedInputTokens\""),
+            line.contains("\"cacheBreakReason\"")
+                && line.contains("\"cachedInputTokens\"")
+                && line.contains("\"sessionFingerprint\""),
             "落盘字段为 camelCase：{line}"
         );
         let decoded: PromptCacheSample = serde_json::from_str(&line).expect("回读");

@@ -94,7 +94,7 @@ debug 查询会先按时间跳过不可能命中的日期分片，再按最新�
 
 ## Prompt Cache 遥测
 
-每次 Provider 请求都会按 UTC 日期向 `~/.axon/data/prompt-cache-metrics/samples-YYYY-MM-DD.000000.jsonl` 追加一行缓存形状样本（单分片上限 4 MiB，超出滚到 `.000001` 依此类推）：Provider、模型、协议、尝试序号、缓存断裂原因（首轮、纯追加、system 或 tools 或请求选项变化、历史被改写等）、公共前缀条数、断点覆盖条数与实测命中 token。断点覆盖条数（`cacheBreakpointCoveredMessages`）与占比（`cacheBreakpointCoverageBasisPoints`）表示本轮有多少条历史落在最后一处缓存断点之前；多步工具循环里这个数明显低于消息总数，就说明断点没有覆盖到工具历史。命中率掉下来时，用它可以判断究竟是换了渠道、工具表变了，还是历史被改写，而不是只看得到「这一轮很贵」。
+每次 Provider 请求都会按 UTC 日期向 `~/.axon/data/prompt-cache-metrics/samples-YYYY-MM-DD.000000.jsonl` 追加一行缓存形状样本（单分片上限 4 MiB，超出滚到 `.000001` 依此类推）：Provider、模型、协议、尝试序号、会话指纹（`sessionFingerprint`，16 位指纹，会话原文不落盘，用于按会话聚合累计命中率）、缓存断裂原因（首轮、纯追加、system 或 tools 或请求选项变化、历史被改写等）、公共前缀条数、断点覆盖条数与实测命中 token。断点覆盖条数（`cacheBreakpointCoveredMessages`）与占比（`cacheBreakpointCoverageBasisPoints`）表示本轮有多少条历史落在最后一处缓存断点之前；多步工具循环里这个数明显低于消息总数，就说明断点没有覆盖到工具历史。命中率掉下来时，用它可以判断究竟是换了渠道、工具表变了，还是历史被改写，而不是只看得到「这一轮很贵」。
 
 登记按日志等级分流：`first_request`、`history_appended`、`exact_replay` 属于正常路径，只写 DEBUG；其余原因意味着上一轮已付费的前缀被作废，直接写 WARN，默认日志级别即可看见。会话中途从别的渠道切过来同样等于从零付前缀，样本会带 `channelSwitched: true` 并一并升到 WARN。
 
