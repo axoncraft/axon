@@ -61,6 +61,11 @@ pub enum AgentRuntimeNoteKind {
     /// 与改写 `tools[].description` 的做法刻意分开：工具描述属于静态前缀，随熔断状态
     /// 抖动会打掉整段缓存；熔断只影响「这轮能不能调通」，用尾部低权威 note 表达即可。
     McpServerDegraded,
+    /// 静态前缀在本会话内已冻结：对 AGENTS.md、记忆、技能、MCP 的改动要等新会话或换窗。
+    ///
+    /// 冻结是为了让 provider 侧前缀缓存不在会话中途作废；这条 note 只负责把「改了为什么
+    /// 没生效」讲清楚，不参与任何判定。
+    PrefixFrozen,
 }
 
 impl AgentRuntimeNoteKind {
@@ -81,6 +86,7 @@ impl AgentRuntimeNoteKind {
             Self::ContinuationRestore => "continuation-restore",
             Self::AgentMailbox => "agent-mailbox",
             Self::McpServerDegraded => "mcp-server-degraded",
+            Self::PrefixFrozen => "prefix-frozen",
         }
     }
 }

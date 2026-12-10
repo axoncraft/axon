@@ -683,6 +683,8 @@ fn handle_mcp_refresh_request(
     context
         .snapshots
         .refresh_in_background(context.config_path.clone(), PathBuf::from(workspace));
+    // 显式刷新必须立刻生效：同时释放本配置下所有窗口的前缀冻结。
+    crate::run_commands::shared_startup_snapshot_freeze().release_config(&context.config_path);
     vec![axon_protocol::DaemonResponse::success(
         request_id,
         serde_json::json!({

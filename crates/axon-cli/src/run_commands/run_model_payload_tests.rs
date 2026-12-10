@@ -492,3 +492,26 @@ fn degraded_mcp_note_is_absent_or_deduplicated() {
         "同一份 note 已在历史里时不得重复追加"
     );
 }
+
+/// 静态前缀冻结提示只在非首次请求出现一次，并讲清「改动何时生效」。
+#[test]
+fn frozen_prefix_note_is_emitted_once_after_the_first_request() {
+    assert!(
+        frozen_prefix_runtime_note(&[]).is_none(),
+        "首次请求不追加冻结提示"
+    );
+
+    let note = frozen_prefix_runtime_note(&[AgentModelMessage::text("user", "上一轮提问")])
+        .expect("非首次请求必须给出冻结提示");
+    assert_eq!(
+        note.kind,
+        AgentModelMessageKind::RuntimeNote(AgentRuntimeNoteKind::PrefixFrozen)
+    );
+    assert!(note.cache_excluded, "提示不得进入静态前缀");
+    assert!(note.content.contains("新会话或换窗后生效"));
+
+    assert!(
+        frozen_prefix_runtime_note(&[note]).is_none(),
+        "同一份提示已在历史里时不得重复追加"
+    );
+}

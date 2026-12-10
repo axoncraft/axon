@@ -10,6 +10,7 @@ use super::{
     run_turn_spec::{TurnInput, TurnSpec},
     run_turn_start::{persist_turn_started, record_turn_input, start_turn_stop_control},
     run_turn_terminal::{CompletedTurn, FailedTurn, complete_turn, fail_turn},
+    shared_startup_snapshot_freeze, startup_snapshot_freeze_key,
 };
 use axon_client_identity::ClientChannel;
 use axon_domain::QuotedMessageContext;
@@ -160,16 +161,26 @@ pub(crate) fn run_run_with_progress(
         Ok(cwd) => cwd,
         Err(error) => return cli_error(error),
     };
-    let startup = match RunStartupSnapshot::resolve_for_run(
-        &path,
-        Some(&effective_cwd),
-        options
-            .startup_snapshot
-            .clone()
-            .or_else(|| startup_snapshot_prewarm.and_then(|handle| handle.join().ok()?.ok())),
-    ) {
-        Ok(snapshot) => snapshot,
-        Err(error) => return cli_error(error),
+    // 会话级静态前缀冻结：同一会话的同一上下文窗口内复用首份快照，不按 TTL 复验指纹。
+    // 换窗即换键（键里带当前窗口身份），改动只在下一个窗口或新会话生效。
+    let freeze_key = startup_snapshot_freeze_key(&path, &identities.session_id);
+    let freeze = shared_startup_snapshot_freeze();
+    let startup = match freeze.pinned(&freeze_key) {
+        Some(snapshot) => snapshot,
+        None => {
+            let resolved = match RunStartupSnapshot::resolve_for_run(
+                &path,
+                Some(&effective_cwd),
+                options.startup_snapshot.clone().or_else(|| {
+                    startup_snapshot_prewarm.and_then(|handle| handle.join().ok()?.ok())
+                }),
+            ) {
+                Ok(snapshot) => snapshot,
+                Err(error) => return cli_error(error),
+            };
+            freeze.pin(&freeze_key, resolved.clone());
+            resolved
+        }
     };
     if let Some(performance) = &options.performance {
         performance.record(TurnPerformanceStage::StartupReady);

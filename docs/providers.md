@@ -100,6 +100,12 @@ debug 查询会先按时间跳过不可能命中的日期分片，再按最新�
 
 样本体量有三道闸：哈希只留 16 位指纹；单进程每自然日封顶 4096 条，超出后只留日志不再落盘；进程内形状记忆按会话分区并限长 32 条，先进先出淘汰。写盘失败与环境无关时只留一条告警，不影响主流程。
 
+### 会话级前缀冻结
+
+静态前缀（系统提示、`AGENTS.md`、个人记忆、技能目录、MCP 工具表）在会话中途变化，会让 provider 侧整段前缀缓存作废。因此同一会话的同一上下文窗口内复用**第一份**启动快照，不再按 5 分钟 TTL 复验指纹：对上述内容的改动不会在会话中途生效，而是在**新会话**或**换窗**后生效，当轮会有一条尾部运行时提示说明这一点。
+
+显式刷新是例外：TUI `/mcp` 与网关的 MCP 重探会同时释放该配置下所有窗口的冻结，让新的工具表立刻可用。
+
 ## Memory Embedding
 
 `[memory.embedding].model` 必须引用 `supports_embedding = true` 的已配置模型。DashScope 多模态向量模型使用原生 `dashscope` 协议和 `https://dashscope.aliyuncs.com/api/v1`，Axon 会请求 Multimodal-Embedding API，并从官方 `output.embeddings[].embedding` 响应中读取向量。

@@ -82,6 +82,8 @@ impl McpHttpAdapter {
     fn refresh(&self, cwd: Option<&str>) -> Result<serde_json::Value, String> {
         let cwd = self.resolve_cwd(cwd)?;
         let cleared = axon_mcp_runtime::clear_runtime_mcp_health_cache(&self.root);
+        // 显式重探必须立刻生效：同时释放本配置下所有窗口的前缀冻结。
+        crate::run_commands::shared_startup_snapshot_freeze().release_config(&self.config_path);
         let Some(snapshot) = self.snapshots.force_rebuild(&self.config_path, &cwd) else {
             return Ok(unavailable_payload(
                 &cwd,

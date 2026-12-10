@@ -198,6 +198,9 @@ pub(super) fn build_cli_run_model_payload(
     {
         dynamic_context_messages.push(note);
     }
+    if let Some(note) = frozen_prefix_runtime_note(&history_messages) {
+        dynamic_context_messages.push(note);
+    }
     let environment_context = cli_environment_context(
         input.transport_context,
         input.notification_chat_id,
@@ -280,6 +283,21 @@ fn mcp_degraded_runtime_note(
     let already_present = history
         .iter()
         .any(|message| message.kind == note.kind && message.content == note.content);
+    (!already_present).then_some(note)
+}
+
+/// 静态前缀在会话内冻结：把「改了为什么没生效」讲清楚。
+///
+/// 只在非首次请求时追加一次（历史非空即非首次），历史里已有同类 note 时不再重复。
+fn frozen_prefix_runtime_note(history: &[AgentModelMessage]) -> Option<AgentModelMessage> {
+    if history.is_empty() {
+        return None;
+    }
+    let note = AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::PrefixFrozen,
+        "本会话的静态前缀（系统提示、AGENTS.md、记忆、技能目录、MCP 工具表）在首个请求后冻结；对它们的改动会在新会话或换窗后生效，本会话内以既有前缀为准。",
+    );
+    let already_present = history.iter().any(|message| message.kind == note.kind);
     (!already_present).then_some(note)
 }
 

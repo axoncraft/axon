@@ -91,6 +91,7 @@ pub(crate) mod run_shell_job_wake;
 mod run_startup_snapshot;
 mod run_startup_snapshot_cache;
 mod run_startup_snapshot_fingerprint;
+mod run_startup_snapshot_freeze;
 pub(crate) mod run_steer;
 mod run_stop_control;
 mod run_stream_event_batch;
@@ -171,6 +172,9 @@ pub(crate) use run_session_store::RunSessionRecord;
 pub(crate) use run_session_store::resolved_axon_root;
 pub(crate) use run_startup_snapshot::RunStartupSnapshot;
 pub(crate) use run_startup_snapshot_cache::{StartupSnapshotCache, shared_startup_snapshot_cache};
+pub(crate) use run_startup_snapshot_freeze::{
+    shared_startup_snapshot_freeze, startup_snapshot_freeze_key,
+};
 pub(crate) use run_stop_control::{RunStopControl, cleanup_stale_run_controls, request_stop};
 pub(crate) const CLI_INTERACTION_CHANNEL: &str = "cli";
 
