@@ -92,6 +92,11 @@ Axon 是基于 Rust 2024 Edition 构建的 Cargo Workspace，包含 41 个 `axon
 | **编译期 lint 豁免** | `python tools/check-lint-allows.py` | 未登记的 `#[allow(...)]` 与 `#![allow(...)]` 一律失败，白名单见 `tools/lint-allowlist.txt` |
 | **门禁隔离运行** | `pwsh -File tools/run-gates.ps1` | 在临时 `USERPROFILE`/`HOME` 与临时运行态根里执行测试与性能测量，并校验真实 daemon 存活；凡是会执行代码的门禁一律走这个入口，直接裸跑 `cargo test` 会与运行中的 daemon 抢租约。脚本固定用 6 路编译与测试并发（内存约束下的经验值：实测 8 路 release 编译会把可用内存压到 1333MB 并进入换页区），避免压穿内存反而拖停真实 daemon。性能契约默认不跑（需确定性构建，用 `-Perf` 显式触发） |
 
+**UI 门禁的触发范围**：`crates/axon-desktop/ui/**` 与 `crates/axon-mobile/ui/**` 各自只点亮本端；
+`packages/axon-ui-core/**` 是两端共同消费的共享源码（两端 `tsconfig.json` 均把 `packages/axon-ui-core/src` 纳入 `include`，并用 `@axon/ui-core/*` 路径映射直取源码），
+因此它的改动会同时点亮桌面端与移动端的 `build`、`lint + test`，以及 `check-ui-contract.py`。
+只改共享包而两端一次都不构建，等于这次改动没有经过任何一份 tsconfig 检查。
+
 ### 桌面端开发与构建（`crates/axon-desktop/ui`）
 
 桌面端构建必须遵守前端先于后端的构建时序：

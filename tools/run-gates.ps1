@@ -106,8 +106,14 @@ $changedManifests = @($changedPaths | Where-Object { $_ -match 'Cargo\.toml$' })
 $changedMarkdown = @($changedPaths | Where-Object { $_ -match '\.md$' })
 $changedDesktopUi = @($changedPaths | Where-Object { $_ -match '^crates/axon-desktop/ui/' })
 $changedMobileUi = @($changedPaths | Where-Object { $_ -match '^crates/axon-mobile/ui/' })
-Write-Host ("[gate] 变更：Rust {0} · 清单 {1} · Markdown {2} · 桌面 UI {3} · 移动 UI {4}" -f `
-        $changedRustFiles.Count, $changedManifests.Count, $changedMarkdown.Count, $changedDesktopUi.Count, $changedMobileUi.Count) -ForegroundColor Yellow
+# 共享前端包 @axon/ui-core 被两端同时消费：desktop 与 mobile 的 tsconfig 都把
+# packages/axon-ui-core/src 纳入 include，只改共享包而不重编任一端，等于这次改动
+# 一次类型检查都没做过。因此它同时点亮两端 UI 门禁，而不是各自只认自己的 ui/ 目录。
+$changedSharedUi = @($changedPaths | Where-Object { $_ -match '^packages/axon-ui-core/' })
+$needDesktopUi = ($changedDesktopUi.Count -gt 0) -or ($changedSharedUi.Count -gt 0)
+$needMobileUi = ($changedMobileUi.Count -gt 0) -or ($changedSharedUi.Count -gt 0)
+Write-Host (("[gate] 变更：Rust {0} · 清单 {1} · Markdown {2} · 桌面 UI {3} · 移动 UI {4} · 共享 UI {5}") -f `
+        $changedRustFiles.Count, $changedManifests.Count, $changedMarkdown.Count, $changedDesktopUi.Count, $changedMobileUi.Count, $changedSharedUi.Count) -ForegroundColor Yellow
 
 # 隔离舞台：临时用户主目录与其下的 .axon 运行态根。
 $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("axon-gate-stage-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
@@ -291,7 +297,7 @@ Invoke-Gate 'cargo test --locked --workspace' {
 # 9) 前端：桌面端 UI
 if (Test-Path ./crates/axon-desktop/ui/package.json) {
     Invoke-Gate 'desktop ui: npm ci + build' {
-        if ($changedDesktopUi.Count -eq 0) { Write-Host '[gate] 无桌面 UI 改动，跳过'; return }
+        if (-not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
         # npm ci 会删掉 node_modules 重装（实测 30 到 120 秒）；package-lock 没变时纯属浪费。
         $uiDir = 'crates/axon-desktop/ui'
         $nm = Join-Path $uiDir 'node_modules'
@@ -306,7 +312,7 @@ if (Test-Path ./crates/axon-desktop/ui/package.json) {
         npm --prefix $uiDir run build 2>&1 | Select-Object -Last 8
     }
     Invoke-Gate 'desktop ui: lint + test' {
-        if ($changedDesktopUi.Count -eq 0) { Write-Host '[gate] 无桌面 UI 改动，跳过'; return }
+        if (-not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
         npm --prefix crates/axon-desktop/ui run lint 2>&1 | Select-Object -Last 20
         $lintCode = $LASTEXITCODE
         npm --prefix crates/axon-desktop/ui test 2>&1 | Select-Object -Last 25
@@ -317,7 +323,7 @@ if (Test-Path ./crates/axon-desktop/ui/package.json) {
 # 10) 前端：移动端 UI
 if (Test-Path ./crates/axon-mobile/ui/package.json) {
     Invoke-Gate 'mobile ui: npm ci + build' {
-        if ($changedMobileUi.Count -eq 0) { Write-Host '[gate] 无移动 UI 改动，跳过'; return }
+        if (-not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
         # 同上：锁文件未变就不重装依赖。
         $uiDir = 'crates/axon-mobile/ui'
         $nm = Join-Path $uiDir 'node_modules'
@@ -332,7 +338,7 @@ if (Test-Path ./crates/axon-mobile/ui/package.json) {
         npm --prefix $uiDir run build 2>&1 | Select-Object -Last 8
     }
     Invoke-Gate 'mobile ui: lint + test' {
-        if ($changedMobileUi.Count -eq 0) { Write-Host '[gate] 无移动 UI 改动，跳过'; return }
+        if (-not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
         npm --prefix crates/axon-mobile/ui run lint 2>&1 | Select-Object -Last 20
         $lintCode = $LASTEXITCODE
         npm --prefix crates/axon-mobile/ui test 2>&1 | Select-Object -Last 25
@@ -347,7 +353,7 @@ Invoke-Gate 'check-versions.py' {
 
 # 12) UI 契约门禁
 Invoke-Gate 'check-ui-contract.py' {
-    if ($changedDesktopUi.Count -eq 0 -and $changedMobileUi.Count -eq 0) {
+    if (-not $needDesktopUi -and -not $needMobileUi) {
         Write-Host '[gate] 无 UI 改动，跳过'
         return
     }
