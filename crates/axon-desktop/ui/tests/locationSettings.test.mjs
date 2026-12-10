@@ -26,12 +26,13 @@ test('设置分区导航将「位置」紧随「语音」之后纳入清单', ()
   assert.equal(SETTINGS_SECTIONS[locationIdx]?.label, '位置');
 });
 
-test('四个 [location] 配置项均有中文文案且不含禁用破折号', () => {
+test('五个 [location] 配置项均有中文文案且不含禁用破折号', () => {
   const keys = [
     'location.enabled',
     'location.provider',
     'location.amap_api_key_env',
     'location.tencent_api_key_env',
+    'location.tencent_secret_key_env',
   ];
   for (const key of keys) {
     assert.equal(hasConfigCopy(key), true, `${key} 必须具备中文文案`);
@@ -67,14 +68,33 @@ test('ipcLocation 导出缓存失效与提交前有界位置采集函数且能�
   assert.equal(out, 'ok');
 });
 
-test('LocationSettings 为网关和本机提供独立刷新按钮且无禁用破折号', () => {
+test('LocationSettings 支持腾讯 SK 管理、双端刷新且不包含已移除的冗余描述', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const settingsPath = path.resolve(
     here,
     '../../../../packages/axon-ui-core/src/components/settings/LocationSettings.tsx',
   );
+  const rowPath = path.resolve(
+    here,
+    '../../../../packages/axon-ui-core/src/components/settings/LocationSecretRow.tsx',
+  );
   const src = fs.readFileSync(settingsPath, 'utf8');
+  const rowSrc = fs.readFileSync(rowPath, 'utf8');
   assert.ok(src.includes('aria-label="刷新网关位置"'));
   assert.ok(src.includes('aria-label="刷新本机位置"'));
+  assert.ok(src.includes('签名密钥变量'));
+  assert.ok(src.includes('配置签名密钥'));
+  assert.ok(src.includes('留空则不签名'));
+  assert.ok(src.includes('LocationSecretRow'));
   assert.ok(!/[\u2013\u2014]/.test(src), 'LocationSettings 不应包含 en/em 破折号');
+  assert.ok(!/[\u2013\u2014]/.test(rowSrc), 'LocationSecretRow 不应包含 en/em 破折号');
+  for (const removed of [
+    '仅使用操作系统硬件定位',
+    '网关与本机最近缓存的地址',
+    '已关闭，发消息不附带位置',
+    '发消息时附带当前位置',
+    '仅发消息时获取，关闭后不采集',
+  ]) {
+    assert.ok(!src.includes(removed), `不应再包含已移除描述：${removed}`);
+  }
 });

@@ -1,6 +1,7 @@
 use crate::{
     ConfigKeySpec, ConfigValueKind, DEFAULT_AMAP_API_KEY_ENV, DEFAULT_LOCATION_PROVIDER,
-    DEFAULT_TENCENT_API_KEY_ENV, LOCATION_PROVIDERS, LOG_LEVEL_VALUES, REASONING_EFFORT_VALUES,
+    DEFAULT_TENCENT_API_KEY_ENV, DEFAULT_TENCENT_SECRET_KEY_ENV, LOCATION_PROVIDERS,
+    LOG_LEVEL_VALUES, REASONING_EFFORT_VALUES,
 };
 
 pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
@@ -231,6 +232,16 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         description: "腾讯密钥环境变量名",
         setup_module: "location",
         default_value: DEFAULT_TENCENT_API_KEY_ENV,
+        options: &[],
+        depends_on: &["location.provider"],
+    },
+    ConfigKeySpec {
+        key: "location.tencent_secret_key_env",
+        kind: ConfigValueKind::String,
+        editable: true,
+        description: "腾讯签名密钥（SK）环境变量名，留空则不签名",
+        setup_module: "location",
+        default_value: DEFAULT_TENCENT_SECRET_KEY_ENV,
         options: &[],
         depends_on: &["location.provider"],
     },

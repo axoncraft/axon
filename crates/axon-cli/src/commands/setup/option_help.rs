@@ -84,6 +84,9 @@ fn location_key_detail(key: &str) -> Option<&'static str> {
         "location.provider" => Some("用于把定位坐标解析为街道地址的地图服务。"),
         "location.amap_api_key_env" => Some("存放高德开放平台密钥的环境变量名。"),
         "location.tencent_api_key_env" => Some("存放腾讯位置服务密钥的环境变量名。"),
+        "location.tencent_secret_key_env" => Some(
+            "存放腾讯位置服务签名密钥（SK）的环境变量名；控制台为 Key 选择签名校验时必填，留空则请求不签名。",
+        ),
         _ => None,
     }
 }

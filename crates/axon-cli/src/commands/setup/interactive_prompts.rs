@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use axon_config::setup::{EnvKeyChange, SETUP_SECRET_PRESENT, secret_status};
+
 use super::{
     setup_interactive_canvas::{
         ESCAPE_CHOICE, menu_rows, read_frame_choice, read_single_column_menu_choice,
@@ -175,4 +179,64 @@ fn prompt_choice_in_frame(
         initial_focus,
         true,
     )
+}
+
+/// 在交互画布内展示一条提示并返回。
+pub(super) fn show_notice_frame(title: &str, message: &str) {
+    let _ = read_frame_choice(
+        |prompt| {
+            let mut lines: Vec<String> = message
+                .lines()
+                .map(|line| paint(SetupStyle::Warning, line))
+                .collect();
+            if lines.is_empty() {
+                lines.push(paint(SetupStyle::Warning, message));
+            }
+            lines.extend([
+                String::new(),
+                paint(SetupStyle::Muted, "按 Enter 或 Esc 返回继续编辑。"),
+                String::new(),
+                paint(SetupStyle::Accent, prompt),
+            ]);
+            render_setup_frame(&paint(SetupStyle::Accent, title), &lines);
+        },
+        "返回 ❯",
+    );
+}
+
+/// 暂存 `.env` 密钥变更（同一变量名仅保留最后一次操作）。
+pub(super) fn record_env_change(env_changes: &mut Vec<EnvKeyChange>, next: EnvKeyChange) {
+    let target_key = match &next {
+        EnvKeyChange::Set(key, _) | EnvKeyChange::Clear(key) => key.as_str(),
+    };
+    env_changes.retain(|item| match item {
+        EnvKeyChange::Set(key, _) | EnvKeyChange::Clear(key) => key != target_key,
+    });
+    env_changes.push(next);
+}
+
+/// 计算交互式界面中的脱敏密钥状态展示文案（绝不回显明文）。
+pub(super) fn secret_display_status(
+    has_inline_key: bool,
+    key_env: Option<&str>,
+    env_path: &Path,
+    env_changes: &[EnvKeyChange],
+) -> &'static str {
+    if let Some(env) = key_env.map(str::trim).filter(|value| !value.is_empty()) {
+        for change in env_changes.iter().rev() {
+            match change {
+                EnvKeyChange::Set(key, _) if key == env => return "•••••••••••••••••••• [新输入]",
+                EnvKeyChange::Clear(key) if key == env => return "[待清除]",
+                _ => {}
+            }
+        }
+        if secret_status(env_path, env) == SETUP_SECRET_PRESENT {
+            return "•••••••••••••••••••• [已就绪]";
+        }
+    }
+    if has_inline_key {
+        "•••••••••••••••••••• [配置直填]"
+    } else {
+        "[缺失]"
+    }
 }

@@ -11,10 +11,9 @@ use axon_config::{AxonConfig, VoiceChannelConfig, VoiceConfig, VoiceModelConfig}
 
 use super::{
     setup_interactive_canvas::{
-        ESCAPE_CHOICE, menu_rows, read_frame_choice, read_single_column_menu_choice,
-        render_setup_frame,
+        ESCAPE_CHOICE, menu_rows, read_single_column_menu_choice, render_setup_frame,
     },
-    setup_interactive_prompts::prompt_yes_no,
+    setup_interactive_prompts::{prompt_yes_no, show_notice_frame},
     setup_interactive_style::{SetupStyle, paint},
     setup_interactive_voice_editors::{
         edit_voice_channel, edit_voice_model, next_unique_name, summarize_voice_diff,
@@ -395,21 +394,4 @@ fn collect_voice_model_catalog(draft: &mut VoiceConfig) {
             }
         }
     }
-}
-
-/// 在交互画布内展示一条提示并返回。
-pub(super) fn show_notice_frame(title: &str, message: &str) {
-    let _ = read_frame_choice(
-        |prompt| {
-            let lines = vec![
-                paint(SetupStyle::Warning, message),
-                String::new(),
-                paint(SetupStyle::Muted, "按 Enter 或 Esc 返回继续编辑。"),
-                String::new(),
-                paint(SetupStyle::Accent, prompt),
-            ];
-            render_setup_frame(&paint(SetupStyle::Accent, title), &lines);
-        },
-        "返回 ❯",
-    );
 }

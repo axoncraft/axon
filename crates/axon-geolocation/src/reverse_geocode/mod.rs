@@ -9,6 +9,45 @@ use crate::{
     GeocodeProvider, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress, ReverseGeocodeError, coords,
 };
 
+/// 逆地理编码服务商凭据：API Key 与可选的签名密钥（SK）。
+///
+/// SK 目前仅腾讯位置服务使用：控制台为 Key 开启「签名校验」后，每个请求都需携带 `sig`。
+/// `Debug` 输出不包含任何密钥原文。
+#[derive(Clone, PartialEq, Eq)]
+pub struct GeocodeCredentials {
+    /// 服务商 API Key。
+    pub api_key: String,
+    /// 签名密钥（SK）；为空表示不签名。
+    pub secret_key: Option<String>,
+}
+
+impl GeocodeCredentials {
+    /// 构造凭据；两端空白会被裁掉，空白 SK 视为未配置。
+    #[must_use]
+    pub fn new(api_key: impl AsRef<str>, secret_key: Option<&str>) -> Self {
+        Self {
+            api_key: api_key.as_ref().trim().to_owned(),
+            secret_key: secret_key
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+        }
+    }
+}
+
+impl std::fmt::Debug for GeocodeCredentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GeocodeCredentials")
+            .field("api_key", &"<redacted>")
+            .field(
+                "secret_key",
+                &self.secret_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
 static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -30,13 +69,13 @@ fn shared_http_agent() -> &'static ureq::Agent {
 /// 错误信息已剥离 URL Query 中的密钥参数，绝不会向日志或调用方泄露 API Key。
 pub fn reverse_geocode(
     provider: GeocodeProvider,
-    api_key: &str,
+    credentials: &GeocodeCredentials,
     wgs84_lat: f64,
     wgs84_lng: f64,
 ) -> Result<ResolvedAddress, ReverseGeocodeError> {
     reverse_geocode_with_timeout(
         provider,
-        api_key,
+        credentials,
         wgs84_lat,
         wgs84_lng,
         Duration::from_millis(REVERSE_GEOCODE_TIMEOUT_MS),
@@ -46,13 +85,14 @@ pub fn reverse_geocode(
 /// 带自定义超时时间的逆地理编码请求。
 pub fn reverse_geocode_with_timeout(
     provider: GeocodeProvider,
-    api_key: &str,
+    credentials: &GeocodeCredentials,
     wgs84_lat: f64,
     wgs84_lng: f64,
     timeout: Duration,
 ) -> Result<ResolvedAddress, ReverseGeocodeError> {
-    let key = api_key.trim();
-    if key.is_empty() {
+    let credentials =
+        GeocodeCredentials::new(&credentials.api_key, credentials.secret_key.as_deref());
+    if credentials.api_key.is_empty() {
         return Err(ReverseGeocodeError::MissingApiKey);
     }
     if !wgs84_lat.is_finite() || !wgs84_lng.is_finite() {
@@ -62,14 +102,14 @@ pub fn reverse_geocode_with_timeout(
     }
     let (gcj_lat, gcj_lng) = coords::wgs84_to_gcj02(wgs84_lat, wgs84_lng);
     match provider {
-        GeocodeProvider::Amap => amap::lookup(key, gcj_lat, gcj_lng, timeout),
-        GeocodeProvider::Tencent => tencent::lookup(key, gcj_lat, gcj_lng, timeout),
+        GeocodeProvider::Amap => amap::lookup(&credentials.api_key, gcj_lat, gcj_lng, timeout),
+        GeocodeProvider::Tencent => tencent::lookup(&credentials, gcj_lat, gcj_lng, timeout),
     }
 }
 
 pub(super) fn fetch_json(
     url: &str,
-    api_key: &str,
+    secrets: &[&str],
     timeout: Duration,
 ) -> Result<serde_json::Value, ReverseGeocodeError> {
     let mut response = shared_http_agent()
@@ -79,11 +119,11 @@ pub(super) fn fetch_json(
         .build()
         .call()
         .map_err(|error| {
-            ReverseGeocodeError::Transport(redact_secret(&error.to_string(), api_key))
+            ReverseGeocodeError::Transport(redact_secrets(&error.to_string(), secrets))
         })?;
     let status = response.status().as_u16();
     let body = response.body_mut().read_to_string().map_err(|error| {
-        ReverseGeocodeError::Transport(redact_secret(&error.to_string(), api_key))
+        ReverseGeocodeError::Transport(redact_secrets(&error.to_string(), secrets))
     })?;
     if !(200..300).contains(&status) {
         return Err(ReverseGeocodeError::ProviderRejected(format!(
@@ -92,6 +132,12 @@ pub(super) fn fetch_json(
     }
     serde_json::from_str(&body)
         .map_err(|_| ReverseGeocodeError::ProviderRejected("地图服务返回非 JSON 响应".to_owned()))
+}
+
+pub(super) fn redact_secrets(text: &str, secrets: &[&str]) -> String {
+    secrets.iter().fold(text.to_owned(), |masked, secret| {
+        redact_secret(&masked, secret)
+    })
 }
 
 pub(super) fn redact_secret(text: &str, secret: &str) -> String {

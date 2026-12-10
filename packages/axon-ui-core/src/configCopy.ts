@@ -62,6 +62,7 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
   'location.provider': { label: '地图服务', detail: '用于解析街道地址' },
   'location.amap_api_key_env': { label: '高德密钥', detail: '环境变量名' },
   'location.tencent_api_key_env': { label: '腾讯密钥', detail: '环境变量名' },
+  'location.tencent_secret_key_env': { label: '腾讯签名密钥', detail: '环境变量名，留空则不签名' },
 
   // 远控
   'remote.gateway.http_bind': { label: '监听地址', detail: '主机与端口' },

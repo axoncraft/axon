@@ -831,6 +831,7 @@ dependencies = [
 name = "axon-geolocation"
 version = "0.0.10"
 dependencies = [
+ "md-5",
  "objc2-core-location",
  "objc2-foundation 0.3.2",
  "serde",

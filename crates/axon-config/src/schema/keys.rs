@@ -127,6 +127,9 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "location.tencent_api_key_env" => Some(ConfigValue::String(
             config.location.tencent_api_key_env.clone(),
         )),
+        "location.tencent_secret_key_env" => Some(ConfigValue::String(
+            config.location.tencent_secret_key_env.clone(),
+        )),
         _ => None,
     }
 }
@@ -225,6 +228,9 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         }
         "location.tencent_api_key_env" => {
             config.location.tencent_api_key_env = parse_string(raw_value)?;
+        }
+        "location.tencent_secret_key_env" => {
+            config.location.tencent_secret_key_env = raw_value.trim().to_owned();
         }
         key if key.starts_with("remote.") => set_remote_config_value(config, key, raw_value)?,
         _ => return Err(AxonError::config_invalid("未知配置键")),

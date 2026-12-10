@@ -516,6 +516,30 @@ fn remote_push_config_roundtrips_and_validates() {
     assert!(set_config_value(&mut config, "remote.push.relay_url", "ftp://invalid").is_err());
 }
 
+#[test]
+fn location_secret_key_env_allows_clearing_and_rejects_plaintext() {
+    let mut config = AxonConfig::default();
+    assert_eq!(
+        get_config_value(&config, "location.tencent_secret_key_env"),
+        Some(ConfigValue::String("TENCENT_MAP_SECRET_KEY".to_owned()))
+    );
+
+    set_config_value(&mut config, "location.tencent_secret_key_env", "  ").unwrap();
+    assert_eq!(config.location.tencent_secret_key_env, "");
+
+    set_config_value(&mut config, "location.tencent_secret_key_env", "MY_QQ_SK").unwrap();
+    assert_eq!(config.location.tencent_secret_key_env, "MY_QQ_SK");
+
+    assert!(
+        set_config_value(
+            &mut config,
+            "location.tencent_secret_key_env",
+            "bad-plaintext-sk"
+        )
+        .is_err()
+    );
+}
+
 fn assert_target_config_keys_removed(specs: &[super::ConfigKeySpec]) {
     assert!(specs.iter().all(|spec| spec.key.starts_with("agent.")
         || spec.key.starts_with("remote.")

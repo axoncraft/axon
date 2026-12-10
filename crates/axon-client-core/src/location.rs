@@ -83,6 +83,12 @@ pub struct DaemonLocationStatus {
     pub api_key_env: String,
     /// 密钥是否已在配置或进程环境中存在。
     pub api_key_configured: bool,
+    /// 腾讯签名密钥（SK）环境变量名；为空表示不签名，旧网关不返回该字段。
+    #[serde(default)]
+    pub secret_key_env: String,
+    /// 签名密钥是否已就绪。
+    #[serde(default)]
+    pub secret_key_configured: bool,
     /// 网关最近一次解析得到的街道地址。
     #[serde(default)]
     pub daemon_address: Option<String>,

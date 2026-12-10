@@ -189,9 +189,10 @@ Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gat
 | `location.enabled` | 布尔值 | `true`、`false`；开启后仅在发送消息时按需解析客户端与网关所在街道位置 | `false` |
 | `location.provider` | 字符串 | `tencent`（腾讯位置服务）或 `amap`（高德开放平台） | `"tencent"` |
 | `location.tencent_api_key_env` | 字符串 | 存放腾讯位置服务密钥的环境变量名（密钥放配置相邻 `.env`） | `"TENCENT_MAP_API_KEY"` |
+| `location.tencent_secret_key_env` | 字符串 | 存放腾讯位置服务签名密钥（SK）的环境变量名（密钥放配置相邻 `.env`）；Key 在控制台选择「签名校验」时必填，留空则请求不带签名 | `"TENCENT_MAP_SECRET_KEY"` |
 | `location.amap_api_key_env` | 字符串 | 存放高德开放平台密钥的环境变量名（密钥放配置相邻 `.env`） | `"AMAP_API_KEY"` |
 
-开启后仅采信卫星、Wi-Fi 与蜂窝基站定位（自动过滤代理 IP 定位及误差大于 500 米的结果），在配置相邻 `.env` 中存入对应 API 密钥即可使用，默认关闭时不采集也不发送位置信息。
+开启后仅采信卫星、Wi-Fi 与蜂窝基站定位（自动过滤代理 IP 定位及误差大于 500 米的结果），在配置相邻 `.env` 中存入对应 API 密钥即可使用，默认关闭时不采集也不发送位置信息。也可用 `axon setup location` 或交互式 `axon setup` 读写 `[location]` 配置与相邻 `.env` 密钥（含腾讯签名 SK）。
 
 完整可复制模板见仓库根目录的 [`config.example.toml`](../config.example.toml)。其中 `[channel_balancer]` 与 `[remote.*]` 配置段采用严格字段校验，出现未知或已移除字段时会直接拒绝加载；其余部分未声明字段保持忽略并在下次保存时丢弃。
 

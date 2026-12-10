@@ -16,7 +16,7 @@ pub(super) fn lookup(
     timeout: Duration,
 ) -> Result<ResolvedAddress, ReverseGeocodeError> {
     let request_url = build_url(api_key, gcj_lat, gcj_lng)?;
-    let json = fetch_json(&request_url, api_key, timeout)?;
+    let json = fetch_json(&request_url, &[api_key], timeout)?;
     parse_response(&json)
 }
 

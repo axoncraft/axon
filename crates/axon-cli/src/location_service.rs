@@ -16,7 +16,8 @@ use axon_geolocation::{
     NativeLocationError, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress,
     filter::filter_coordinates,
     native::{NativeCapabilityStatus, capture_native_location},
-    now_unix_ms, reverse_geocode,
+    now_unix_ms,
+    reverse_geocode::{self, GeocodeCredentials},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -49,6 +50,9 @@ pub(crate) struct DaemonLocationStatusView {
     pub(crate) provider: String,
     pub(crate) api_key_env: String,
     pub(crate) api_key_configured: bool,
+    /// 腾讯签名密钥（SK）环境变量名；留空表示不签名，高德无此项。
+    pub(crate) secret_key_env: String,
+    pub(crate) secret_key_configured: bool,
     pub(crate) daemon_address: Option<String>,
     pub(crate) daemon_updated_at_ms: Option<u64>,
     pub(crate) daemon_status: String,
@@ -90,12 +94,27 @@ fn read_non_empty_credential(env_name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// 读取当前服务商的签名密钥环境变量名；仅腾讯位置服务支持签名，空值表示不签名。
+fn secret_env_name(config: &AxonConfig, provider: GeocodeProvider) -> Option<String> {
+    match provider {
+        GeocodeProvider::Amap => None,
+        GeocodeProvider::Tencent => Some(config.location.tencent_secret_key_env.trim().to_owned())
+            .filter(|name| !name.is_empty()),
+    }
+}
+
+fn read_credentials(env_name: &str, secret_env: Option<&str>) -> Option<GeocodeCredentials> {
+    let api_key = read_non_empty_credential(env_name)?;
+    let secret_key = secret_env.and_then(read_non_empty_credential);
+    Some(GeocodeCredentials::new(api_key, secret_key.as_deref()))
+}
+
 fn resolve_provider_and_key(
     config: &AxonConfig,
     config_path: &Path,
     provider_override: Option<&str>,
     force_reload_env: bool,
-) -> Result<(GeocodeProvider, String, Option<String>), String> {
+) -> Result<(GeocodeProvider, String, Option<GeocodeCredentials>), String> {
     let raw_provider = provider_override.unwrap_or(config.location.provider.as_str());
     let provider = GeocodeProvider::parse(raw_provider)
         .ok_or_else(|| "location.provider 必须为 tencent 或 amap".to_owned())?;
@@ -103,9 +122,7 @@ fn resolve_provider_and_key(
         GeocodeProvider::Amap => config.location.amap_api_key_env.trim().to_owned(),
         GeocodeProvider::Tencent => config.location.tencent_api_key_env.trim().to_owned(),
     };
-    if !force_reload_env && let Some(hit) = read_non_empty_credential(&env_name) {
-        return Ok((provider, env_name, Some(hit)));
-    }
+    let secret_env = secret_env_name(config, provider);
     if let Some(parent) = config_path.parent() {
         let env_path = parent.join(ENV_FILE_NAME);
         if should_reload_env_file(&env_path, force_reload_env) {
@@ -113,14 +130,21 @@ fn resolve_provider_and_key(
             record_env_file_loaded(&env_path);
         }
     }
-    let key = read_non_empty_credential(&env_name);
-    Ok((provider, env_name, key))
+    let credentials = read_credentials(&env_name, secret_env.as_deref());
+    Ok((provider, env_name, credentials))
 }
 
+/// 当前服务商的签名密钥是否已就绪；高德或未配置 SK 变量名时恒为假。
+fn secret_key_configured(config: &AxonConfig, provider: GeocodeProvider) -> bool {
+    secret_env_name(config, provider)
+        .as_deref()
+        .and_then(read_non_empty_credential)
+        .is_some()
+}
 fn resolve_coords_with_l2(
     runtime_root: &Path,
     provider: GeocodeProvider,
-    api_key: &str,
+    credentials: &GeocodeCredentials,
     lat: f64,
     lng: f64,
     allow_remote_http: bool,
@@ -149,7 +173,7 @@ fn resolve_coords_with_l2(
     }
     let resolved: ResolvedAddress = reverse_geocode::reverse_geocode_with_timeout(
         provider,
-        api_key,
+        credentials,
         lat,
         lng,
         Duration::from_millis(REVERSE_GEOCODE_TIMEOUT_MS),
@@ -239,7 +263,7 @@ fn parse_client_sample(transport_context: Option<&Value>) -> Option<ClientTransp
 fn resolve_client_for_turn(
     runtime_root: &Path,
     provider: GeocodeProvider,
-    api_key: &str,
+    credentials: &GeocodeCredentials,
     sample: &ClientTransportSample,
     allow_remote_http: bool,
 ) -> Option<String> {
@@ -263,7 +287,7 @@ fn resolve_client_for_turn(
     match resolve_coords_with_l2(
         runtime_root,
         provider,
-        api_key,
+        credentials,
         filtered.latitude,
         filtered.longitude,
         allow_remote_http,
@@ -290,7 +314,7 @@ fn daemon_failure_backoff_ms(error: &NativeLocationError) -> u64 {
 fn resolve_daemon_for_turn(
     runtime_root: &Path,
     provider: GeocodeProvider,
-    api_key: &str,
+    credentials: &GeocodeCredentials,
     allow_live_capture: bool,
 ) -> Option<String> {
     let now = now_unix_ms();
@@ -302,7 +326,7 @@ fn resolve_daemon_for_turn(
         && let Ok((address, _, resolved_at_ms)) = resolve_coords_with_l2(
             runtime_root,
             provider,
-            api_key,
+            credentials,
             fresh_coords.latitude,
             fresh_coords.longitude,
             allow_live_capture,
@@ -341,7 +365,7 @@ fn resolve_daemon_for_turn(
             match resolve_coords_with_l2(
                 runtime_root,
                 provider,
-                api_key,
+                credentials,
                 coords.latitude,
                 coords.longitude,
                 true,
@@ -390,7 +414,7 @@ pub(crate) fn resolve_turn_locations(
     if !config.location.enabled {
         return ResolvedTurnLocations::default();
     }
-    let Ok((provider, _, Some(api_key))) =
+    let Ok((provider, _, Some(credentials))) =
         resolve_provider_and_key(config, config_path, None, false)
     else {
         return ResolvedTurnLocations::default();
@@ -401,8 +425,13 @@ pub(crate) fn resolve_turn_locations(
         && sample.is_local_desktop
         && let Ok(filtered_coords) = filter_coordinates(sample.coords)
     {
-        let client_location =
-            resolve_client_for_turn(runtime_root, provider, &api_key, sample, allow_live_capture);
+        let client_location = resolve_client_for_turn(
+            runtime_root,
+            provider,
+            &credentials,
+            sample,
+            allow_live_capture,
+        );
         let now = now_unix_ms();
         let daemon_location =
             if let Some(cached) = read_daemon_l1_if_fresh(runtime_root, provider, now) {
@@ -435,14 +464,14 @@ pub(crate) fn resolve_turn_locations(
                 resolve_client_for_turn(
                     runtime_root,
                     provider,
-                    &api_key,
+                    &credentials,
                     sample,
                     allow_live_capture,
                 )
             })
         });
         let daemon_location =
-            resolve_daemon_for_turn(runtime_root, provider, &api_key, allow_live_capture);
+            resolve_daemon_for_turn(runtime_root, provider, &credentials, allow_live_capture);
         let client_location = client_task.join().ok().flatten();
         ResolvedTurnLocations {
             client_location,
@@ -486,6 +515,13 @@ pub(crate) fn location_status(
         provider: provider.as_str().to_owned(),
         api_key_env: env_name,
         api_key_configured,
+        secret_key_env: loaded
+            .config
+            .location
+            .tencent_secret_key_env
+            .trim()
+            .to_owned(),
+        secret_key_configured: secret_key_configured(&loaded.config, provider),
         daemon_address,
         daemon_updated_at_ms,
         daemon_status,
@@ -502,7 +538,7 @@ pub(crate) fn refresh_daemon_location(
     let loaded = ConfigLoader::load_from_path(config_path)
         .map_err(|error| format!("读取配置失败：{error:?}"))?;
     let (provider, _, key) = resolve_provider_and_key(&loaded.config, config_path, None, true)?;
-    let Some(api_key) = key else {
+    let Some(credentials) = key else {
         return Err("请先配置密钥".to_owned());
     };
     let coords =
@@ -510,7 +546,7 @@ pub(crate) fn refresh_daemon_location(
     let (address, _, resolved_at_ms) = resolve_coords_with_l2(
         runtime_root,
         provider,
-        &api_key,
+        &credentials,
         coords.latitude,
         coords.longitude,
         true,
@@ -529,6 +565,51 @@ pub(crate) fn refresh_daemon_location(
     location_status(runtime_root, config_path)
 }
 
+/// 执行一次固定基准坐标的逆地理编码测试（即使位置总开关关闭也允许用于验密）。
+pub(crate) fn run_reverse_geocode_test(
+    provider: GeocodeProvider,
+    credentials: Option<&GeocodeCredentials>,
+) -> LocationTestResponse {
+    let Some(credentials) = credentials else {
+        return LocationTestResponse {
+            ok: false,
+            provider: provider.as_str().to_owned(),
+            address: None,
+            message: "请先配置密钥".to_owned(),
+            latency_ms: 0,
+        };
+    };
+    let started = Instant::now();
+    match reverse_geocode::reverse_geocode_with_timeout(
+        provider,
+        credentials,
+        TEST_BENCHMARK_LAT,
+        TEST_BENCHMARK_LNG,
+        Duration::from_millis(REVERSE_GEOCODE_TIMEOUT_MS),
+    ) {
+        Ok(resolved) => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            LocationTestResponse {
+                ok: true,
+                provider: provider.as_str().to_owned(),
+                address: Some(resolved.formatted_address),
+                message: format!("{} 连接正常", provider.display_name()),
+                latency_ms,
+            }
+        }
+        Err(error) => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            LocationTestResponse {
+                ok: false,
+                provider: provider.as_str().to_owned(),
+                address: None,
+                message: error.to_string(),
+                latency_ms,
+            }
+        }
+    }
+}
+
 /// 验证指定地图服务商与 API 密钥连通性（即使总开关关闭也允许先测通）。
 pub(crate) fn test_provider(
     config_path: &Path,
@@ -538,44 +619,7 @@ pub(crate) fn test_provider(
         .map_err(|error| format!("读取配置失败：{error:?}"))?;
     let (provider, _, key) =
         resolve_provider_and_key(&loaded.config, config_path, provider_override, true)?;
-    let Some(api_key) = key else {
-        return Ok(LocationTestResponse {
-            ok: false,
-            provider: provider.as_str().to_owned(),
-            address: None,
-            message: "请先配置密钥".to_owned(),
-            latency_ms: 0,
-        });
-    };
-    let started = Instant::now();
-    match reverse_geocode::reverse_geocode_with_timeout(
-        provider,
-        &api_key,
-        TEST_BENCHMARK_LAT,
-        TEST_BENCHMARK_LNG,
-        Duration::from_millis(REVERSE_GEOCODE_TIMEOUT_MS),
-    ) {
-        Ok(resolved) => {
-            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            Ok(LocationTestResponse {
-                ok: true,
-                provider: provider.as_str().to_owned(),
-                address: Some(resolved.formatted_address),
-                message: format!("{} 连接正常", provider.display_name()),
-                latency_ms,
-            })
-        }
-        Err(error) => {
-            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            Ok(LocationTestResponse {
-                ok: false,
-                provider: provider.as_str().to_owned(),
-                address: None,
-                message: error.to_string(),
-                latency_ms,
-            })
-        }
-    }
+    Ok(run_reverse_geocode_test(provider, key.as_ref()))
 }
 
 /// 为客户端显式提交的硬件坐标执行反代理过滤、L2 查询与逆地理编码。
@@ -597,7 +641,7 @@ pub(crate) fn resolve_client_coords(
         return Err("位置服务未开启".to_owned());
     }
     let (provider, _, key) = resolve_provider_and_key(&loaded.config, config_path, None, true)?;
-    let Some(api_key) = key else {
+    let Some(credentials) = key else {
         return Err("请先配置密钥".to_owned());
     };
     let parsed_source = GeoPositionSource::parse(source);
@@ -613,7 +657,7 @@ pub(crate) fn resolve_client_coords(
     let (address, cached, resolved_at_ms) = resolve_coords_with_l2(
         runtime_root,
         provider,
-        &api_key,
+        &credentials,
         filtered.latitude,
         filtered.longitude,
         true,

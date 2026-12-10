@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, KeyIcon, RefreshIcon } from '../../icons';
+import { AlertCircleIcon, CheckIcon, RefreshIcon } from '../../icons';
 import * as ipc from '../../ipc';
 import type {
   ClientLocationStateView,
@@ -7,11 +7,10 @@ import type {
   DaemonLocationStatus,
   LocationTestResult,
 } from '../../types';
-import { Button, Input, Switch } from '../ui/controls';
+import { Button, Switch } from '../ui/controls';
 import { Select } from '../ui/overlays';
 import {
   Banner,
-  Chip,
   FormField,
   HairlineStack,
   LoadingState,
@@ -20,7 +19,10 @@ import {
   Text,
   ToggleField,
 } from '../ui/surfaces';
+import { LocationSecretRow } from './LocationSecretRow';
 import { SecretDialog } from './SecretDialog';
+
+const SIGN_ENV_CONFIG_KEY = 'location.tencent_secret_key_env';
 
 const PROVIDER_OPTIONS = [
   { value: 'tencent', label: '腾讯' },
@@ -54,12 +56,14 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
   const [status, setStatus] = useState<DaemonLocationStatus | null>(null);
   const [clientState, setClientState] = useState<ClientLocationStateView | null>(null);
   const [envDraft, setEnvDraft] = useState('TENCENT_MAP_API_KEY');
+  const [signEnvDraft, setSignEnvDraft] = useState('TENCENT_MAP_SECRET_KEY');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [refreshingDaemon, setRefreshingDaemon] = useState(false);
   const [refreshingClient, setRefreshingClient] = useState(false);
   const [secretOpen, setSecretOpen] = useState(false);
+  const [signSecretOpen, setSignSecretOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<LocationTestResult | null>(null);
 
@@ -83,6 +87,9 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
           : (cfg.flat_values['location.tencent_api_key_env'] as string | undefined) ??
             'TENCENT_MAP_API_KEY';
       setEnvDraft(envKeyName);
+      setSignEnvDraft(
+        (cfg.flat_values[SIGN_ENV_CONFIG_KEY] as string | undefined) ?? daemonStatus.secretKeyEnv ?? '',
+      );
       setError(null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '读取失败');
@@ -109,6 +116,10 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
     typeof config?.flat_values[envConfigKey] === 'string'
       ? (config.flat_values[envConfigKey] as string)
       : (status?.apiKeyEnv ?? (provider === 'amap' ? 'AMAP_API_KEY' : 'TENCENT_MAP_API_KEY'));
+  const signEnvName =
+    typeof config?.flat_values[SIGN_ENV_CONFIG_KEY] === 'string'
+      ? (config.flat_values[SIGN_ENV_CONFIG_KEY] as string)
+      : (status?.secretKeyEnv ?? '');
   const clientMatchesProvider =
     clientState?.provider === undefined ||
     clientState.provider === null ||
@@ -142,16 +153,63 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
     void applyConfig({ [envConfigKey]: trimmed });
   };
 
+  const commitSignEnvName = () => {
+    const trimmed = signEnvDraft.trim();
+    if (trimmed === signEnvName) {
+      setSignEnvDraft(signEnvName);
+      return;
+    }
+    void applyConfig({ [SIGN_ENV_CONFIG_KEY]: trimmed });
+  };
+
+  const openEnvSecretDialog = async (
+    draftValue: string,
+    persistedValue: string,
+    configKey: string,
+    allowEmpty: boolean,
+    openModal: () => void,
+  ) => {
+    const trimmed = draftValue.trim();
+    if (trimmed.length === 0) {
+      if (allowEmpty) return;
+      openModal();
+      return;
+    }
+    if (trimmed !== persistedValue) {
+      setBusy(true);
+      setError(null);
+      setTestResult(null);
+      try {
+        await ipc.applyConfigValues({ [configKey]: trimmed });
+        await loadAll();
+        onChanged?.();
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : '保存失败');
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    openModal();
+  };
+
   const runTest = async () => {
     setTesting(true);
     setError(null);
     setTestResult(null);
     try {
       const trimmed = envDraft.trim();
+      const updates: Record<string, string> = {};
       if (trimmed.length === 0) {
         setEnvDraft(persistedEnvName);
       } else if (trimmed !== persistedEnvName) {
-        await ipc.applyConfigValues({ [envConfigKey]: trimmed });
+        updates[envConfigKey] = trimmed;
+      }
+      if (provider === 'tencent' && signEnvDraft.trim() !== signEnvName) {
+        updates[SIGN_ENV_CONFIG_KEY] = signEnvDraft.trim();
+      }
+      if (Object.keys(updates).length > 0) {
+        await ipc.applyConfigValues(updates);
         await loadAll();
         onChanged?.();
       }
@@ -214,13 +272,12 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
       )}
 
       <Panel clip className="p-4 space-y-4">
-        <SectionHeading title="位置服务" description="发消息时附带当前位置" />
+        <SectionHeading title="位置服务" />
 
         <HairlineStack>
           <div className="py-3 first:pt-0">
             <ToggleField
               label="启用位置"
-              description="仅发消息时获取，关闭后不采集"
               control={
                 <Switch
                   checked={enabled}
@@ -247,17 +304,26 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
             </FormField>
           </div>
 
-          <div className="py-3 last:pb-0 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Text size="xs" tone="secondary">
-                  密钥变量
-                </Text>
-                <Chip tone={status?.apiKeyConfigured ? 'ok' : 'warning'}>
-                  {status?.apiKeyConfigured ? '已配置' : '未配置'}
-                </Chip>
-              </div>
-              <div className="flex items-center gap-2">
+          <div className="py-3 last:pb-0 space-y-4">
+            <LocationSecretRow
+              label="密钥变量"
+              configured={status?.apiKeyConfigured ?? false}
+              envDraft={envDraft}
+              onEnvDraftChange={setEnvDraft}
+              onCommit={commitEnvName}
+              busy={busy}
+              compact={compact}
+              manageLabel="配置密钥"
+              onManage={() =>
+                void openEnvSecretDialog(
+                  envDraft,
+                  persistedEnvName,
+                  envConfigKey,
+                  false,
+                  () => setSecretOpen(true),
+                )
+              }
+              actions={
                 <Button
                   variant="outline"
                   size="sm"
@@ -266,36 +332,46 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
                 >
                   {testing ? '测试中' : '测试'}
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setSecretOpen(true)}
-                >
-                  <KeyIcon size={13} />
-                  配置密钥
-                </Button>
-              </div>
-            </div>
+              }
+            />
 
-            <div className="space-y-1.5">
-              <div className={compact ? 'w-full' : 'w-64'}>
-                <Input
-                  aria-label="密钥变量"
-                  value={envDraft}
-                  disabled={busy}
-                  onChange={(event) => setEnvDraft(event.target.value)}
-                  onBlur={commitEnvName}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur();
-                  }}
-                />
-              </div>
-              <Text tone="tertiary" size="xs" className="block">
-                仅使用操作系统硬件定位（GPS / Wi-Fi / 基站），不走公网 IP 以防代理误判；相同坐标按 500
-                米网格长期缓存以节省逆地理额度，本机桌面端与网关同机时直接复用网关硬件采样。
-              </Text>
-            </div>
+            {provider === 'tencent' && (
+              <LocationSecretRow
+                label="签名密钥变量"
+                configured={status?.secretKeyConfigured ?? false}
+                chipTone={
+                  signEnvDraft.trim().length === 0
+                    ? 'neutral'
+                    : status?.secretKeyConfigured
+                      ? 'ok'
+                      : 'warning'
+                }
+                chipLabel={
+                  signEnvDraft.trim().length === 0
+                    ? '不签名'
+                    : status?.secretKeyConfigured
+                      ? '已配置'
+                      : '未配置'
+                }
+                envDraft={signEnvDraft}
+                onEnvDraftChange={setSignEnvDraft}
+                onCommit={commitSignEnvName}
+                busy={busy}
+                manageDisabled={signEnvDraft.trim().length === 0}
+                compact={compact}
+                placeholder="留空则不签名"
+                manageLabel="配置签名密钥"
+                onManage={() =>
+                  void openEnvSecretDialog(
+                    signEnvDraft,
+                    signEnvName,
+                    SIGN_ENV_CONFIG_KEY,
+                    true,
+                    () => setSignSecretOpen(true),
+                  )
+                }
+              />
+            )}
 
             {testResult !== null && (
               <Banner
@@ -312,13 +388,7 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
       </Panel>
 
       <Panel clip className="p-4 space-y-3">
-        <SectionHeading title="当前位置" description="网关与本机最近缓存的地址" />
-
-        {!enabled && (
-          <Text tone="tertiary" size="xs" className="block">
-            已关闭，发消息不附带位置
-          </Text>
-        )}
+        <SectionHeading title="当前位置" />
 
         <HairlineStack>
           <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -373,6 +443,18 @@ export const LocationSettings: React.FC<LocationSettingsProps> = ({
           </div>
         </HairlineStack>
       </Panel>
+
+      {signEnvName.length > 0 && (
+        <SecretDialog
+          open={signSecretOpen}
+          envKey={signEnvName}
+          onClose={() => setSignSecretOpen(false)}
+          onChanged={() => {
+            void loadAll();
+            onChanged?.();
+          }}
+        />
+      )}
 
       <SecretDialog
         open={secretOpen}

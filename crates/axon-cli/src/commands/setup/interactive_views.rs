@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use axon_config::setup::{SETUP_SECRET_PRESENT, secret_status};
-use axon_config::{AxonConfig, ConfigLoader, VoiceConfig};
+use axon_config::{AxonConfig, ConfigLoader, LocationConfig, VoiceConfig};
 use axon_display::display_path;
 
 use super::{
@@ -11,6 +11,7 @@ use super::{
         render_setup_frame, two_column_rows,
     },
     setup_interactive_config::collect_module_config_values,
+    setup_interactive_location::dashboard_location_summary,
     setup_interactive_prompts::{prompt_string, prompt_yes_no},
     setup_interactive_style::{SetupStyle, paint},
 };
@@ -67,6 +68,7 @@ fn is_commit_choice(choice: &str) -> bool {
 pub(super) fn print_dashboard(
     config: &AxonConfig,
     voice: &VoiceConfig,
+    location: &LocationConfig,
     env_path: &Path,
     prompt: &str,
     focus: usize,
@@ -121,6 +123,7 @@ pub(super) fn print_dashboard(
             voice.models.len()
         )
     };
+    let location_summary = dashboard_location_summary(location, env_path);
     let mut lines = vec![
         paint(SetupStyle::Muted, format!("配置文件: {cfg_status_desc}")),
         paint(SetupStyle::Muted, format!("密钥文件: {env_path_display}")),
@@ -129,6 +132,7 @@ pub(super) fn print_dashboard(
         format!("  Providers : {prov_count} 已配置 ({prov_summary})"),
         format!("  Models    : {model_count} 已绑定 ({model_summary})"),
         format!("  Voice     : {voice_summary}"),
+        format!("  Location  : {location_summary}"),
         format!("  API Key   : {}", paint(key_style, key_display)),
         String::new(),
         paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 放弃退出"),
@@ -141,6 +145,7 @@ pub(super) fn print_dashboard(
             "[4] Remote".to_owned(),
             "[5] Advanced Config".to_owned(),
             "[V] Voice".to_owned(),
+            "[L] Location".to_owned(),
             paint(SetupStyle::Warning, "[R] Reset"),
             paint(SetupStyle::Success, "[S] Save & Preview"),
             paint(SetupStyle::Error, "[Q] Cancel"),

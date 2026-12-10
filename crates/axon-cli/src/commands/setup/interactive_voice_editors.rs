@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use axon_config::VoiceConfig;
-use axon_config::setup::{EnvKeyChange, SETUP_SECRET_PRESENT, secret_status};
+use axon_config::setup::EnvKeyChange;
 use axon_config::voice::{
     VOICE_CHANNEL_PROTOCOLS, VOICE_ROLE_ASR, VOICE_ROLES, default_voice_api_key_env,
     default_voice_base_url,
@@ -14,7 +14,8 @@ use super::{
         ESCAPE_CHOICE, menu_rows, read_single_column_menu_choice, render_setup_frame,
     },
     setup_interactive_prompts::{
-        prompt_choice, prompt_i32, prompt_optional_secret, prompt_string, prompt_u32, prompt_yes_no,
+        prompt_choice, prompt_i32, prompt_optional_secret, prompt_string, prompt_u32,
+        prompt_yes_no, record_env_change, secret_display_status, show_notice_frame,
     },
     setup_interactive_style::{SetupStyle, paint},
 };
@@ -74,7 +75,7 @@ pub(super) fn edit_voice_channel(
             .filter(|value| !value.trim().is_empty())
             .or_else(|| default_voice_api_key_env(&channel.protocol))
             .unwrap_or("[未设置]");
-        let api_key_status = voice_api_key_display(
+        let api_key_status = secret_display_status(
             channel.api_key.is_some(),
             channel.api_key_env.as_deref(),
             env_path,
@@ -184,7 +185,7 @@ pub(super) fn edit_voice_channel(
                 } else if is_valid_env_name(trimmed) {
                     draft.channels[index].api_key_env = Some(trimmed.to_owned());
                 } else {
-                    super::setup_interactive_voice::show_notice_frame(
+                    show_notice_frame(
                         "环境变量名无效",
                         "仅允许字母、数字与下划线，且不能以数字开头。",
                     );
@@ -421,41 +422,6 @@ fn ensure_env_name_for_channel(draft: &mut VoiceConfig, index: usize) -> String 
         .to_owned();
     draft.channels[index].api_key_env = Some(fallback.clone());
     fallback
-}
-
-fn record_env_change(env_changes: &mut Vec<EnvKeyChange>, next: EnvKeyChange) {
-    let target_key = match &next {
-        EnvKeyChange::Set(key, _) | EnvKeyChange::Clear(key) => key.as_str(),
-    };
-    env_changes.retain(|item| match item {
-        EnvKeyChange::Set(key, _) | EnvKeyChange::Clear(key) => key != target_key,
-    });
-    env_changes.push(next);
-}
-
-fn voice_api_key_display(
-    has_inline_key: bool,
-    key_env: Option<&str>,
-    env_path: &Path,
-    env_changes: &[EnvKeyChange],
-) -> &'static str {
-    if let Some(env) = key_env.map(str::trim).filter(|value| !value.is_empty()) {
-        for change in env_changes.iter().rev() {
-            match change {
-                EnvKeyChange::Set(key, _) if key == env => return "•••••••••••••••••••• [新输入]",
-                EnvKeyChange::Clear(key) if key == env => return "[待清除]",
-                _ => {}
-            }
-        }
-        if secret_status(env_path, env) == SETUP_SECRET_PRESENT {
-            return "•••••••••••••••••••• [已就绪]";
-        }
-    }
-    if has_inline_key {
-        "•••••••••••••••••••• [配置直填]"
-    } else {
-        "[缺失]"
-    }
 }
 
 /// 在草稿内安全重命名语音供应商并同步名下产品归属。

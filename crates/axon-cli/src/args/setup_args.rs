@@ -161,6 +161,8 @@ pub struct SetupCommand {
 pub enum SetupSubcommand {
     /// 配置独立语音段。
     Voice(crate::setup_voice_args::VoiceSetupCommand),
+    /// 配置地理位置服务与腾讯签名密钥（SK）。
+    Location(crate::setup_location_args::LocationSetupCommand),
 }
 
 /// `axon auth` 参数。

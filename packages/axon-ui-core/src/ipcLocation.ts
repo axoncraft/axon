@@ -16,6 +16,9 @@ export interface DaemonLocationStatus {
   provider: string;
   apiKeyEnv: string;
   apiKeyConfigured: boolean;
+  /** 腾讯签名密钥（SK）环境变量名；旧网关不返回。 */
+  secretKeyEnv?: string;
+  secretKeyConfigured?: boolean;
   daemonAddress?: string | null;
   daemonUpdatedAtMs?: number | null;
   daemonStatus: string;

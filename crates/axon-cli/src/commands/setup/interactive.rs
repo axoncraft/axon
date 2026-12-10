@@ -5,12 +5,13 @@ use std::{
 };
 
 use crate::{OutputFormat, SetupCommand};
-use axon_config::{AxonConfig, ModelConfig, VoiceConfig};
+use axon_config::{AxonConfig, LocationConfig, ModelConfig, VoiceConfig};
 
 use super::setup_interactive_canvas::{
     ESCAPE_CHOICE, read_frame_choice, read_menu_choice, render_setup_frame,
 };
 use super::setup_interactive_config::collect_module_config_values;
+use super::setup_interactive_location::{LocationInteractiveState, collect_location_input};
 use super::setup_interactive_model_catalog::collect_model_input;
 use super::setup_interactive_provider_catalog::collect_provider_input;
 use super::setup_interactive_style::{SetupStyle, paint};
@@ -60,6 +61,8 @@ pub(crate) struct InteractiveSetupInput {
     pub config_values: BTreeMap<String, String>,
     /// TUI 语音页暂存的草稿与密钥变更。
     pub voice: VoiceInteractiveState,
+    /// TUI 位置页暂存的草稿与密钥变更。
+    pub location: LocationInteractiveState,
 }
 
 #[derive(Default)]
@@ -114,6 +117,7 @@ pub(crate) fn collect_interactive_setup_input(
     config: &AxonConfig,
     env_path: &Path,
     initial_voice: VoiceInteractiveState,
+    initial_location: LocationInteractiveState,
 ) -> InteractiveSetupInput {
     if command.non_interactive || format == OutputFormat::Json || !io::stdin().is_terminal() {
         return InteractiveSetupInput::default();
@@ -128,10 +132,11 @@ pub(crate) fn collect_interactive_setup_input(
     let mut reset_actions = SetupResetInteractiveInput::default();
     let mut config_values = BTreeMap::new();
     let mut voice = initial_voice;
+    let mut location = initial_location;
     let mut cancelled = false;
 
     loop {
-        let choices = ["1", "2", "3", "4", "5", "V", "R", "S", "Q"]
+        let choices = ["1", "2", "3", "4", "5", "V", "L", "R", "S", "Q"]
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -140,13 +145,22 @@ pub(crate) fn collect_interactive_setup_input(
         } else {
             voice.effective(&config.voice).clone()
         };
+        let effective_location = location.effective(&config.location).clone();
         let choice = read_menu_choice(
             |prompt, focus, selected| {
-                print_dashboard(config, &effective_voice, env_path, prompt, focus, selected)
+                print_dashboard(
+                    config,
+                    &effective_voice,
+                    &effective_location,
+                    env_path,
+                    prompt,
+                    focus,
+                    selected,
+                )
             },
             "选择操作",
             &choices,
-            7,
+            8,
             false,
         );
         match choice.to_ascii_uppercase().as_str() {
@@ -177,6 +191,9 @@ pub(crate) fn collect_interactive_setup_input(
                 }
                 collect_voice_input(config, env_path, &mut voice);
             }
+            "L" | "L." | "LOCATION" => {
+                collect_location_input(config, env_path, &mut location);
+            }
             "R" | "RESET" => {
                 collect_reset_menu_input(&mut reset_actions);
             }
@@ -193,6 +210,8 @@ pub(crate) fn collect_interactive_setup_input(
                     &config_values,
                     &voice,
                     &config.voice,
+                    &location,
+                    &config.location,
                 ) =>
             {
                 cancelled = true;
@@ -240,6 +259,7 @@ pub(crate) fn collect_interactive_setup_input(
         reset_voice: reset_actions.reset_voice,
         config_values,
         voice,
+        location,
     }
 }
 
@@ -257,6 +277,8 @@ fn should_discard_pending_changes(
     config_values: &BTreeMap<String, String>,
     voice: &VoiceInteractiveState,
     original_voice: &VoiceConfig,
+    location: &LocationInteractiveState,
+    original_location: &LocationConfig,
 ) -> bool {
     if !has_pending_changes(
         provider,
@@ -265,6 +287,8 @@ fn should_discard_pending_changes(
         config_values,
         voice,
         original_voice,
+        location,
+        original_location,
     ) {
         return true;
     }
@@ -291,6 +315,8 @@ fn has_pending_changes(
     config_values: &BTreeMap<String, String>,
     voice: &VoiceInteractiveState,
     original_voice: &VoiceConfig,
+    location: &LocationInteractiveState,
+    original_location: &LocationConfig,
 ) -> bool {
     provider.configure_provider
         || model.configure_model
@@ -301,6 +327,7 @@ fn has_pending_changes(
         || reset_actions.reset_voice
         || !config_values.is_empty()
         || voice.has_pending_changes(original_voice)
+        || location.has_pending_changes(original_location)
 }
 
 pub(crate) fn provider_protocol_summary(config: &AxonConfig, provider_name: &str) -> String {
@@ -364,6 +391,8 @@ mod tests {
             &BTreeMap::new(),
             &VoiceInteractiveState::default(),
             &VoiceConfig::default(),
+            &LocationInteractiveState::default(),
+            &LocationConfig::default(),
         ));
     }
 
@@ -376,6 +405,8 @@ mod tests {
             &BTreeMap::new(),
             &VoiceInteractiveState::default(),
             &VoiceConfig::default(),
+            &LocationInteractiveState::default(),
+            &LocationConfig::default(),
         ));
     }
 }

@@ -63,6 +63,8 @@ enabled = false
 provider = "tencent"
 # 腾讯位置服务 API Key 环境变量名（密钥只放 .env）；默认值："TENCENT_MAP_API_KEY"。
 tencent_api_key_env = "TENCENT_MAP_API_KEY"
+# 腾讯位置服务签名密钥（SK）环境变量名；Key 在控制台选择「签名校验」时必填，留空则请求不签名；默认值："TENCENT_MAP_SECRET_KEY"。
+tencent_secret_key_env = "TENCENT_MAP_SECRET_KEY"
 # 高德开放平台 API Key 环境变量名（密钥只放 .env）；默认值："AMAP_API_KEY"。
 amap_api_key_env = "AMAP_API_KEY"
 

@@ -9,6 +9,8 @@ mod setup_interactive;
 mod setup_interactive_canvas;
 #[path = "setup/interactive_config.rs"]
 mod setup_interactive_config;
+#[path = "setup/interactive_location.rs"]
+mod setup_interactive_location;
 #[path = "setup/interactive_model_catalog.rs"]
 mod setup_interactive_model_catalog;
 #[path = "setup/interactive_prompts.rs"]
@@ -25,6 +27,8 @@ mod setup_interactive_views;
 mod setup_interactive_voice;
 #[path = "setup/interactive_voice_editors.rs"]
 mod setup_interactive_voice_editors;
+#[path = "setup/location.rs"]
+mod setup_location;
 #[path = "setup/option_help.rs"]
 mod setup_option_help;
 #[path = "setup/plan.rs"]
@@ -71,6 +75,9 @@ pub(crate) fn run_setup(
     if let Some(SetupSubcommand::Voice(voice)) = &command.command {
         return setup_voice::run_voice_setup(voice, out_format, config_path);
     }
+    if let Some(SetupSubcommand::Location(location)) = &command.command {
+        return setup_location::run_location_setup(location, out_format, config_path);
+    }
 
     let path = match resolved_setup_config_path(config_path) {
         Ok(p) => p,
@@ -97,6 +104,7 @@ pub(crate) fn run_setup(
     };
     let mut generated_gateway_token: Option<(String, String)> = None;
     let mut carried_voice = setup_interactive_voice::VoiceInteractiveState::default();
+    let mut carried_location = setup_interactive_location::LocationInteractiveState::default();
 
     let (plan_result, cfg_bytes_opt, env_bytes_opt, interactive) = loop {
         let interactive_input = collect_interactive_setup_input(
@@ -105,6 +113,7 @@ pub(crate) fn run_setup(
             &current_loaded.config,
             &env_path,
             carried_voice.clone(),
+            carried_location.clone(),
         );
         let interactive = interactive_input.interactive;
 
@@ -146,7 +155,11 @@ pub(crate) fn run_setup(
                     let message = axon_config::voice::describe_voice_error(&error);
                     if interactive {
                         carried_voice = interactive_input.voice;
-                        setup_interactive_voice::show_notice_frame("语音配置校验未通过", &message);
+                        carried_location = interactive_input.location;
+                        setup_interactive_prompts::show_notice_frame(
+                            "语音配置校验未通过",
+                            &message,
+                        );
                         continue;
                     }
                     transaction.cleanup();
@@ -167,11 +180,46 @@ pub(crate) fn run_setup(
                     .summarize_changes(&current_loaded.config.voice),
             );
         }
+        if interactive_input
+            .location
+            .has_pending_changes(&current_loaded.config.location)
+        {
+            if let Some(draft) = &interactive_input.location.draft {
+                if let Err(error) = draft.validate() {
+                    let message = axon_config::voice::describe_voice_error(&error);
+                    if interactive {
+                        carried_voice = interactive_input.voice;
+                        carried_location = interactive_input.location;
+                        setup_interactive_prompts::show_notice_frame(
+                            "位置配置校验未通过",
+                            &message,
+                        );
+                        continue;
+                    }
+                    transaction.cleanup();
+                    return format_error_result(
+                        out_format,
+                        &format!("位置配置校验失败：{message}"),
+                        Vec::new(),
+                    );
+                }
+                plan_result.candidate_config.location = draft.clone();
+            }
+            plan_result
+                .env_changes
+                .extend(interactive_input.location.env_changes.clone());
+            plan_result.changed_summary.extend(
+                interactive_input
+                    .location
+                    .summarize_changes(&current_loaded.config.location),
+            );
+        }
         if let Err(error) = plan_result.candidate_config.validate() {
             let message = axon_config::voice::describe_voice_error(&error);
             if interactive {
                 carried_voice = interactive_input.voice;
-                setup_interactive_voice::show_notice_frame("配置校验未通过", &message);
+                carried_location = interactive_input.location;
+                setup_interactive_prompts::show_notice_frame("配置校验未通过", &message);
                 continue;
             }
             transaction.cleanup();
@@ -234,6 +282,7 @@ pub(crate) fn run_setup(
             )
         {
             carried_voice = interactive_input.voice;
+            carried_location = interactive_input.location;
             continue;
         }
 

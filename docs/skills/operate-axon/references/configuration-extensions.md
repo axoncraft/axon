@@ -98,11 +98,12 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `location.enabled` | 是否启用地理位置上下文（默认 `false`；关闭时不采集硬件位置、不随消息携带位置、不发起逆地理编码请求） |
 | `location.provider` | 逆地理编码地图服务商：`tencent`（默认，腾讯位置服务）或 `amap`（高德开放平台） |
 | `location.tencent_api_key_env` | 腾讯位置服务 API 密钥环境变量名（默认 `TENCENT_MAP_API_KEY`，密钥存入配置相邻 `.env`） |
+| `location.tencent_secret_key_env` | 腾讯位置服务签名密钥（SK）环境变量名（默认 `TENCENT_MAP_SECRET_KEY`，密钥存入配置相邻 `.env`；Key 在控制台启用签名校验时必填，留空则请求不签名） |
 | `location.amap_api_key_env` | 高德开放平台 API 密钥环境变量名（默认 `AMAP_API_KEY`，密钥存入配置相邻 `.env`） |
 
 网关位置管理面路由（均需 Bearer 鉴权）：
 
-- `GET /api/v1/location/status`：返回当前 `enabled`、`provider`、`apiKeyEnv`、`apiKeyConfigured` 及网关位置快照。
+- `GET /api/v1/location/status`：返回当前 `enabled`、`provider`、`apiKeyEnv`、`apiKeyConfigured`、`secretKeyEnv`、`secretKeyConfigured` 及网关位置快照。
 - `POST /api/v1/location/refresh`：强制重新采集并解析网关当前街道位置。
 - `POST /api/v1/location/test`：按可选 `{"provider": "tencent" | "amap"}` 验证对应厂商 API 密钥连通性。
 - `POST /api/v1/location/resolve`：校验硬件定位采样（拦截 IP 来源与 >500m 误差）并解析街道地址。

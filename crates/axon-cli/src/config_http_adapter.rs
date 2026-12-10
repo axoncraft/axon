@@ -61,7 +61,7 @@ const READ_FAILED: &str = "read_failed";
 const ENV_FILE_NAME: &str = ".env";
 
 /// 仅展示的环境变量名清单：只透出名字，绝不透出取值。
-const DISPLAYED_ENV_KEYS: [&str; 10] = [
+const DISPLAYED_ENV_KEYS: [&str; 11] = [
     "AXON_RUNTIME_ROOT",
     "AXON_CONFIG_PATH",
     "ANTHROPIC_API_KEY",
@@ -72,6 +72,7 @@ const DISPLAYED_ENV_KEYS: [&str; 10] = [
     "DASHSCOPE_API_KEY",
     "AMAP_API_KEY",
     "TENCENT_MAP_API_KEY",
+    "TENCENT_MAP_SECRET_KEY",
 ];
 
 /// 供应商协议候选值：与配置校验保持单一事实源。

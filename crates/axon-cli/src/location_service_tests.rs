@@ -597,3 +597,44 @@ fn missing_key_uses_env_fingerprint_without_reloading_unchanged_file() {
     assert!(!should_reload_env_file(&env_path, false));
     assert!(should_reload_env_file(&env_path, true));
 }
+
+#[test]
+fn location_status_tracks_tencent_secret_key_lifecycle_and_reloads_env() {
+    let _serial = lock_test_serial();
+    let temp = axon_test_support::test_temp_dir();
+    let runtime_root = temp.path().join("runtime");
+    let config_path = temp.path().join("config.toml");
+    let env_path = temp.path().join(".env");
+    fs::create_dir_all(&runtime_root).expect("mkdir runtime");
+    invalidate_daemon_backoff_and_capability();
+
+    let key_env = "AXON_TEST_LOC_STATUS_KEY";
+    let sk_env = "AXON_TEST_LOC_STATUS_SK";
+    let mut cfg = AxonConfig::default();
+    cfg.location.enabled = true;
+    cfg.location.provider = "tencent".to_owned();
+    cfg.location.tencent_api_key_env = key_env.to_owned();
+    cfg.location.tencent_secret_key_env = sk_env.to_owned();
+    ConfigLoader::save_to_path(&config_path, &cfg).expect("save config");
+
+    fs::write(&env_path, format!("{key_env}=key-val\n")).expect("write .env without sk");
+    let initial = location_status(&runtime_root, &config_path).expect("status");
+    assert!(initial.api_key_configured);
+    assert_eq!(initial.secret_key_env, sk_env);
+    assert!(!initial.secret_key_configured);
+
+    fs::write(&env_path, format!("{key_env}=key-val\n{sk_env}=sk-val\n"))
+        .expect("write .env with sk");
+    let with_sk = location_status(&runtime_root, &config_path).expect("status with sk");
+    assert!(with_sk.secret_key_configured);
+
+    fs::write(&env_path, format!("{key_env}=key-val\n")).expect("clear sk from .env");
+    let cleared = location_status(&runtime_root, &config_path).expect("status after clear");
+    assert!(!cleared.secret_key_configured);
+
+    cfg.location.tencent_secret_key_env.clear();
+    ConfigLoader::save_to_path(&config_path, &cfg).expect("save empty sk env");
+    let unsigned = location_status(&runtime_root, &config_path).expect("unsigned status");
+    assert_eq!(unsigned.secret_key_env, "");
+    assert!(!unsigned.secret_key_configured);
+}

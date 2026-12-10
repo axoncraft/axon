@@ -18,6 +18,8 @@ pub const DEFAULT_LOCATION_PROVIDER: &str = LOCATION_PROVIDER_TENCENT;
 pub const DEFAULT_AMAP_API_KEY_ENV: &str = "AMAP_API_KEY";
 /// 腾讯位置服务默认 API Key 环境变量名。
 pub const DEFAULT_TENCENT_API_KEY_ENV: &str = "TENCENT_MAP_API_KEY";
+/// 腾讯位置服务默认签名密钥（SK）环境变量名。
+pub const DEFAULT_TENCENT_SECRET_KEY_ENV: &str = "TENCENT_MAP_SECRET_KEY";
 
 /// 地理位置上下文配置（`[location]`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ pub struct LocationConfig {
     pub amap_api_key_env: String,
     /// 腾讯位置服务 API Key 环境变量名。
     pub tencent_api_key_env: String,
+    /// 腾讯位置服务签名密钥（SK）环境变量名；对应密钥为空时请求不附带签名。
+    pub tencent_secret_key_env: String,
 }
 
 impl Default for LocationConfig {
@@ -40,6 +44,7 @@ impl Default for LocationConfig {
             provider: DEFAULT_LOCATION_PROVIDER.to_owned(),
             amap_api_key_env: DEFAULT_AMAP_API_KEY_ENV.to_owned(),
             tencent_api_key_env: DEFAULT_TENCENT_API_KEY_ENV.to_owned(),
+            tencent_secret_key_env: DEFAULT_TENCENT_SECRET_KEY_ENV.to_owned(),
         }
     }
 }
@@ -62,19 +67,27 @@ impl LocationConfig {
                 "location.provider 必须为 tencent 或 amap",
             ));
         }
-        validate_env_var_name("location.amap_api_key_env", &self.amap_api_key_env)?;
-        validate_env_var_name("location.tencent_api_key_env", &self.tencent_api_key_env)?;
+        validate_env_var_name("location.amap_api_key_env", &self.amap_api_key_env, false)?;
+        validate_env_var_name(
+            "location.tencent_api_key_env",
+            &self.tencent_api_key_env,
+            false,
+        )?;
+        validate_env_var_name(
+            "location.tencent_secret_key_env",
+            &self.tencent_secret_key_env,
+            true,
+        )?;
         Ok(())
     }
 }
 
-fn validate_env_var_name(key: &str, raw: &str) -> AxonResult<()> {
+/// 校验环境变量名：仅允许字母、数字与下划线，且不以数字开头（不含两端空白）。
+#[must_use]
+pub fn is_valid_env_var_name(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AxonError::config_invalid(match key {
-            "location.amap_api_key_env" => "location.amap_api_key_env 不能为空",
-            _ => "location.tencent_api_key_env 不能为空",
-        }));
+        return false;
     }
     let valid_chars = trimmed
         .bytes()
@@ -83,13 +96,21 @@ fn validate_env_var_name(key: &str, raw: &str) -> AxonResult<()> {
         .bytes()
         .next()
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_');
-    if !valid_chars || !starts_valid {
-        return Err(AxonError::config_invalid(match key {
-            "location.amap_api_key_env" => {
-                "location.amap_api_key_env 必须是合法的环境变量名（不能直接填写密钥明文）"
-            }
-            _ => "location.tencent_api_key_env 必须是合法的环境变量名（不能直接填写密钥明文）",
-        }));
+    valid_chars && starts_valid
+}
+
+fn validate_env_var_name(key: &str, raw: &str, allow_empty: bool) -> AxonResult<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        if allow_empty {
+            return Ok(());
+        }
+        return Err(AxonError::config_invalid(format!("{key} 不能为空")));
+    }
+    if !is_valid_env_var_name(trimmed) {
+        return Err(AxonError::config_invalid(format!(
+            "{key} 必须是合法的环境变量名（不能直接填写密钥明文）"
+        )));
     }
     Ok(())
 }
@@ -98,7 +119,7 @@ fn validate_env_var_name(key: &str, raw: &str) -> AxonResult<()> {
 mod tests {
     use super::{
         DEFAULT_AMAP_API_KEY_ENV, DEFAULT_LOCATION_PROVIDER, DEFAULT_TENCENT_API_KEY_ENV,
-        LOCATION_PROVIDER_AMAP, LocationConfig,
+        DEFAULT_TENCENT_SECRET_KEY_ENV, LOCATION_PROVIDER_AMAP, LocationConfig,
     };
 
     #[test]
@@ -108,6 +129,7 @@ mod tests {
         assert_eq!(cfg.provider, DEFAULT_LOCATION_PROVIDER);
         assert_eq!(cfg.amap_api_key_env, DEFAULT_AMAP_API_KEY_ENV);
         assert_eq!(cfg.tencent_api_key_env, DEFAULT_TENCENT_API_KEY_ENV);
+        assert_eq!(cfg.tencent_secret_key_env, DEFAULT_TENCENT_SECRET_KEY_ENV);
         assert_eq!(cfg.active_api_key_env(), DEFAULT_TENCENT_API_KEY_ENV);
         cfg.validate().expect("default config should be valid");
     }
@@ -135,5 +157,20 @@ mod tests {
             ..LocationConfig::default()
         };
         assert!(bad_env.validate().is_err());
+
+        let bad_secret_env = LocationConfig {
+            tencent_secret_key_env: "a b".to_owned(),
+            ..LocationConfig::default()
+        };
+        assert!(bad_secret_env.validate().is_err());
+    }
+
+    #[test]
+    fn empty_secret_env_means_unsigned_and_is_valid() {
+        let cfg = LocationConfig {
+            tencent_secret_key_env: String::new(),
+            ..LocationConfig::default()
+        };
+        cfg.validate().expect("empty secret env disables signing");
     }
 }

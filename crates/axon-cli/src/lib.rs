@@ -116,6 +116,8 @@ mod setup_args;
 mod setup_check;
 #[path = "commands/setup.rs"]
 mod setup_commands;
+#[path = "args/setup_location_args.rs"]
+mod setup_location_args;
 #[path = "args/setup_voice_args.rs"]
 mod setup_voice_args;
 #[path = "commands/skills.rs"]
@@ -240,6 +242,7 @@ pub use setup_args::{
     SetupSubcommand, SetupWireTransport,
 };
 use setup_commands::{run_auth, run_setup};
+pub use setup_location_args::{LocationProviderArg, LocationSetupCommand};
 pub use setup_voice_args::{VoiceProviderProtocolArg, VoiceRoleArg, VoiceSetupCommand};
 pub use skills_commands::SkillsCommand;
 use skills_commands::run_skills;

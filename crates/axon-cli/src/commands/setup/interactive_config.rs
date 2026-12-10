@@ -439,6 +439,7 @@ fn module_display_name(module: &str) -> &str {
         "remote" => "Remote",
         "memory" => "记忆",
         "channel_balancer" => "通道均衡",
+        "location" => "位置",
         _ => module,
     }
 }
