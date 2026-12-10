@@ -640,6 +640,7 @@ fn tool_lifecycle_turn_events_share_receipt_part_id() {
                     )
                     .unwrap(),
                 attempt_count: 1,
+                request_body_bytes: None,
                 remote_request_body_allowed: false,
                 remote_provider_payload_allowed: false,
                 reasons: Vec::new(),

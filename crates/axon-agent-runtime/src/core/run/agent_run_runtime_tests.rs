@@ -307,6 +307,7 @@ fn run_response_from_turn_report_preserves_runtime_fields() {
                     )
                     .unwrap(),
                     attempt_count: 1,
+                    request_body_bytes: None,
                     remote_request_body_allowed: false,
                     remote_provider_payload_allowed: false,
                     reasons: Vec::new(),

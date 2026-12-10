@@ -5,6 +5,7 @@ pub(super) fn context_tokens_for_next_request(
     provider_context_tokens: Option<u64>,
     provider_accounted_message_count: Option<usize>,
     input: &ProviderStreamingTransportInput,
+    calibration: &crate::token_estimator::EstimationCalibration,
 ) -> Option<u64> {
     let format = provider_wire_format(input.protocol);
     if let Some(provider_tokens) = provider_context_tokens.filter(|tokens| *tokens > 0) {
@@ -23,13 +24,17 @@ pub(super) fn context_tokens_for_next_request(
                     ),
                 )
             });
+        // 锚点是 Provider 实测，本身不需要再放大；只有这段它没覆盖的增量按校准比率折算。
+        let local_tail_tokens =
+            crate::token_estimator::scale_tokens_by_calibration(local_tail_tokens, calibration);
         return Some(provider_tokens.saturating_add(local_tail_tokens));
     }
-    let estimate = estimated_history_tokens_for_provider_with_capabilities(
+    let estimate = crate::token_estimator::estimated_history_tokens_calibrated(
         messages,
         format,
         &input.model_tools,
         input.supports_vision,
+        calibration,
     );
     (estimate > 0).then_some(estimate)
 }

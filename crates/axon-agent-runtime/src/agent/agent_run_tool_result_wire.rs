@@ -21,8 +21,9 @@ pub use agent_run_tool_result_wire_facts::{
 #[path = "agent_run_tool_result_output.rs"]
 mod agent_run_tool_result_output;
 pub use agent_run_tool_result_output::{
-    AgentRunToolOutputPolicy, TOOL_RESULT_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_TOKENS,
-    TOOL_RESULT_OMISSION_SEPARATOR, agent_run_tool_result_archive_text,
+    AgentRunToolOutputPolicy, TOOL_RESULT_BATCH_MAX_INLINE_BYTES, TOOL_RESULT_MAX_INLINE_BYTES,
+    TOOL_RESULT_MAX_INLINE_TOKENS, TOOL_RESULT_MIN_INLINE_BYTES, TOOL_RESULT_OMISSION_SEPARATOR,
+    agent_run_tool_result_archive_text,
     agent_run_tool_result_requires_archive, retain_head_tail_bytes, tool_result_omission_notice,
 };
 use agent_run_tool_result_output::{
@@ -238,11 +239,29 @@ pub fn agent_run_tool_result_messages(
 
     let mut messages = vec![assistant_tool_calls_message(tool_calls, reasoning_content)];
     let mut annotations = Vec::new();
+    // 单条预算只管一条回执；一轮并行几十个工具时，几十条各自合规的回执合起来
+    // 照样能撑掉小半个窗口。这里按批兜总账：额度耗尽后后续回执降到最小内联，
+    // 完整正文仍走归档，模型需要时可凭路径回读。
+    let mut batch_budget_remaining = TOOL_RESULT_BATCH_MAX_INLINE_BYTES;
     for receipt in receipts {
+        // 只有「另有一份可回读的完整输出」的回执才允许被批预算压小；
+        // 没有归档的条目保持单条预算，避免为省 token 把内容压没了却无路径可查。
+        let budget = if receipt.output_ref.is_some() {
+            output_policy
+                .max_output_bytes()
+                .min(batch_budget_remaining.max(TOOL_RESULT_MIN_INLINE_BYTES))
+        } else {
+            output_policy.max_output_bytes()
+        };
+        let output = tool_result_output(
+            receipt,
+            AgentRunToolOutputPolicy::with_max_output_bytes(budget),
+        );
+        batch_budget_remaining = batch_budget_remaining.saturating_sub(output.len());
         messages.push(
             AgentModelMessage::tool_result(
                 &receipt.provider_call_id,
-                tool_result_output(receipt, output_policy),
+                output,
                 tool_result_success(receipt),
             )
             .with_output_ref_if_present(receipt.output_ref.as_ref())

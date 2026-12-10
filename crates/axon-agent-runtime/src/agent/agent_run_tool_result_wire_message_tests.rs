@@ -696,3 +696,58 @@ fn tool_result(message: &AgentModelMessage) -> &crate::AgentModelToolResultMetad
         .and_then(|metadata| metadata.tool_result.as_ref())
         .expect("应生成结构化 tool result")
 }
+
+#[test]
+fn batch_budget_caps_total_inline_bytes_across_receipts() {
+    const RECEIPT_COUNT: usize = 12;
+    const PAYLOAD_CHARS: usize = 30_000;
+
+    let calls: Vec<_> = (0..RECEIPT_COUNT)
+        .map(|index| tool_call(&format!("call-{index}")))
+        .collect();
+    let receipts: Vec<_> = (0..RECEIPT_COUNT)
+        .map(|index| {
+            let mut source = receipt(&format!("call-{index}"));
+            // 批预算只压「已有可回读完整输出」的回执，这里显式给出 output_ref。
+            source.output_ref = Some(OutputRef {
+                id: OutputRefId(index as u64 + 1),
+                byte_len: PAYLOAD_CHARS,
+                sha256: "hash".to_owned(),
+                source_trace: "tool://builtin.read_file".to_owned(),
+                preview: "preview".to_owned(),
+                archive_ref: None,
+            });
+            source.metadata = Some(serde_json::json!({
+                "blob": "x".repeat(PAYLOAD_CHARS),
+            }));
+            source
+        })
+        .collect();
+
+    let messages =
+        agent_run_tool_result_messages(&calls, &receipts, None, default_output_policy()).unwrap();
+    let total_inline: usize = messages
+        .iter()
+        .skip(1)
+        .filter_map(|message| {
+            message
+                .provider_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.tool_result.as_ref())
+                .map(|result| result.output.len())
+        })
+        .sum();
+
+    // 每条各自接近单条上限时，整批必须被累计预算挡住；保底额度保证每条仍可读。
+    let upper_bound =
+        crate::TOOL_RESULT_BATCH_MAX_INLINE_BYTES + RECEIPT_COUNT * crate::TOOL_RESULT_MIN_INLINE_BYTES;
+    assert!(
+        total_inline <= upper_bound,
+        "单批内联总字节 {total_inline} 必须不超过 {upper_bound}"
+    );
+    // 额度耗尽后仍要留下可读内容，不能整条清空。
+    assert!(
+        total_inline > crate::TOOL_RESULT_MIN_INLINE_BYTES,
+        "累计预算不应把回执整批压空"
+    );
+}

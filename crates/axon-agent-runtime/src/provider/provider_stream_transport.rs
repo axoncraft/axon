@@ -159,6 +159,10 @@ pub struct ProviderStreamingTransportReport {
     pub remote_request_body_allowed: bool,
     /// 是否允许远控读取 provider 原始 payload。
     pub remote_provider_payload_allowed: bool,
+    /// 本次成功请求的请求体字节数，用于把 Provider 实测校准成「字节/token」比率。
+    ///
+    /// 只有完成路径能给出可靠读数，失败尝试一律为 `None`。
+    pub request_body_bytes: Option<u64>,
     /// 可审计原因。
     pub reasons: Vec<String>,
 }
@@ -238,6 +242,8 @@ impl ProviderStreamingTransportRuntime {
                 attempt.protocol,
                 &request.body_text,
             )?;
+            // 记下真正发出去的请求体字节数：Provider 的输入 token 读数要拿它反推比率。
+            let request_body_bytes = u64::try_from(request.body_text.len()).unwrap_or(u64::MAX);
             reasons.push(PROVIDER_STREAMING_TRANSPORT_REASON_REQUEST_PLANNED.to_owned());
             reasons.extend(request.reasons.clone());
             let outcome = transport(&ProviderStreamingTransportRequest {
@@ -275,6 +281,7 @@ impl ProviderStreamingTransportRuntime {
                     return Ok(ProviderStreamingTransportResult {
                         report: ProviderStreamingTransportReport {
                             attempt_count: attempt_index,
+                            request_body_bytes: Some(request_body_bytes),
                             remote_request_body_allowed: false,
                             remote_provider_payload_allowed: false,
                             cache_shape,

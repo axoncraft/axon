@@ -7,7 +7,13 @@ use crate::AGENT_RUN_TOOL_ERROR_TYPE_MCP_UNAVAILABLE;
 
 use super::{AgentRunToolResultReceipt, agent_run_tool_receipt_completed_from_facts};
 
-const APPROX_BYTES_PER_TOKEN: u64 = 4;
+/// 预算换算用的每 token 字节数。
+///
+/// 取 1（中文与代码的实测口径，约 1 字符/token），而不是英文语料的 4：
+/// 用 4 会把「12 500 token」的预算实际放成 50 000 字节 ≈ 50 000 token，
+/// 加上头尾各留一份，一条 `builtin.read_file` 就能吃掉 5% 的百万窗口。
+/// 取 1 后英文场景只是更保守——超出部分一律进归档，模型凭路径可回读，不丢信息。
+const APPROX_BYTES_PER_TOKEN: u64 = 1;
 /// 单条工具结果进入事件流前的固定内联预算（估算 token）。
 ///
 /// 与上下文窗口无关：预算越大，越容易把一条工具结果撑成巨型事件，界面与
@@ -17,6 +23,14 @@ pub const TOOL_RESULT_MAX_INLINE_TOKENS: u64 = 12_500;
 /// 固定内联预算换算出的字节数。
 pub const TOOL_RESULT_MAX_INLINE_BYTES: usize =
     (TOOL_RESULT_MAX_INLINE_TOKENS * APPROX_BYTES_PER_TOKEN) as usize;
+/// 单批工具结果进入条目前的累计内联预算（UTF-8 字节）。
+///
+/// 单条预算只约束一条回执；一轮并行调用几十个工具时，几十条各自合规的回执
+/// 仍能一次撑掉小半个窗口。这里按批兜总账：超出后后续回执降到
+/// [`TOOL_RESULT_MIN_INLINE_BYTES`]，完整正文照旧走归档。
+pub const TOOL_RESULT_BATCH_MAX_INLINE_BYTES: usize = 200_000;
+/// 累计预算耗尽后，单条回执仍保留的头尾字节数（配合归档路径）。
+pub const TOOL_RESULT_MIN_INLINE_BYTES: usize = 1_024;
 /// 中段省略符。
 pub const TOOL_RESULT_OMISSION_SEPARATOR: &str = "\n\n[...]\n\n";
 /// 头尾保留：按 UTF-8 字节预算保留头尾，中段以省略符代替。
@@ -79,7 +93,7 @@ impl AgentRunToolOutputPolicy {
         }
     }
 
-    #[cfg(test)]
+    /// 以指定字节预算构造策略；批量投影时用它逐条收窄单条额度。
     pub(crate) const fn with_max_output_bytes(max_output_bytes: usize) -> Self {
         Self { max_output_bytes }
     }

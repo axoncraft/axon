@@ -24,38 +24,42 @@ pub(super) struct InTurnToolFoldGuard {
 }
 
 impl InTurnToolFoldGuard {
-    /// 当未触发换窗且已过冷却步数时尝试执行半程折叠；仅在确有消息被折叠时返回 `true`。
+    /// 当未触发换窗且已过冷却步数时尝试执行半程折叠。
+    ///
+    /// 返回本次净节省的字符数（`None` 表示没有折叠）：调用方据此把 Provider 实测锚点
+    /// 按节省量下调，而不是把锚点整个丢掉——锚点一旦丢失，换窗闸门就会在折叠之后失明。
     pub(super) fn maybe_fold(
         &mut self,
         messages: &mut AgentModelHistorySnapshot,
         turn_index: u32,
         trigger_tokens: u64,
-    ) -> bool {
+    ) -> Option<usize> {
         let cooldown_elapsed = self
             .last_fold_turn_index
             .is_none_or(|prev| turn_index.saturating_sub(prev) >= TOOL_RESULT_FOLD_COOLDOWN_STEPS);
         if !cooldown_elapsed {
-            return false;
+            return None;
         }
         let min_savings_chars = effective_fold_min_savings_chars(trigger_tokens);
         if self.can_short_circuit_noop(messages.as_slice(), min_savings_chars) {
-            return false;
+            return None;
         }
         let (report, candidate_saved_chars) =
             fold_stale_tool_results_snapshot_with_candidate_chars(messages, min_savings_chars);
         if report.folded_count > 0 {
+            let saved_chars = report.saved_chars;
             for call_id in report.folded_call_ids {
                 self.folded_call_ids.insert(call_id);
             }
             self.last_fold_turn_index = Some(turn_index);
             self.noop_watermark = None;
-            return true;
+            return Some(saved_chars);
         }
         self.noop_watermark = Some(capture_watermark(
             messages.as_slice(),
             candidate_saved_chars,
         ));
-        false
+        None
     }
 
     pub(super) fn reset_after_rollover(&mut self) {

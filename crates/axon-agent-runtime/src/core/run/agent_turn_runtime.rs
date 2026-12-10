@@ -10,7 +10,6 @@ use crate::{
     AgentTurnSteerInput, ProviderStreamingTransportInput, ProviderStreamingTransportOutcome,
     ProviderStreamingTransportReport, ProviderStreamingTransportRequest,
     ProviderStreamingTransportResult, ProviderStreamingTransportRuntime, TokenUsageTelemetry,
-    estimated_history_tokens_for_provider_with_capabilities,
     insert_then_compress::{CompressionOutcome, WindowRolloverRuntime},
     project_steer_inputs, provider_streaming_prompt_cache_plan,
 };
@@ -204,6 +203,9 @@ impl AgentTurnRuntime {
         // 两分钟换了 42 个窗口）。第一次兑现后该标记置位，后续只走自动策略。
         let mut requested_rollover_honored = false;
         let mut tool_fold_guard = InTurnToolFoldGuard::default();
+        // 估算比率在 turn 内累计样本：每轮用「请求体字节 + Provider 实测输入 token」校准一次，
+        // 只用于把「实测锚点之后新增的尾部」折算准，不参与锚点本身的判定。
+        let mut estimation_calibration = crate::token_estimator::EstimationCalibration::new();
         // 守卫的独立去重标记：与预算提醒的 `reminder_emitted` 无关，
         // 共享标记会让其中一方被另一方静默吞掉（设计 §6.3）。
         let mut pre_final_guard_emitted = false;
@@ -226,6 +228,7 @@ impl AgentTurnRuntime {
                 current_context_tokens,
                 provider_accounted_message_count,
                 &request_input,
+                &estimation_calibration,
             );
             if let Some(active) = compression.as_mut() {
                 let format = match request_input.protocol {
@@ -265,23 +268,35 @@ impl AgentTurnRuntime {
                  * 读数对应的是上一次请求，本轮新增的工具输出还没被它覆盖，漏掉这段会在
                  * 真正快溢出时不换窗，而 ContextOverflow 不会被重试或压缩，只会直接失败。
                  */
-                let mut compression_reading = current_context_tokens.and(estimated_context_tokens);
+                // 判定以 Provider 实测为准：`estimated_context_tokens` 在拿到实测时是
+                // 「实测 + 本轮尾部估算」，没有实测时才是本地全量估算。用 `.and()` 保证
+                // 只在真有锚点时判定，避免仅凭估算误换窗（真机教训：实测 188K、触发线
+                // 800K，却被全量估算判成超线，反复重建窗口）。
+                // 锚点能一直存在，是因为折叠只按净节省量下调它、从不清空。
+                let mut compression_reading =
+                    current_context_tokens.and(estimated_context_tokens);
                 if !explicit_rollover
                     && compression_reading
                         .is_some_and(|tokens| tokens >= active.runtime.policy.trigger_tokens / 2)
                     && !active
                         .runtime
                         .should_compress(&messages, compression_reading)
-                    && tool_fold_guard.maybe_fold(
+                    && let Some(saved_chars) = tool_fold_guard.maybe_fold(
                         &mut messages,
                         turn_index,
                         active.runtime.policy.trigger_tokens,
                     )
                 {
                     request_input.server_conversation_state_ref = None;
-                    current_context_tokens = None;
-                    provider_accounted_message_count = None;
-                    compression_reading = None;
+                    // 折叠改写了前缀，服务端会话状态随之作废；但 Provider 的输入 token 读数
+                    // 与缓存无关，折叠后仍是可靠上界。这里按净节省量下调锚点，而不是清空：
+                    // 清空会让换窗闸门在折叠之后彻底失明（真机：显示 194K，实际发出 1.31M）。
+                    // 每字符按 2 token 折算，宁可少减——少减只会提前换窗，不会漏判。
+                    let saved_tokens = (saved_chars as u64).div_ceil(2);
+                    current_context_tokens = current_context_tokens
+                        .map(|tokens| tokens.saturating_sub(saved_tokens));
+                    compression_reading = compression_reading
+                        .map(|tokens| tokens.saturating_sub(saved_tokens));
                 }
                 let compression_outcome = if explicit_rollover {
                     active.maybe_compress_requested(
@@ -401,6 +416,12 @@ impl AgentTurnRuntime {
             // 触发判定，混进采样会让提醒和 builtin.get_context_remaining 给出两套步数。
             if let Some(active) = compression.as_mut() {
                 active.observe_provider_measurement(current_context_tokens);
+            }
+            if let (Some(body_bytes), Some(usage)) = (
+                report.request_body_bytes,
+                report.runner_report.token_usage.as_ref(),
+            ) {
+                estimation_calibration.observe(body_bytes, usage.total_tokens());
             }
             if request_input
                 .capabilities
