@@ -70,6 +70,7 @@ def new_bucket() -> dict:
         "static_prefix_tokens_sum": 0,
         "conversation_tokens_sum": 0,
         "composition_rows": 0,
+        "system_blocks": defaultdict(int),
         "breaks": defaultdict(int),
     }
 
@@ -99,6 +100,9 @@ def add_sample(bucket: dict, sample: dict) -> None:
         bucket["static_prefix_tokens_sum"] += int(prefix)
         bucket["conversation_tokens_sum"] += int(conversation)
         bucket["composition_rows"] += 1
+    blocks = sample.get("systemBlockFingerprints")
+    if isinstance(blocks, list) and blocks:
+        bucket["system_blocks"][tuple(blocks)] += 1
 
 
 def hit_rate(bucket: dict) -> float:
@@ -131,6 +135,23 @@ def mean_conversation(bucket: dict) -> int:
     return 0 if rows <= 0 else bucket["conversation_tokens_sum"] // rows
 
 
+def drifted_blocks(bucket: dict) -> str:
+    """返回发生过变化的静态块下标，用于把前缀漂移定位到具体静态段。"""
+    tuples = list(bucket["system_blocks"].keys())
+    if len(tuples) < 2:
+        return "-"
+    lengths = {len(item) for item in tuples}
+    if len(lengths) > 1:
+        return "块数变化"
+    base = tuples[0]
+    changed = [
+        str(index)
+        for index in range(len(base))
+        if any(item[index] != base[index] for item in tuples[1:])
+    ]
+    return ",".join(changed) if changed else "-"
+
+
 def break_summary(bucket: dict) -> str:
     items = sorted(bucket["breaks"].items(), key=lambda item: (-item[1], item[0]))
     return ", ".join(f"{reason}={count}" for reason, count in items)
@@ -140,7 +161,7 @@ def render(sessions: dict, total: dict) -> None:
     print(
         f"{'会话':<20}{'请求':>6}{'输入token':>14}{'缓存token':>14}"
         f"{'累计命中':>10}{'首调命中也':>12}{'前缀稳定':>10}{'断点覆盖':>10}"
-        f"{'平均前缀':>10}{'平均对话':>10}"
+        f"{'平均前缀':>10}{'平均对话':>10}{'漂移块':>10}"
     )
     for name in sorted(sessions):
         bucket = sessions[name]
@@ -150,6 +171,7 @@ def render(sessions: dict, total: dict) -> None:
             f"{first_call_warm(bucket):>11.2f}%"
             f"{stability_rate(bucket):>9.2f}%{coverage_rate(bucket):>9.2f}%"
             f"{mean_static_prefix(bucket):>10}{mean_conversation(bucket):>10}"
+            f"{drifted_blocks(bucket):>10}"
         )
     print(
         f"{'合计':<20}{total['requests']:>6}{total['total_input_tokens']:>14}"
@@ -157,6 +179,7 @@ def render(sessions: dict, total: dict) -> None:
         f"{'-':>12}"
         f"{stability_rate(total):>9.2f}%{coverage_rate(total):>9.2f}%"
         f"{mean_static_prefix(total):>10}{mean_conversation(total):>10}"
+        f"{'-':>10}"
     )
     print()
     print(f"断点分布：{break_summary(total)}")

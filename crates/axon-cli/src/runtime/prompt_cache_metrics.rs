@@ -83,6 +83,9 @@ pub(crate) struct PromptCacheSample {
     pub model_hash: String,
     /// system/instructions 字段指纹。
     pub system_hash: String,
+    /// system 数组逐块指纹：前缀漂移时用于定位是哪个静态段变了。
+    #[serde(default)]
+    pub system_block_fingerprints: Vec<String>,
     /// tools 字段指纹。
     pub tools_hash: String,
     /// 请求选项指纹。
@@ -319,6 +322,11 @@ fn build_sample(
         channel_switched: false,
         model_hash: shape.model_hash.clone(),
         system_hash: shape.system_hash.clone(),
+        system_block_fingerprints: shape
+            .system_block_fingerprints
+            .iter()
+            .map(|hash| fingerprint(hash))
+            .collect(),
         tools_hash: shape.tools_hash.clone(),
         options_hash: shape.options_hash.clone(),
         prompt_hash: shape.prompt_hash.clone(),
@@ -354,6 +362,11 @@ fn compact_shape(shape: &ProviderVisibleCacheShape) -> ProviderVisibleCacheShape
         protocol: shape.protocol,
         model_hash: fingerprint(&shape.model_hash),
         system_hash: fingerprint(&shape.system_hash),
+        system_block_fingerprints: shape
+            .system_block_fingerprints
+            .iter()
+            .map(|hash| fingerprint(hash))
+            .collect(),
         tools_hash: fingerprint(&shape.tools_hash),
         options_hash: fingerprint(&shape.options_hash),
         message_hashes: shape

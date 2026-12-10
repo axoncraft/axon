@@ -97,6 +97,10 @@ pub struct ProviderVisibleCacheShape {
     pub model_hash: String,
     /// system/instructions 字段哈希。
     pub system_hash: String,
+    /// system 数组逐块指纹：只哈希变化发生在哪一块，用于把「前缀变了」归因到具体静态段。
+    ///
+    /// 顺序即 provider 可见顺序；`system` 是字符串（OpenAI Responses 的 instructions）时只有一条。
+    pub system_block_fingerprints: Vec<String>,
     /// tools 字段哈希。
     pub tools_hash: String,
     /// reasoning、prompt cache key 与能力选项哈希。
@@ -129,6 +133,7 @@ impl ProviderVisibleCacheShape {
         let tools = without_cache_control(tools);
         let model_hash = hash_json(model)?;
         let system_hash = hash_json(system.as_ref())?;
+        let system_block_fingerprints = hash_visible_blocks(system.as_ref())?;
         let tools_hash = hash_json(tools.as_ref())?;
         let options_hash = hash_request_options(&body)?;
         let (message_hashes, breakpoint_covered_messages) = hash_visible_messages(&messages)?;
@@ -152,6 +157,7 @@ impl ProviderVisibleCacheShape {
             protocol,
             model_hash,
             system_hash,
+            system_block_fingerprints,
             tools_hash,
             options_hash,
             message_hashes,
@@ -329,6 +335,17 @@ fn hash_json(value: &serde_json::Value) -> AxonResult<String> {
         .map_err(|_| AxonError::provider_failure("Provider 可见缓存形状序列化失败"))
 }
 
+/// 逐块计算 system 数组的哈希：数组按元素、字符串整体作为一块。
+fn hash_visible_blocks(system: &serde_json::Value) -> AxonResult<Vec<String>> {
+    match system {
+        serde_json::Value::Array(blocks) => {
+            blocks.iter().map(hash_json).collect::<AxonResult<Vec<_>>>()
+        }
+        serde_json::Value::Null => Ok(Vec::new()),
+        other => Ok(vec![hash_json(other)?]),
+    }
+}
+
 /// 逐条计算剥离断点后的消息哈希，并记录最后一处断点覆盖到第几条消息。
 fn hash_visible_messages(messages: &[serde_json::Value]) -> AxonResult<(Vec<String>, usize)> {
     let mut hashes = Vec::with_capacity(messages.len());
@@ -435,6 +452,7 @@ mod event_metadata_tests {
             protocol: ProviderStreamProtocol::OpenAiCompatible,
             model_hash: "m".to_owned(),
             system_hash: "s".to_owned(),
+            system_block_fingerprints: Vec::new(),
             tools_hash: "t".to_owned(),
             options_hash: "o".to_owned(),
             message_hashes: Vec::new(),
@@ -494,6 +512,45 @@ mod event_metadata_tests {
         assert_eq!(
             second.compare(Some(&first)).reason,
             ProviderVisibleCacheBreakReason::ExactReplay
+        );
+    }
+
+    /// system 逐块指纹能把「前缀变了」定位到具体静态段：改一块只应移动一块的指纹。
+    #[test]
+    fn system_block_fingerprints_attribute_drift_to_a_single_block() {
+        let body = |second: &str| {
+            format!(
+                r#"{{"model":"m","tools":[],"system":[
+                    {{"type":"text","text":"SOUL"}},
+                    {{"type":"text","text":"{second}"}},
+                    {{"type":"text","text":"SKILLS"}}
+                ],"messages":[]}}"#
+            )
+        };
+        let baseline = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            &body("AGENTS v1"),
+        )
+        .expect("基线形状");
+        let drifted = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            &body("AGENTS v2"),
+        )
+        .expect("漂移形状");
+
+        assert_eq!(baseline.system_block_fingerprints.len(), 3);
+        assert_ne!(baseline.system_hash, drifted.system_hash);
+        assert_eq!(
+            baseline.system_block_fingerprints[0],
+            drifted.system_block_fingerprints[0]
+        );
+        assert_ne!(
+            baseline.system_block_fingerprints[1], drifted.system_block_fingerprints[1],
+            "变化必须落在真正被改的那一块上"
+        );
+        assert_eq!(
+            baseline.system_block_fingerprints[2],
+            drifted.system_block_fingerprints[2]
         );
     }
 
