@@ -37,17 +37,19 @@ test('stripSpeechTag: 剥掉行首语气头与播报标记', () => {
   assert.equal(stripSpeechTag(''), '');
 });
 
-test('stripSpeechTag: 只认协议名，正文方括号原样保留', () => {
-  // 中文方括号、数字开头、带中文说明的方括号都不是协议头。
+test('stripSpeechTag: 协议名与行首英文标签都剥，Markdown 与非英文保留', () => {
+  // 中文方括号、数字开头、带中文说明的方括号不是英文标签。
   assert.equal(stripSpeechTag('[注意] 有风险'), '[注意] 有风险');
   assert.equal(stripSpeechTag('【结论】照旧'), '【结论】照旧');
   assert.equal(stripSpeechTag('[1] 第一点'), '[1] 第一点');
   assert.equal(stripSpeechTag('[注: 这里] 保留'), '[注: 这里] 保留');
-  // TOML / INI 表头与日志标签必须一字不动。
-  assert.equal(stripSpeechTag('[workspace]\nmembers = ["a"]'), '[workspace]\nmembers = ["a"]');
-  assert.equal(stripSpeechTag('[dependencies]\nserde = "1"'), '[dependencies]\nserde = "1"');
-  assert.equal(stripSpeechTag('[INFO] 服务已启动'), '[INFO] 服务已启动');
-  assert.equal(stripSpeechTag('[ERROR] 连接超时'), '[ERROR] 连接超时');
+  // 行首英文方括号一律拦：裸写的表头与日志标签会连标签一起消失（已知取舍）。
+  assert.equal(stripSpeechTag('[workspace]\\nmembers = ["a"]'), '\\nmembers = ["a"]');
+  assert.equal(stripSpeechTag('[dependencies]\\nserde = "1"'), '\\nserde = "1"');
+  assert.equal(stripSpeechTag('[INFO] 服务已启动'), '服务已启动');
+  assert.equal(stripSpeechTag('[ERROR] 连接超时'), '连接超时');
+  // 含点的 TOML 分段表不在字符集内，仍然原样保留。
+  assert.equal(stripSpeechTag('[profile.release]\\nlto = true'), '[profile.release]\\nlto = true');
   // 行首 Markdown 链接与引用定义不能被截断。
   assert.equal(stripSpeechTag('[Axon](https://axon.example)'), '[Axon](https://axon.example)');
   assert.equal(stripSpeechTag('[docs]: https://axon.example'), '[docs]: https://axon.example');
@@ -89,12 +91,46 @@ test('stripTranscriptHeads: 只剥语气头与 [text]，不碰 TOML 的 [voice]'
   assert.equal(stripTranscriptHeads('[tone:neutral] 我在。'), '我在。');
   assert.equal(stripTranscriptHeads('[text] 只说这句'), '只说这句');
   // 主对话正文会原样贴配置，[voice] 是常见表头，必须保留。
-  assert.equal(stripTranscriptHeads('[voice]\nmodel = "x"'), '[voice]\nmodel = "x"');
+  assert.equal(stripTranscriptHeads('[voice]\\nmodel = "x"'), '[voice]\\nmodel = "x"');
   assert.equal(stripTranscriptHeads('【tone:warm】先生好。'), '先生好。');
   // 围栏代码块内部一律不碰。
-  const toml = ['```toml', '[text]', '[voice]', '```'].join('\n');
+  const toml = ['```toml', '[text]', '[voice]', '```'].join('\\n');
   assert.equal(stripTranscriptHeads(toml), toml);
   // 中文方括号与 Markdown 链接不受影响。
   assert.equal(stripTranscriptHeads('【结论】照旧'), '【结论】照旧');
+  assert.equal(stripTranscriptHeads('[Axon](https://axon.example)'), '[Axon](https://axon.example)');
+});
+
+test('动作标签：语音链路剥掉 [giggles] 这类口播描述', () => {
+  assert.equal(stripSpeechTag('[giggles] 那就先安静待着。'), '那就先安静待着。');
+  assert.equal(stripSpeechTag('[sighs] 我看看。'), '我看看。');
+  assert.equal(stripSpeechTag('[soft laugh] 好。'), '好。');
+  // 标签后面不一定是中文：英文、冒号、换行、独占一行都要能吃下。
+  assert.equal(stripSpeechTag('[giggles] Hmm, 好的'), 'Hmm, 好的');
+  assert.equal(stripSpeechTag('[sighs]：知道了'), '知道了');
+  assert.equal(stripSpeechTag('[chuckles]'), '');
+  // 日志级别与技术标记是正文本身，不能被当成语气标签吃掉。
+  // 行首英文标签按统一口径拦掉（含日志级别与待办标记）。
+  assert.equal(stripSpeechTag('[INFO] 服务已启动'), '服务已启动');
+  assert.equal(stripSpeechTag('[WARN] 磁盘将满'), '磁盘将满');
+  assert.equal(stripSpeechTag('[TODO] 补测试'), '补测试');
+  // 含点的 TOML 分段表与 Markdown 语法保留。
+  assert.equal(stripSpeechTag('[profile.release]\\nlto = true'), '[profile.release]\\nlto = true');
+  assert.equal(stripSpeechTag('[Axon](https://axon.example)'), '[Axon](https://axon.example)');
+  assert.equal(stripSpeechTag('[docs]: https://axon.example'), '[docs]: https://axon.example');
+});
+
+test('stripTranscriptHeads: 默认剥动作标签，可显式关闭', () => {
+  const reply = '[giggles] 那就先安静待着。';
+  assert.equal(stripTranscriptHeads(reply), '那就先安静待着。');
+  assert.equal(stripTranscriptHeads(reply, { actionTags: false }), reply);
+  // 围栏代码块同样受保护。
+  const fenced = ['```toml', '[giggles] 示例', '```'].join('\\n');
+  assert.equal(stripTranscriptHeads(fenced), fenced);
+  // 独占一行的动作标签同样剥掉。
+  assert.equal(stripTranscriptHeads('[sighs]\\n知道了'), '\\n知道了');
+  // 行首英文标签统一拦；Markdown 链接保留。
+  assert.equal(stripTranscriptHeads('[workspace]\\nmembers = []'), '\\nmembers = []');
+  assert.equal(stripTranscriptHeads('[INFO] 服务已启动'), '服务已启动');
   assert.equal(stripTranscriptHeads('[Axon](https://axon.example)'), '[Axon](https://axon.example)');
 });

@@ -208,3 +208,25 @@ fn bracketed_tone_tags_resolve_configured_meaning_and_strip_nested_brackets() {
     filtered.push_str(&filter.push("]] 别难过"));
     assert_eq!(filtered, "别难过");
 }
+
+#[test]
+fn action_style_bracket_tags_are_never_spoken() {
+    // 模型常从语料里带出 `[giggles]` 这类动作描述：它既不是 `[tone:…]` 协议头，
+    // 也不该被朗读。这里固化两条路径的剥离行为，防止回归后送进云端 TTS。
+    let reply = "[giggles] 那就先安静待着，渴了或者有事喊我一声就行。";
+    assert_eq!(
+        speech_text_from_reply(reply),
+        "那就先安静待着，渴了或者有事喊我一声就行。"
+    );
+    assert_eq!(
+        strip_protocol_markers(reply),
+        "那就先安静待着，渴了或者有事喊我一声就行。"
+    );
+
+    let mut filter = SpeechMarkerFilter::new();
+    let mut streamed = filter.push("[gig");
+    streamed.push_str(&filter.push("gles] 那就先安静"));
+    streamed.push_str(&filter.push("待着。"));
+    streamed.push_str(&filter.flush());
+    assert_eq!(streamed, "那就先安静待着。");
+}

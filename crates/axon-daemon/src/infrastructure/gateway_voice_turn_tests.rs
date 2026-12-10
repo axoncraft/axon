@@ -349,3 +349,26 @@ fn thinking_with_zero_audio_bytes_cancel_clears_to_listening() {
     assert_eq!(voice.phase(), TurnPhase::Listening);
     assert_eq!(voice.epoch(), 0);
 }
+
+#[test]
+fn action_tag_never_reaches_tts_speak_frames() {
+    // 模型会把语料里的 `[giggles]` 当口播描述输出。`on_assistant_delta` 的产出会
+    // 原样进入 `TtsCommand::Speak` 并由 `session.send_text` 发给云端，因此这里必须
+    // 已经是干净文本，本用例把「会不会传给云厂商」钉死在链路入口这一层。
+    let mut voice = voice();
+    voice.submitted("interaction-tag");
+    let frames = voice.on_assistant_delta("[giggles] 那就先安静待着，渴了或者有事喊我一声就行。");
+    let spoken = frames
+        .iter()
+        .map(|frame| frame.text.as_str())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        !spoken.to_ascii_lowercase().contains("giggles"),
+        "动作标签不得进入 TTS 朗读稿：{spoken}"
+    );
+    assert!(
+        spoken.contains("那就先安静待着"),
+        "正文必须完整保留：{spoken}"
+    );
+}

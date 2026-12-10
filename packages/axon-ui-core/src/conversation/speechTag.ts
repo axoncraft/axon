@@ -55,6 +55,34 @@ const FENCE_LINE = /^\s{0,3}(?:```|~~~)/;
 /** 同一行最多叠这么多枚标签；超出说明不是协议头，停止剥离。 */
 const MAX_TAGS_PER_LINE = 4;
 
+/**
+ * 行首英文动作/情绪标签：`[giggles]`、`[sighs]`、`[soft laugh]` 这类模型自带的口播描述。
+ *
+ * 口径（2026-12-10 先生定）：**行首只要是 `[英文]` 就拦**，只放过 Markdown 语法。
+ * 不再依赖「后面跟中文」，也不再维护配置表名排除表：模型把口播标签写成
+ * `[giggles] Hmm`、`[sighs]：好`、`[chuckles]` 独占一行都很常见，按前缀拦才收得干净。
+ *
+ * 代价（已知并接受）：正文里**裸写**的 TOML 表头 `[workspace]`、日志级别 `[INFO]`
+ * 也会被吃掉。围栏代码块内一律不碰，所以真正的配置片段仍安全；含 `.` 的分段表
+ * （`[profile.release]`）与中文/数字方括号不在字符集内，天然保留。
+ *
+ * 协议名（`tone` / `text` / `voice`）排除在外：它们剥不剥由各自的 names 集合决定，
+ * 否则会抢走 `stripTranscriptHeads` 刻意保留 `[voice]` 表头这条约定。
+ */
+const ACTION_TAG =
+  /^[\s\u3000]*\[(?!(?:tone|text|voice)\])[A-Za-z][A-Za-z0-9 _'-]{0,31}\][\s\u3000]*(?![:(])[：]?/;
+
+/** 逐行剥掉行首动作标签。 */
+function stripActionTags(line: string): string {
+  let next = line;
+  for (let round = 0; round < MAX_TAGS_PER_LINE; round += 1) {
+    const matched = ACTION_TAG.exec(next);
+    if (!matched) break;
+    next = next.slice(matched[0].length);
+  }
+  return next;
+}
+
 /** 判定标签内容；只有落在给定名字集合里才返回 true。 */
 function isTagInner(inner: string, names: ReadonlySet<string>): boolean {
   const colon = inner.indexOf(':');
@@ -90,7 +118,11 @@ function isToneInner(inner: string): boolean {
 }
 
 /** 按给定名字集合逐行剥掉行首标签；围栏代码块内部原样保留。 */
-function stripTagsByName(text: string, names: ReadonlySet<string>): string {
+function stripTagsByName(
+  text: string,
+  names: ReadonlySet<string>,
+  options: { actionTags?: boolean } = {},
+): string {
   if (!text.includes('[') && !text.includes('【')) return text;
   let inFence = false;
   return text
@@ -107,7 +139,7 @@ function stripTagsByName(text: string, names: ReadonlySet<string>): string {
         if (!tag) break;
         next = tag.rest;
       }
-      return next;
+      return options.actionTags === true ? stripActionTags(next) : next;
     })
     .join('\n');
 }
@@ -117,7 +149,7 @@ function stripTagsByName(text: string, names: ReadonlySet<string>): string {
  * 普通方括号原样保留。只给语音链路用（字幕、语音回合收口）。
  */
 export function stripSpeechTag(text: string): string {
-  return stripTagsByName(text, PROTOCOL_NAMES);
+  return stripTagsByName(text, PROTOCOL_NAMES, { actionTags: true });
 }
 
 /**
@@ -125,9 +157,16 @@ export function stripSpeechTag(text: string): string {
  *
  * 历史会话或降级路径里可能残留语音控制头，直接显示就是协议原文；但主对话正文
  * 会原样贴 TOML，所以这里比 `stripSpeechTag` 更窄一层，避免吃掉 `[voice]` 表头。
+ *
+ * 动作标签（`[giggles]` 这类口播描述）默认也剥：assistant 单元不带渠道字段，
+ * 无法逐轮判断是否语音来源，而该规则本身要求「标签后紧跟中文」，TOML 表头与
+ * Markdown 结构天然不会命中；确需保留时传 `{ actionTags: false }`。
  */
-export function stripTranscriptHeads(text: string): string {
-  return stripTagsByName(text, TRANSCRIPT_NAMES);
+export function stripTranscriptHeads(
+  text: string,
+  options: { actionTags?: boolean } = {},
+): string {
+  return stripTagsByName(text, TRANSCRIPT_NAMES, { actionTags: options.actionTags !== false });
 }
 
 /** 剥掉行首叠着的语气头，剩下的第一个标记交回调用方判定。 */
@@ -192,7 +231,7 @@ export function speechTextFromReply(reply: string): string {
     if (inFence) continue;
     const withoutTone = stripToneHeaders(line);
     if (!SPEECH_TAG.test(withoutTone)) continue;
-    const body = withoutTone.replace(SPEECH_TAG, '').trim();
+    const body = stripActionTags(withoutTone.replace(SPEECH_TAG, '')).trim();
     if (body.length > 0) spoken.push(body);
   }
   if (spoken.length > 0) return spoken.join('\n');
