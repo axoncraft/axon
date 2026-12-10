@@ -152,6 +152,7 @@ fn repair(
             session: session.map(str::to_owned),
             reorder,
             attribute,
+            repack: false,
             dry_run: false,
             apply,
         },
@@ -509,4 +510,103 @@ fn attribute_skips_session_level_events() {
         .find(|item| item["sessionId"] == child.as_str())
         .expect("子会话结论");
     assert_eq!(entry["unattributedFrames"], 1, "只有 wire_event 算无归属");
+}
+
+/// 跑一次碎片重排命令。
+fn repair_repack(
+    fixture: &Fixture,
+    session: Option<&str>,
+    apply: bool,
+) -> (crate::CliRunResult, serde_json::Value) {
+    let result = run_session_repair(
+        OutputFormat::Json,
+        &fixture.config_path,
+        &SessionRepairCommand {
+            session: session.map(str::to_owned),
+            reorder: false,
+            attribute: false,
+            repack: true,
+            dry_run: false,
+            apply,
+        },
+    );
+    let body = serde_json::from_str(&result.stdout).unwrap_or_else(|_| {
+        panic!(
+            "碎片重排回执应为 JSON：stdout={} stderr={}",
+            result.stdout, result.stderr
+        )
+    });
+    (result, body)
+}
+
+#[test]
+fn repack_dry_run_flags_a_legacy_log_without_an_index_and_keeps_it_untouched() {
+    let fixture = fixture();
+    let session = DaemonSessionId::new(FIELD_SESSION.to_owned()).expect("合法会话标识");
+    let log = fixture.store.event_log(&session);
+    // 每个批次只放一条同交互小记录：这正是旧版「一条事件一个 zstd 帧」的形态。
+    // 夹具不写 `.idx`，因此这里同时覆盖「索引缺失的老日志也要能判定与重排」这一档。
+    let interaction = "01M8TINYFRAMECASE0000000001";
+    let batches: Vec<Vec<RuntimeEventRecord>> = (0..80_u64)
+        .map(|index| {
+            let mut record = wire_event(index + 1, 2_000 + index);
+            record.interaction_id = Some(interaction.to_owned());
+            vec![record]
+        })
+        .collect();
+    write_log(&log, &batches);
+    let before = std::fs::read(log.path()).expect("读原日志");
+
+    let (result, body) = repair_repack(&fixture, Some(FIELD_SESSION), false);
+
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    assert_eq!(body["status"], "repair_dry_run");
+    assert_eq!(body["mode"], "repack");
+    assert_eq!(body["dryRun"], true);
+    assert_eq!(body["scannedSessions"], 1);
+    assert_eq!(
+        body["repackableSessions"], 1,
+        "索引缺失时必须按「值得重排」处理，否则这类老日志永远轮不到"
+    );
+    assert_eq!(body["repackedSessions"], 0);
+    assert_eq!(body["reclaimedBytes"], 0);
+    let session_report = &body["sessions"][0];
+    assert_eq!(session_report["sessionId"], FIELD_SESSION);
+    assert_eq!(session_report["verdict"], "would_repack");
+    assert_eq!(
+        session_report["framesBefore"],
+        serde_json::Value::Null,
+        "没有新鲜索引时帧数未知，报告必须如实留空"
+    );
+    assert_eq!(session_report["framesAfter"], serde_json::Value::Null);
+    assert_eq!(session_report["bytesAfter"], serde_json::Value::Null);
+    assert_eq!(session_report["backfilledTurns"], 0);
+    assert_eq!(
+        std::fs::read(log.path()).expect("复读原日志"),
+        before,
+        "dry-run 不得改动日志"
+    );
+}
+
+#[test]
+fn repack_rejects_being_combined_with_other_modes() {
+    let fixture = fixture();
+    let result = run_session_repair(
+        OutputFormat::Json,
+        &fixture.config_path,
+        &SessionRepairCommand {
+            session: None,
+            reorder: true,
+            attribute: false,
+            repack: true,
+            dry_run: false,
+            apply: false,
+        },
+    );
+    assert_ne!(result.exit_code, 0);
+    assert!(
+        result.stderr.contains("一次只能选一个"),
+        "组合校验必须点名互斥：{}",
+        result.stderr
+    );
 }

@@ -5,12 +5,14 @@
 
 use serde::Serialize;
 
-/// 一次修复的报告：两条子能力二选一。
+/// 一次修复的报告：三条子能力三选一。
 pub(super) enum RepairReport {
     /// 序号重排。
     Reorder(Box<ReorderReport>),
     /// 归属回填。
     Attribute(Box<AttributeReport>),
+    /// 碎片重排。
+    Repack(Box<RepackReport>),
 }
 
 impl RepairReport {
@@ -19,6 +21,7 @@ impl RepairReport {
         match self {
             Self::Reorder(report) => report.sessions.iter().any(|item| item.error.is_some()),
             Self::Attribute(report) => report.sessions.iter().any(|item| item.error.is_some()),
+            Self::Repack(report) => report.sessions.iter().any(|item| item.error.is_some()),
         }
     }
 
@@ -27,6 +30,7 @@ impl RepairReport {
         let serialized = match self {
             Self::Reorder(report) => serde_json::to_string(report),
             Self::Attribute(report) => serde_json::to_string(report),
+            Self::Repack(report) => serde_json::to_string(report),
         };
         serialized
             .map(|line| format!("{line}\n"))
@@ -38,6 +42,7 @@ impl RepairReport {
         match self {
             Self::Reorder(report) => report.to_text(),
             Self::Attribute(report) => report.to_text(),
+            Self::Repack(report) => report.to_text(),
         }
     }
 }
@@ -160,6 +165,60 @@ pub(super) struct AttributeSessionReport {
     pub(super) error: Option<String>,
 }
 
+/// 碎片重排报告。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RepackReport {
+    /// 结论：`repair_dry_run` / `repair_applied` / `repair_failed`。
+    pub(super) status: &'static str,
+    /// 子能力名。
+    pub(super) mode: &'static str,
+    /// 是否只出清单。
+    pub(super) dry_run: bool,
+    /// 事件目录。
+    pub(super) events_root: String,
+    /// 扫过的会话日志数。
+    pub(super) scanned_sessions: usize,
+    /// 判定值得重排的会话数（索引缺失时按值得处理计）。
+    pub(super) repackable_sessions: usize,
+    /// 实际完成重排的会话数。
+    pub(super) repacked_sessions: usize,
+    /// 日志侧净回收字节数合计。
+    pub(super) reclaimed_bytes: u64,
+    /// 回填事件序号边界的 `turn_activity` 行数合计。
+    pub(super) backfilled_turns: usize,
+    /// 逐会话结论。
+    pub(super) sessions: Vec<RepackSessionReport>,
+    /// 扫描过程中的告警。
+    pub(super) warnings: Vec<String>,
+}
+
+/// 单个会话的重排结论。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RepackSessionReport {
+    /// 会话标识。
+    pub(super) session_id: String,
+    /// 事件日志路径：重排就地替换这个文件。
+    pub(super) log_path: String,
+    /// 重排前的物理数据帧数；索引缺失或过期时为空。
+    pub(super) frames_before: Option<usize>,
+    /// 重排后的物理数据帧数；未执行时为空。
+    pub(super) frames_after: Option<usize>,
+    /// 重排前的日志字节数。
+    pub(super) bytes_before: u64,
+    /// 重排后的日志字节数；未执行时为空。
+    pub(super) bytes_after: Option<u64>,
+    /// 本次回填边界的轮次数。
+    pub(super) backfilled_turns: usize,
+    /// 判定：`clean` / `would_repack` / `repacked` / `skipped` / `failed`。
+    pub(super) verdict: &'static str,
+    /// 备份文件路径；未执行重排时为空。
+    pub(super) backup_path: Option<String>,
+    /// 本会话失败原因；成功或 dry-run 时为空。
+    pub(super) error: Option<String>,
+}
+
 /// 报告结论：dry-run 只出清单，执行态按是否出现失败分档。
 pub(super) fn report_status(dry_run: bool, failed: bool) -> &'static str {
     if failed {
@@ -225,6 +284,72 @@ impl ReorderReport {
                 "  - repaired: {}\n",
                 if session.repaired { "true" } else { "false" }
             ));
+            if let Some(error) = &session.error {
+                output.push_str(&format!("  - error: {error}\n"));
+            }
+        }
+        for warning in &self.warnings {
+            output.push_str(&format!("- warning: {warning}\n"));
+        }
+        output
+    }
+}
+
+impl RepackReport {
+    /// 文本通道：逐会话给出判定与帧数/字节的变化。
+    fn to_text(&self) -> String {
+        let mut output = format!(
+            "Axon debug session repair --repack: {}{}\n",
+            self.status,
+            if self.dry_run {
+                "（dry-run，未写任何文件）"
+            } else {
+                "（已执行重排）"
+            }
+        );
+        output.push_str(&format!("- events_root: {}\n", self.events_root));
+        output.push_str(&format!(
+            "- scanned_sessions: {} repackable_sessions: {} repacked_sessions: {}\n",
+            self.scanned_sessions, self.repackable_sessions, self.repacked_sessions
+        ));
+        output.push_str(&format!(
+            "- reclaimed_bytes: {} backfilled_turns: {}\n",
+            self.reclaimed_bytes, self.backfilled_turns
+        ));
+        if self.sessions.is_empty() {
+            output.push_str("- 没有可扫描的事件日志\n");
+        }
+        for session in &self.sessions {
+            output.push_str(&format!(
+                "- session {}: verdict={}\n",
+                session.session_id, session.verdict
+            ));
+            output.push_str(&format!("  - 目标日志: {}\n", session.log_path));
+            output.push_str(&format!(
+                "  - frames: {}{}\n",
+                session
+                    .frames_before
+                    .map_or_else(|| "索引不可用".to_owned(), |value| value.to_string()),
+                session
+                    .frames_after
+                    .map_or_else(String::new, |value| format!(" -> {value}"))
+            ));
+            output.push_str(&format!(
+                "  - bytes: {}{}\n",
+                session.bytes_before,
+                session
+                    .bytes_after
+                    .map_or_else(String::new, |value| format!(" -> {value}"))
+            ));
+            if session.backfilled_turns > 0 {
+                output.push_str(&format!(
+                    "  - backfilled_turns: {}\n",
+                    session.backfilled_turns
+                ));
+            }
+            if let Some(backup) = &session.backup_path {
+                output.push_str(&format!("  - 备份文件: {backup}\n"));
+            }
             if let Some(error) = &session.error {
                 output.push_str(&format!("  - error: {error}\n"));
             }

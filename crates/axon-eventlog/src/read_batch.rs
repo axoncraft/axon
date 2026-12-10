@@ -19,8 +19,12 @@ use crate::record::RuntimeEventRecord;
 
 /// 合并读盘时允许跳过的最大帧间隙（64 KiB）：间隙小于该值时整块一次读出比两次 seek 更快。
 const MAX_COALESCE_GAP_BYTES: usize = 64 * 1024;
-/// 单次连续读盘的字节上限（2 MiB）：避免早停扫描预读过多无用字节。
-const MAX_COALESCE_READ_BYTES: usize = 2 * 1024 * 1024;
+/// 单次连续读盘的字节上限（512 KiB）。
+///
+/// 两个约束一起定这个值：一是早停扫描（拿到 limit 条就停）只为第一帧付块内预读的代价，
+/// 块越小浪费越少；二是线程局部的读缓冲按此上限常驻，块越小常驻内存越小。超过它的大扫描
+/// 只是多几次连续读，系统调用次数仍在个位数到十几量级。
+const MAX_COALESCE_READ_BYTES: usize = 512 * 1024;
 /// 单次解压步进输出块大小（64 KiB）。
 const DECODE_CHUNK_BYTES: usize = 64 * 1024;
 /// 尾窗压缩扫描的原始记录上限：足以单趟覆盖历史 1.4 万帧冗余 `usageUpdate` 轮次，

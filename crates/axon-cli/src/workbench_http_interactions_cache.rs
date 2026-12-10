@@ -20,6 +20,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use super::runtime_store;
 
@@ -33,6 +34,10 @@ const MAX_SESSIONS_PER_ROOT: usize = 64;
 const MAX_ENTRIES: usize = 256;
 /// 缓存载荷总字节上限；单页载荷正常在几百 KB 量级。
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// 跟随者等待领导者的上限（5 秒）：超时后自行构建，避免领导者被外部因素拖住时同键请求
+/// 一起挂起（槽位只在交付或 panic 时才清理，没有自愈路径）。
+const SINGLEFLIGHT_FOLLOW_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 一条缓存键：数据根、会话、事件水位、交互条数、投影与派生表的更新时间、
 /// 页大小、翻页档与是否内联最新一轮尾页。
@@ -106,19 +111,29 @@ impl FlightSlot {
         self.ready.notify_all();
     }
 
-    fn wait(&self) -> Result<Arc<Vec<u8>>, String> {
+    /// 等候领导者交付结果；超过 `timeout` 时返回 `None`，由调用方自行构建。
+    ///
+    /// 超时方绝不接管在途槽位、也不发布结果：那个槽位仍属于领导者，混入第二份构建结果
+    /// 会让同键的其它等待者拿到与领导者不一致的版本。
+    fn wait_for(&self, timeout: Duration) -> Option<Result<Arc<Vec<u8>>, String>> {
+        let deadline = Instant::now() + timeout;
         let mut guard = self
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if let Some(outcome) = guard.as_ref() {
-                return outcome.clone();
+                return Some(outcome.clone());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
             }
             guard = self
                 .ready
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
     }
 }
@@ -164,6 +179,18 @@ fn run_singleflight<F>(key: SingleflightKey, work: F) -> Result<Arc<Vec<u8>>, St
 where
     F: FnOnce() -> Result<Arc<Vec<u8>>, String>,
 {
+    run_singleflight_with_timeout(key, SINGLEFLIGHT_FOLLOW_TIMEOUT, work)
+}
+
+/// 带等待上限的合流实现；上限做成参数是为了让单测能把窗口压到毫秒级。
+fn run_singleflight_with_timeout<F>(
+    key: SingleflightKey,
+    follow_timeout: Duration,
+    work: F,
+) -> Result<Arc<Vec<u8>>, String>
+where
+    F: FnOnce() -> Result<Arc<Vec<u8>>, String>,
+{
     let (slot, is_leader) = {
         let mut map = IN_FLIGHT
             .lock()
@@ -177,7 +204,11 @@ where
         }
     };
     if !is_leader {
-        return slot.wait();
+        if let Some(outcome) = slot.wait_for(follow_timeout) {
+            return outcome;
+        }
+        // 领导者超出等待窗口仍未交付：自行构建，不改在途槽位。
+        return work();
     }
     let mut guard = FlightGuard {
         key: key.clone(),
@@ -660,3 +691,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "workbench_http_interactions_singleflight_tests.rs"]
+mod singleflight_tests;

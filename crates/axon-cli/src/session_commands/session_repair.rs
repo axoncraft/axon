@@ -39,6 +39,9 @@ use super::session_repair_report::{
     RepairReport, report_status,
 };
 
+#[path = "session_repair_repack.rs"]
+mod repack;
+
 /// 派发 join 的扫描上限：与网关历史页同一口径，一页足够判断归属是否唯一。
 const DISPATCH_JOIN_SCAN_LIMIT: u32 = 256;
 /// 单条会话最多点名多少处证据；超出只计数不再展开，避免报告体量失控。
@@ -60,6 +63,9 @@ pub struct SessionRepairCommand {
     /// 归属回填（INV-4 存量入口）：按派发 join 给子代理会话的无归属帧补写归属。
     #[arg(long)]
     pub attribute: bool,
+    /// 碎片重排（T9 存量入口）：折叠冗余用量帧、按交互重新分帧、补写逐轮事件边界。
+    #[arg(long)]
+    pub repack: bool,
     /// 只出清单，不写任何文件（默认行为）；与 --apply 互斥。
     #[arg(long)]
     pub dry_run: bool,
@@ -75,6 +81,8 @@ enum RepairMode {
     Reorder,
     /// 归属回填。
     Attribute,
+    /// 碎片重排。
+    Repack,
 }
 
 impl RepairMode {
@@ -82,6 +90,7 @@ impl RepairMode {
         match self {
             Self::Reorder => "reorder",
             Self::Attribute => "attribute",
+            Self::Repack => "repack",
         }
     }
 }
@@ -156,22 +165,35 @@ fn build_report(
             .map(Box::new)
             .map(RepairReport::Attribute)
             .map_err(|message| format!("归属回填无法执行：{message}")),
+        RepairMode::Repack => repack::repack_report(store, session, dry_run)
+            .map(Box::new)
+            .map(RepairReport::Repack)
+            .map_err(|message| format!("碎片重排无法执行：{message}")),
     }
 }
 
 /// 校验参数组合：一次只跑一条子能力，且 dry-run 与 apply 互斥。
 fn resolve_mode(command: &SessionRepairCommand) -> Result<RepairMode, String> {
-    let mode = match (command.reorder, command.attribute) {
-        (true, true) => {
+    let selected: Vec<RepairMode> = [
+        (command.reorder, RepairMode::Reorder),
+        (command.attribute, RepairMode::Attribute),
+        (command.repack, RepairMode::Repack),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| *flag)
+    .map(|(_, mode)| mode)
+    .collect();
+    let mode = match selected.as_slice() {
+        [mode] => *mode,
+        [] => {
             return Err(
-                "--reorder 与 --attribute 一次只能选一个：先重排序号，再回填归属".to_owned(),
+                "需要指定 --reorder、--attribute 或 --repack；默认 dry-run 只出清单，加 --apply 才写文件"
+                    .to_owned(),
             );
         }
-        (true, false) => RepairMode::Reorder,
-        (false, true) => RepairMode::Attribute,
-        (false, false) => {
+        _ => {
             return Err(
-                "需要指定 --reorder 或 --attribute；默认 dry-run 只出清单，加 --apply 才写文件"
+                "--reorder、--attribute 与 --repack 一次只能选一个：先重排序号，再回填归属，最后重排碎片"
                     .to_owned(),
             );
         }

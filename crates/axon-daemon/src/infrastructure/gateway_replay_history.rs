@@ -220,6 +220,14 @@ where
         let skip = compacted.len().saturating_sub(limit);
         let mut missing_archives = 0_usize;
         let mut first_missing_sequence = None;
+        // 被窗口截掉的前缀里若也有占位帧，同样要计数：它们虽然不返回，但「这一轮的部分
+        // 过程已被回收」这一事实必须照实告知客户端，否则界面会漏掉那句说明。
+        for event in compacted.iter().take(skip) {
+            if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
+                missing_archives += 1;
+                first_missing_sequence.get_or_insert(event.sequence);
+            }
+        }
         let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
         for event in compacted.into_iter().skip(skip) {
             if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
