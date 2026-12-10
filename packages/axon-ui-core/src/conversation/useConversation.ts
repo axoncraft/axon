@@ -21,6 +21,8 @@ import {
 import { SESSION_TURNS_PREFIX } from './sessionTurns';
 import { useSessionNotifications } from './useSessionNotifications';
 import { useStreamFrames } from './useStreamFrames';
+import { useSubscriptionLedger } from './useSubscriptionLedger';
+import { conversationSubscriptionKey } from './subscriptionOrder';
 import { useTurnHeadRefresh } from './useTurnHeadRefresh';
 import type { SessionEffectiveModel } from './viewConfig';
 import { normalizeTarget } from './targets';
@@ -171,19 +173,16 @@ export function useConversation(
   /** 归约器当前轮次快照；提交时需要判断是否处于运行中，但不能因此改变回调身份。 */
   const turnsRef = useRef(state.turns);
   turnsRef.current = state.turns;
-  /**
-   * 本控制器当前持有订阅的**全部**订阅标识。
-   *
-   * 帧过滤的判据只能是这个集合：历史回放按 Interaction 订阅，与车道标识、与选中的
-   * interactionId 都不同。集合内的增删与真正的订阅/取消订阅一一对应。
-   */
-  const subscribedIdsRef = useRef<Set<string>>(new Set());
-  const rememberSubscribed = useCallback((subscribeId: string) => {
-    subscribedIdsRef.current.add(subscribeId);
-  }, []);
-  const rememberUnsubscribed = useCallback((subscribeId: string) => {
-    subscribedIdsRef.current.delete(subscribeId);
-  }, []);
+  /** 订阅台账：持有哪些订阅、何时释放，以及「同一 id 退订先于订阅」。 */
+  const {
+    subscribedIdsRef,
+    rememberSubscribed,
+    rememberUnsubscribed,
+    isSubscribed,
+    releaseAllSubscriptions,
+    awaitPendingRelease,
+    beginTarget,
+  } = useSubscriptionLedger();
   /** 当前会话标识（历史索引键）；首屏为空。子代理详情另给会话键，不能拿交互标识兼任。 */
   const pagingSessionId = target?.interactionId ?? null;
 
@@ -199,11 +198,14 @@ export function useConversation(
     async (interactionId: string, cursor: string | null) => {
       const workspace = targetRef.current?.workspaceId ?? null;
       if (workspace === null) return;
-      rememberSubscribed(`interaction:${interactionId}`);
+      const subscribeId = `interaction:${interactionId}`;
+      rememberSubscribed(subscribeId);
       watchedRef.current = interactionId;
+      // 同一订阅标识可能刚被退订：先等它落地，迟到的退订会把这次订阅删掉。
+      await awaitPendingRelease(subscribeId);
       await ipc.conversationWatch(workspace, interactionId, cursor);
     },
-    [rememberSubscribed],
+    [awaitPendingRelease, rememberSubscribed],
   );
   /*
    * 分页与展开：一页历史整页回放后一次性接进正文（见 useSessionPaging）。
@@ -233,16 +235,10 @@ export function useConversation(
     void paging.appendSession();
   }, [paging]);
 
-  /** 释放本控制器当前持有的全部订阅；返回的 Promise 在退订送达后落地（失败不阻断）。 */
-  const releaseAllSubscriptions = useCallback(async () => {
-    const subscribeIds = [...subscribedIdsRef.current];
-    subscribedIdsRef.current.clear();
-    await Promise.all(subscribeIds.map(ipc.conversationUnsubscribe)).catch(() => undefined);
-  }, []);
-
   // 会话通知只建立一次订阅；整屏替换后由 useStreamFrames 本地重播已缓冲的通知帧。
   const { subscribe: subscribeSessionNotifications } = useSessionNotifications({
     rememberSubscribed,
+    awaitPendingRelease,
   });
 
   /**
@@ -274,7 +270,7 @@ export function useConversation(
     workspaceId,
     generationRef,
     dispatch,
-    isSubscribed: (subscribeId) => subscribedIdsRef.current.has(subscribeId),
+    isSubscribed,
     handleTurnHeadFrame,
     forgetSubscription: rememberUnsubscribed,
     watchedRef,
@@ -327,7 +323,11 @@ export function useConversation(
     setReplaying(true);
     watchedRef.current = null;
     resetFrames();
-    subscribedIdsRef.current = new Set();
+    /*
+     * 先声明订阅目标：同一目标只是依赖身份变了就保留订阅（不建 WS、不制造竞态窗口），
+     * 目标真变了才释放全部。
+     */
+    beginTarget(conversationSubscriptionKey(workspaceId, targetRef.current));
     dispatch({ type: 'connecting' });
     setSubmitError(null);
     setSessionReadyId(null);
@@ -370,7 +370,10 @@ export function useConversation(
      */
     const turnsId = `${SESSION_TURNS_PREFIX}${sessionId}`;
     rememberSubscribed(turnsId);
-    void ipc.conversationWatchTurns(workspaceId, sessionId).catch(() => undefined);
+    // 与通知同理：同 id 若刚退订，先等它落地再订阅，避免迟到的退订把新订阅删掉。
+    void awaitPendingRelease(turnsId)
+      .then(() => ipc.conversationWatchTurns(workspaceId, sessionId))
+      .catch(() => undefined);
     // 通知与轮次头一起建立：卡片是会话级事实，重开会话由这条订阅的首帧补历史。
     subscribeSessionNotifications(workspaceId, sessionId);
     let cancelled = false;
@@ -397,13 +400,15 @@ export function useConversation(
       cancelled = true;
       // 轮次头的定时器属于这一代目标：切走后不再触发过期动作。
       clearTurnHeadTimers();
-      // 实时续聊的订阅也属于当前视图，离开时全部释放，重新进入才能从头回放。
-      void releaseAllSubscriptions();
+      /*
+       * 订阅不在这里释放：目标是否真换了由 `beginTarget` 判定，卸载由台账收尾。
+       */
     };
   }, [
     dispatch,
     paging.openSession,
-    releaseAllSubscriptions,
+    beginTarget,
+    awaitPendingRelease,
     rememberSubscribed,
     subscribeSessionNotifications,
     replayBufferedNotifications,
