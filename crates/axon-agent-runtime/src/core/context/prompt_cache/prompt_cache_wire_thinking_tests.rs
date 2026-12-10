@@ -17,8 +17,8 @@ fn prompt_cache_wire_projects_anthropic_thinking_without_cache_control() {
         ),
         supports_vision: true,
         messages: vec![
-            AgentModelMessage::text("assistant", "内部思考不应作为 text 回放")
-                .with_anthropic_thinking_blocks(vec![
+            AgentModelMessage::text("assistant", "对外可见的答复").with_anthropic_thinking_blocks(
+                vec![
                     AnthropicThinkingBlockMetadata {
                         block_type: "thinking".to_owned(),
                         thinking: Some("long deliberation".to_owned()),
@@ -31,7 +31,8 @@ fn prompt_cache_wire_projects_anthropic_thinking_without_cache_control() {
                         data: Some("encrypted-thinking".to_owned()),
                         signature: None,
                     },
-                ]),
+                ],
+            ),
         ]
         .into(),
         model_tools: Vec::new(),
@@ -44,22 +45,21 @@ fn prompt_cache_wire_projects_anthropic_thinking_without_cache_control() {
     assert_eq!(blocks[0]["type"], "thinking");
     assert_eq!(blocks[0]["thinking"], "long deliberation");
     assert_eq!(blocks[0]["signature"], "sig-thinking");
+    assert!(blocks[0].get("cache_control").is_none());
     assert_eq!(blocks[1]["type"], "redacted_thinking");
     assert_eq!(blocks[1]["data"], "encrypted-thinking");
-    assert!(
-        blocks
-            .iter()
-            .all(|block| block.get("cache_control").is_none())
+    assert!(blocks[1].get("cache_control").is_none());
+    // 推理块不接受 cache_control，但正文不能被推理块挤掉：断点落在正文块上。
+    assert_eq!(blocks[2]["type"], "text");
+    assert_eq!(blocks[2]["text"], "对外可见的答复");
+    assert_eq!(
+        blocks[2]["cache_control"]["type"],
+        crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
     );
     assert!(
-        !plan
-            .applied_hints
+        plan.applied_hints
             .contains(&PromptCacheHintTarget::RecentMessageTail)
     );
-    assert!(has_reason(
-        &plan.reasons,
-        PROMPT_CACHE_WIRE_REASON_TAIL_UNCACHEABLE
-    ));
 }
 
 #[test]

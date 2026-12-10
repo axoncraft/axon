@@ -209,3 +209,32 @@ fn call_message(call_id: &str) -> AgentModelMessage {
 fn result_message(call_id: &str, output: &str, success: bool) -> AgentModelMessage {
     AgentModelMessage::tool_result(call_id, output, success)
 }
+
+/// 同一份历史两次独立标注必须逐字节相同。
+///
+/// 标注是每轮 provider 请求都会做的瞬时投影：窗口身份或序号里只要有一个随机/易变成分，
+/// 同一份历史在相邻两轮就会得到不同字节，前缀缓存直接作废。
+#[test]
+fn annotation_is_byte_stable_across_rebuilds() {
+    let mut messages = vec![AgentModelMessage::text("system", "系统指令")];
+    for step in 0..12 {
+        messages.push(AgentModelMessage::text("user", format!("第 {step} 步请求")));
+        messages.push(AgentModelMessage::text("tool", format!("第 {step} 步输出")));
+    }
+    let annotate = || {
+        crate::annotate_history_item_ids(
+            &crate::AgentModelHistorySnapshot::from(messages.clone())
+                .with_history_window_id(Some(crate::window_rollover::DEFAULT_WINDOW_ID.to_owned())),
+            false,
+        )
+    };
+
+    let first = serde_json::to_string(annotate().as_slice()).expect("序列化标注历史");
+    let second = serde_json::to_string(annotate().as_slice()).expect("序列化标注历史");
+
+    assert_eq!(first, second, "两次独立标注必须逐字节一致");
+    assert!(
+        first.contains("[id: window_0:1]"),
+        "标注必须使用确定性窗口 ID：{first}"
+    );
+}

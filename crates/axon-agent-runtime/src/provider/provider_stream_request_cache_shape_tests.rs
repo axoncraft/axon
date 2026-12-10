@@ -218,11 +218,12 @@ fn provider_cache_shape_is_equivalent_across_dynamic_entry_variants() {
 
 #[test]
 fn provider_cache_shape_stays_append_only_when_injected_context_is_replayed() {
-    // Anthropic 的滚动 tail 断点会按轮改写上一条消息的 cache_control 标记，字节哈希形状
-    // 因此记为前缀变化；该标记不进入 token 内容，不改变 Anthropic 的前缀缓存命中。
+    // Anthropic 的滚动 tail 断点会按轮改写上一条消息的 cache_control 标记；断点位置在形状
+    // 计算前已被剥离，因此三种协议都必须判定为纯追加。
     for protocol in [
         ProviderStreamProtocol::OpenAiResponses,
         ProviderStreamProtocol::OpenAiCompatible,
+        ProviderStreamProtocol::AnthropicMessages,
     ] {
         let head = [
             AgentModelMessage::context("system", "SYSTEM"),

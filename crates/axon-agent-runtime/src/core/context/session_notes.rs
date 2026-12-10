@@ -20,6 +20,7 @@ use axon_domain::{AxonError, AxonResult};
 use serde::{Deserialize, Serialize};
 
 use crate::token_estimator::estimated_text_tokens;
+use crate::window_rollover::DEFAULT_WINDOW_ID;
 
 /// 会话战术笔记持久化文件名。
 pub const SESSION_NOTES_FILE_NAME: &str = "session_notes.json";
@@ -110,9 +111,13 @@ pub struct SessionNotes {
 
 impl SessionNotes {
     /// 基于目标锚点创建空便签。
+    ///
+    /// 初始窗口 ID 必须是确定值：它决定 provider 可见历史尾部 `[id: <window>:<ordinal>]`
+    /// 标记的字节形状。若这里用随机 ID，会话中途第一次写便签会让全部历史标记从无到有
+    /// 突变为一个随机串，整段前缀当场击穿。
     #[must_use]
     pub fn new(goal_anchor: GoalAnchor, now_ms: i64) -> Self {
-        let initial_window_id = uuid::Uuid::new_v4().to_string();
+        let initial_window_id = DEFAULT_WINDOW_ID.to_owned();
         Self {
             schema_version: SESSION_NOTES_SCHEMA_VERSION,
             goal_anchor,

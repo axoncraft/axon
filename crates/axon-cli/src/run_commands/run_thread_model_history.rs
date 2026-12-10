@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use axon_agent_runtime::{
-    AgentModelLocalFileRef, AgentModelLocalImageRef, AgentModelMessage, AgentRunToolOutputPolicy,
-    AgentRunToolResultReceipt, ProviderToolCall, agent_run_tool_calls_message,
-    agent_run_tool_result_messages,
+    AgentModelLocalFileRef, AgentModelLocalImageRef, AgentModelMessage, AgentModelMessageKind,
+    AgentModelMessageSource, AgentRunToolOutputPolicy, AgentRunToolResultReceipt, ProviderToolCall,
+    agent_run_tool_calls_message, agent_run_tool_result_messages,
 };
 use axon_session::{
     ThreadCompaction, ThreadDetail, ThreadHistoryFileRef, ThreadHistoryImageRef, ThreadHistoryItem,
@@ -142,20 +142,54 @@ fn collect_turn_model_messages<'a>(
     messages
 }
 
-/// 丢弃续接部分里与已装配历史末条 user 重复的那一条。
+/// 丢弃续接部分里与已装配历史尾部重复的那一段。
 ///
-/// 只比较纯文本 user 内容：多模态、空内容或与末条不同的提问一律不动，宁可保留一次
-/// 重复也不误删用户输入。
+/// 换窗可能发生在多步 turn 中途：那一轮的注入块与 user 消息已经进了交接摘要的尾部，
+/// 而换窗那轮自己仍留在窗口里，重新投影就会把同一段再发一遍。判重分两档：
+///
+/// 1. 首条 user 之前带运行时注入块时，要求「注入块 + user」整段与已装配历史尾部逐字节
+///    一致才整段剔除。注入块按轮重放、时间戳每次都会变，先按整段比对可避免误删新注入。
+/// 2. 没有前导注入块时沿用原有保守口径：只比较纯文本 user 内容。
+///
+/// 两种情形都不碰多模态、空内容或内容不同的提问：宁可留一次重复，也不误删用户输入。
 fn drop_repeated_leading_user(
+    previous: &[serde_json::Value],
+    recent: Vec<AgentModelMessage>,
+) -> Vec<AgentModelMessage> {
+    let Some(first_user) = recent.iter().position(|message| message.role == "user") else {
+        return recent;
+    };
+    if first_user == 0 {
+        return drop_repeated_user_text(previous, recent);
+    }
+    // 首条 user 之前只允许是运行时重放的注入块；出现真正的对话消息就保持原样。
+    if !recent[..first_user].iter().all(is_leading_injected_context) {
+        return recent;
+    }
+    let segment_len = first_user + 1;
+    if previous.len() < segment_len {
+        return recent;
+    }
+    let duplicated = recent[..segment_len]
+        .iter()
+        .zip(previous[previous.len() - segment_len..].iter())
+        .all(|(message, stored)| {
+            model_message_history_value(message).is_ok_and(|value| &value == stored)
+        });
+    if !duplicated {
+        return recent;
+    }
+    recent.into_iter().skip(segment_len).collect()
+}
+
+/// 首条消息就是 user 时的保守判定：只比较纯文本 user 内容。
+fn drop_repeated_user_text(
     previous: &[serde_json::Value],
     recent: Vec<AgentModelMessage>,
 ) -> Vec<AgentModelMessage> {
     let Some(first) = recent.first() else {
         return recent;
     };
-    if first.role != "user" {
-        return recent;
-    }
     let Ok(current) = model_message_history_value(first) else {
         return recent;
     };
@@ -176,6 +210,12 @@ fn drop_repeated_leading_user(
         return recent;
     }
     recent.into_iter().skip(1).collect()
+}
+
+/// 运行时每轮重放的注入块：随轮变化，且不属于用户输入。
+fn is_leading_injected_context(message: &AgentModelMessage) -> bool {
+    message.kind == AgentModelMessageKind::InjectedContext
+        || message.source == AgentModelMessageSource::Context
 }
 
 fn model_messages_from_turns(
@@ -222,11 +262,8 @@ fn model_messages_from_turn(turn: &Turn) -> Vec<AgentModelMessage> {
                 continue;
             };
             if batch.call_indices.is_empty() {
-                if let ThreadHistoryItem::Reasoning { content, .. } = item
-                    && !content.trim().is_empty()
-                {
-                    messages.push(AgentModelMessage::text("assistant", content));
-                }
+                // 无工具轮次的推理块不回放成 assistant 正文：轮内它从未作为正文发给
+                // Provider，重建出来就是每轮凭空多一条消息，直接击穿前缀缓存。
                 continue;
             }
             if !emitted_batches.insert(provider_turn_id) {

@@ -1,6 +1,5 @@
 use super::{
     PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL, PROMPT_CACHE_WIRE_REASON_HINT_APPLIED,
-    PROMPT_CACHE_WIRE_REASON_TAIL_UNCACHEABLE, PROMPT_CACHE_WIRE_REASON_TOOL_SCHEMA_EMPTY,
     PromptCacheAnchorInput, PromptCacheDynamicContextRef, PromptCacheHintTarget,
     PromptCacheProviderWireFormat, PromptCacheProviderWireInput, PromptCacheProviderWireRuntime,
 };
@@ -115,95 +114,6 @@ fn prompt_cache_wire_preserves_openai_reasoning_content_metadata() {
     assert_eq!(plan.openai_messages[0]["role"], "assistant");
     assert_eq!(plan.openai_messages[0]["reasoning_content"], "step-by-step");
     assert!(plan.openai_messages[0].get("cache_control").is_none());
-}
-
-#[test]
-fn prompt_cache_wire_skips_empty_tool_result_cache_control() {
-    let plan = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
-        format: PromptCacheProviderWireFormat::AnthropicMessages,
-        capabilities: axon_config::ProviderCapabilities::for_protocol(
-            axon_config::PROVIDER_PROTOCOL_ANTHROPIC,
-        ),
-        supports_vision: true,
-        messages: tool_history("call_search", "   ").into(),
-        model_tools: Vec::new(),
-        prompt_cache_plan: test_prompt_cache_plan(PromptCacheProviderWireFormat::AnthropicMessages),
-    });
-
-    assert_eq!(
-        plan.anthropic_messages[1]["content"][0]["type"],
-        "tool_result"
-    );
-    assert!(
-        plan.anthropic_messages[1]["content"][0]
-            .get("cache_control")
-            .is_none()
-    );
-    assert!(
-        !plan
-            .applied_hints
-            .contains(&PromptCacheHintTarget::RecentMessageTail)
-    );
-    assert!(has_reason(
-        &plan.reasons,
-        PROMPT_CACHE_WIRE_REASON_TOOL_SCHEMA_EMPTY
-    ));
-}
-
-#[test]
-fn prompt_cache_wire_projects_anthropic_tool_use_blocks_from_metadata() {
-    let plan = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
-        format: PromptCacheProviderWireFormat::AnthropicMessages,
-        capabilities: axon_config::ProviderCapabilities::for_protocol(
-            axon_config::PROVIDER_PROTOCOL_ANTHROPIC,
-        ),
-        supports_vision: true,
-        messages: vec![
-            AgentModelMessage::text("assistant", "").with_tool_calls(vec![
-                crate::AgentModelToolCallMetadata {
-                    id: "call_search".to_owned(),
-                    name: "builtin_search".to_owned(),
-                    input: r#"{"query":"panic"}"#.into(),
-                },
-            ]),
-        ]
-        .into(),
-        model_tools: Vec::new(),
-        prompt_cache_plan: test_prompt_cache_plan(PromptCacheProviderWireFormat::AnthropicMessages),
-    });
-
-    assert_eq!(plan.anthropic_messages[0]["role"], "assistant");
-    assert_eq!(plan.anthropic_messages[0]["content"][0]["type"], "tool_use");
-    assert_eq!(
-        plan.anthropic_messages[0]["content"][0]["id"],
-        "call_search"
-    );
-    assert_eq!(
-        plan.anthropic_messages[0]["content"][0]["name"],
-        "builtin_search"
-    );
-    assert_eq!(
-        plan.anthropic_messages[0]["content"][0]["input"]["query"],
-        "panic"
-    );
-    assert!(
-        plan.anthropic_messages[0]["content"][0]
-            .get("cache_control")
-            .is_none()
-    );
-    assert!(
-        !plan
-            .applied_hints
-            .contains(&PromptCacheHintTarget::RecentMessageTail)
-    );
-    assert!(has_reason(
-        &plan.reasons,
-        PROMPT_CACHE_WIRE_REASON_TAIL_UNCACHEABLE
-    ));
-    assert!(has_reason(
-        &plan.reasons,
-        PROMPT_CACHE_WIRE_REASON_TOOL_SCHEMA_EMPTY
-    ));
 }
 
 #[test]
@@ -458,49 +368,7 @@ fn prompt_cache_wire_marks_rolling_double_breakpoints_on_message_tail() {
     );
 }
 
-#[test]
-fn prompt_cache_wire_does_not_cache_tool_result_breakpoints() {
-    let plan = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
-        format: PromptCacheProviderWireFormat::AnthropicMessages,
-        capabilities: axon_config::ProviderCapabilities::for_protocol(
-            axon_config::PROVIDER_PROTOCOL_ANTHROPIC,
-        ),
-        supports_vision: true,
-        messages: tool_history("call_search", "status=completed").into(),
-        model_tools: Vec::new(),
-        prompt_cache_plan: test_prompt_cache_plan(PromptCacheProviderWireFormat::AnthropicMessages),
-    });
-
-    assert_eq!(plan.anthropic_messages[1]["role"], "user");
-    assert_eq!(
-        plan.anthropic_messages[1]["content"][0]["type"],
-        "tool_result"
-    );
-    assert_eq!(
-        plan.anthropic_messages[1]["content"][0]["tool_use_id"],
-        "call_search"
-    );
-    assert_eq!(
-        plan.anthropic_messages[1]["content"][0]["content"],
-        "status=completed"
-    );
-    assert!(
-        plan.anthropic_messages[1]["content"][0]
-            .get("cache_control")
-            .is_none()
-    );
-    assert!(
-        !plan
-            .applied_hints
-            .contains(&PromptCacheHintTarget::RecentMessageTail)
-    );
-    assert!(has_reason(
-        &plan.reasons,
-        PROMPT_CACHE_WIRE_REASON_TOOL_SCHEMA_EMPTY
-    ));
-}
-
-fn tool_history(call_id: &str, output: &str) -> Vec<AgentModelMessage> {
+pub(super) fn tool_history(call_id: &str, output: &str) -> Vec<AgentModelMessage> {
     vec![
         AgentModelMessage::text("assistant", "").with_tool_calls(vec![
             crate::AgentModelToolCallMetadata {
@@ -570,7 +438,7 @@ fn model_messages() -> Vec<AgentModelMessage> {
     ]
 }
 
-fn model_tool() -> crate::ModelToolDefinition {
+pub(super) fn model_tool() -> crate::ModelToolDefinition {
     crate::ModelToolDefinition {
         qualified_name: "builtin.search".to_owned(),
         description: "只读搜索当前工作区。".to_owned(),
@@ -584,7 +452,7 @@ fn model_tool() -> crate::ModelToolDefinition {
     }
 }
 
-fn anthropic_cache_control_count(plan: &super::PromptCacheProviderWirePlan) -> usize {
+pub(super) fn anthropic_cache_control_count(plan: &super::PromptCacheProviderWirePlan) -> usize {
     let system = plan
         .anthropic_system
         .iter()
@@ -605,11 +473,13 @@ fn anthropic_cache_control_count(plan: &super::PromptCacheProviderWirePlan) -> u
     system + messages + tools
 }
 
-fn has_reason(reasons: &[String], reason: &str) -> bool {
+pub(super) fn has_reason(reasons: &[String], reason: &str) -> bool {
     reasons.iter().any(|item| item == reason)
 }
 
-fn test_prompt_cache_plan(format: PromptCacheProviderWireFormat) -> ProviderPromptCachePlan {
+pub(super) fn test_prompt_cache_plan(
+    format: PromptCacheProviderWireFormat,
+) -> ProviderPromptCachePlan {
     let capabilities = match format {
         PromptCacheProviderWireFormat::AnthropicMessages => {
             axon_config::ProviderCapabilities::for_protocol(

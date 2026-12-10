@@ -43,6 +43,106 @@ fn non_matching_leading_message_is_kept() {
     );
 }
 
+/// 换窗那轮的注入块与提问已经进了摘要尾部时，续接部分必须整段剔除。
+#[test]
+fn repeated_leading_injected_context_and_user_are_dropped_together() {
+    let injected = AgentModelMessage::context(
+        "developer",
+        "<clock-context>2026-12-10 22:00:00</clock-context>",
+    );
+    let user = AgentModelMessage::text("user", "同一句提问");
+    let previous = vec![
+        serde_json::to_value(&injected).expect("注入块序列化"),
+        serde_json::to_value(&user).expect("提问序列化"),
+    ];
+    let recent = vec![injected, user, AgentModelMessage::text("assistant", "回答")];
+
+    let kept = drop_repeated_leading_user(&previous, recent);
+
+    assert_eq!(kept.len(), 1, "重复的注入块与提问必须整段剔除");
+    assert_eq!(kept[0].role, "assistant");
+}
+
+/// 注入块字节不同（时钟戳变化）时不得整段剔除：新注入是这一轮的真实输入。
+#[test]
+fn changed_injected_context_bytes_are_kept() {
+    let previous = vec![
+        serde_json::to_value(AgentModelMessage::context(
+            "developer",
+            "<clock-context>2026-12-10 21:00:00</clock-context>",
+        ))
+        .expect("注入块序列化"),
+        serde_json::to_value(AgentModelMessage::text("user", "同一句提问")).expect("提问序列化"),
+    ];
+    let recent = vec![
+        AgentModelMessage::context(
+            "developer",
+            "<clock-context>2026-12-10 22:00:00</clock-context>",
+        ),
+        AgentModelMessage::text("user", "同一句提问"),
+    ];
+
+    assert_eq!(
+        drop_repeated_leading_user(&previous, recent).len(),
+        2,
+        "注入块字节不同时不得整体剔除"
+    );
+}
+
+/// 无工具轮次的推理块不得被重建成 assistant 正文。
+#[test]
+fn reasoning_without_tool_batch_is_not_projected_as_assistant_message() {
+    let turn = Turn {
+        turn_id: "turn-reasoning".to_owned(),
+        sequence: 0,
+        started_at_ms: 1_000,
+        completed_at_ms: Some(2_000),
+        interrupted_at_ms: None,
+        status: axon_session::TurnStatus::Completed,
+        failure: None,
+        token_usage_json: None,
+        history_items: vec![
+            ThreadHistoryItem::UserMessage {
+                sequence: 0,
+                part_id: "u-0".to_owned(),
+                content: "看一下这个模块".to_owned(),
+                local_images: Vec::new(),
+                local_files: Vec::new(),
+                provider_metadata: None,
+            },
+            ThreadHistoryItem::Reasoning {
+                sequence: 1,
+                provider_turn_id: 7,
+                part_id: "r-0".to_owned(),
+                reasoning_id: "rs-0".to_owned(),
+                content: "轮内推理，从未作为正文发出".to_owned(),
+                provider_metadata: None,
+            },
+            ThreadHistoryItem::AssistantMessage {
+                sequence: 2,
+                part_id: "a-0".to_owned(),
+                content: "最终答复".to_owned(),
+                provider_metadata: None,
+            },
+        ],
+    };
+
+    let messages = model_messages_from_turn(&turn);
+
+    assert_eq!(
+        messages.len(),
+        2,
+        "重建条数必须与轮内实际发送一致：user + 最终答复"
+    );
+    assert_eq!(messages[1].content, "最终答复");
+    assert!(
+        messages
+            .iter()
+            .all(|message| !message.content.contains("轮内推理")),
+        "推理块不得伪造成 assistant 正文"
+    );
+}
+
 #[test]
 fn folded_turn_prefix_count_steps_in_four_turn_epochs() {
     let expected = [0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8];

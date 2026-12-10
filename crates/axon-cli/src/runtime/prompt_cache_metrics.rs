@@ -88,6 +88,10 @@ pub(crate) struct PromptCacheSample {
     pub prompt_hash: String,
     /// canonical 前缀指纹。
     pub canonical_prefix_hash: String,
+    /// 最后一处断点覆盖到的消息数（0 表示整轮没有断点）。
+    pub cache_breakpoint_covered_messages: u32,
+    /// 断点覆盖的消息占比（万分之一为单位的基点），用于判断一页历史有多少落在可命中前缀里。
+    pub cache_breakpoint_coverage_basis_points: u16,
     /// 非缓存输入 token。
     pub input_tokens: u64,
     /// 缓存读取 token。
@@ -302,6 +306,11 @@ fn build_sample(
         options_hash: shape.options_hash.clone(),
         prompt_hash: shape.prompt_hash.clone(),
         canonical_prefix_hash: shape.canonical_prefix_hash.clone(),
+        cache_breakpoint_covered_messages: u32_from_usize(shape.breakpoint_covered_messages),
+        cache_breakpoint_coverage_basis_points: axon_domain::ratio_basis_points(
+            u64_from_usize(shape.breakpoint_covered_messages),
+            u64_from_usize(comparison.current_message_count),
+        ),
         input_tokens,
         cached_input_tokens,
         total_input_tokens,
@@ -332,6 +341,7 @@ fn compact_shape(shape: &ProviderVisibleCacheShape) -> ProviderVisibleCacheShape
         prompt_hash: fingerprint(&shape.prompt_hash),
         canonical_prefix_hash: fingerprint(&shape.canonical_prefix_hash),
         covered_message_count: shape.covered_message_count,
+        breakpoint_covered_messages: shape.breakpoint_covered_messages,
     }
 }
 
@@ -450,6 +460,10 @@ fn u32_from_usize(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+fn u64_from_usize(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
 fn current_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -472,6 +486,7 @@ mod tests {
             prompt_hash: "p".repeat(64),
             canonical_prefix_hash: "c".repeat(64),
             covered_message_count: messages.len(),
+            breakpoint_covered_messages: messages.len(),
         }
     }
 
@@ -507,6 +522,8 @@ mod tests {
             options_hash: String::new(),
             prompt_hash: String::new(),
             canonical_prefix_hash: String::new(),
+            cache_breakpoint_covered_messages: 0,
+            cache_breakpoint_coverage_basis_points: 0,
             input_tokens: 0,
             cached_input_tokens: 0,
             total_input_tokens: 0,

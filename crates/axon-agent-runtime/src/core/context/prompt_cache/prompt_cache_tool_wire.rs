@@ -12,6 +12,10 @@ const OPENAI_TEXT_PART_TYPE: &str = "text";
 const OPENAI_IMAGE_URL_PART_TYPE: &str = "image_url";
 const ANTHROPIC_IMAGE_PART_TYPE: &str = "image";
 const ANTHROPIC_BASE64_SOURCE_TYPE: &str = "base64";
+const ANTHROPIC_TEXT_PART_TYPE: &str = "text";
+const ANTHROPIC_TOOL_USE_BLOCK_TYPE: &str = "tool_use";
+const ANTHROPIC_TOOL_RESULT_BLOCK_TYPE: &str = "tool_result";
+const ANTHROPIC_DOCUMENT_PART_TYPE: &str = "document";
 
 pub(crate) fn openai_chat_message(
     message: &AgentModelMessage,
@@ -88,21 +92,53 @@ pub(crate) fn anthropic_content_blocks(
     cache_control: bool,
     model_tools: &[ModelToolDefinition],
 ) -> Vec<serde_json::Value> {
+    let mut blocks = anthropic_message_blocks(message, cache_control, model_tools);
+    if cache_control {
+        mark_anthropic_breakpoint(&mut blocks);
+    }
+    blocks
+}
+
+/// 消息是否具备可承载 `cache_control` 断点的块。
+///
+/// 与 [`anthropic_breakpoint_target`] 的载体优先级一一对应，但只做 O(1) 字段判定：
+/// 滚动断点每轮都要对尾部消息选点，若为选点而重复构造整份 wire 块，断点计算会退化成
+/// 与历史长度成正比的序列化开销。
+pub(crate) fn anthropic_message_cacheable(message: &AgentModelMessage) -> bool {
+    let metadata = message.provider_metadata.as_ref();
+    if metadata
+        .and_then(|metadata| metadata.tool_calls.as_ref())
+        .is_some_and(|calls| !calls.is_empty())
+    {
+        return true;
+    }
+    if let Some(result) = metadata.and_then(|metadata| metadata.tool_result.as_ref()) {
+        return cacheable_text(&result.output);
+    }
+    anthropic_visible_text(message).is_some()
+        || !message.local_images.is_empty()
+        || !message.local_files.is_empty()
+}
+
+/// 构造消息的 Anthropic content 块序列（默认不带断点）。
+///
+/// `cache_control` 只用于用户消息把断点显式落在最后一个文件预览上的既有口径；其余
+/// 分支的断点统一由 [`mark_anthropic_breakpoint`] 在出口收敛。
+fn anthropic_message_blocks(
+    message: &AgentModelMessage,
+    cache_control: bool,
+    model_tools: &[ModelToolDefinition],
+) -> Vec<serde_json::Value> {
+    let metadata = message.provider_metadata.as_ref();
+    let thinking_blocks = metadata.and_then(|metadata| metadata.anthropic_thinking_blocks.as_ref());
     let mut blocks = Vec::new();
-    let thinking_blocks = message
-        .provider_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.anthropic_thinking_blocks.as_ref());
     if let Some(thinking_blocks) = thinking_blocks {
         blocks.extend(thinking_blocks.iter().filter_map(anthropic_thinking_block));
     }
-    if let Some(tool_uses) = message
-        .provider_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.tool_calls.as_ref())
-    {
+    if let Some(tool_uses) = metadata.and_then(|metadata| metadata.tool_calls.as_ref()) {
+        // 先回放推理块，再按正文与工具调用追加：正文不能因为带推理块而被整段丢弃。
         if let Some(text) = anthropic_visible_text(message) {
-            blocks.push(anthropic_text_block(text, cache_control));
+            blocks.push(anthropic_text_block(text, false));
         }
         blocks.extend(
             tool_uses
@@ -111,18 +147,81 @@ pub(crate) fn anthropic_content_blocks(
         );
         return blocks;
     }
-    if thinking_blocks.is_some() || !blocks.is_empty() {
+    if let Some(result) = metadata.and_then(|metadata| metadata.tool_result.as_ref()) {
+        blocks.push(anthropic_tool_result_block(result));
         return blocks;
     }
-    if let Some(result) = message
-        .provider_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.tool_result.as_ref())
-    {
-        // tool result 属于本轮动态副作用，不能携带 provider cache_control。
-        return vec![anthropic_tool_result_block(result, false)];
+    // 带推理元数据却没有任何可回放推理块：正文只是推理的降级副本，既不当正文外发，
+    // 也不打断点。
+    if thinking_blocks.is_some() && blocks.is_empty() {
+        return blocks;
     }
-    anthropic_user_content_blocks(message, cache_control)
+    blocks.extend(anthropic_user_content_blocks(message, cache_control));
+    blocks
+}
+
+/// 为一条消息收敛「恰好一个 `cache_control` 断点」。
+///
+/// 已经带断点的消息（用户消息把断点落在最后一个文件预览上）原样保留。断点是「到此
+/// 为止的前缀都可命中」的锚点，因此同一消息内落在最后一个可承载块上覆盖最长。
+fn mark_anthropic_breakpoint(blocks: &mut [serde_json::Value]) {
+    if blocks
+        .iter()
+        .any(|block| block.get("cache_control").is_some())
+    {
+        return;
+    }
+    let Some(index) = anthropic_breakpoint_target(blocks) else {
+        return;
+    };
+    if let Some(object) = blocks[index].as_object_mut() {
+        object.insert(
+            "cache_control".to_owned(),
+            serde_json::json!({ "type": crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL }),
+        );
+    }
+}
+
+/// 断点载体优先级：可见 text -> 最后一个 `tool_use` -> 可缓存 `tool_result` -> 最后一个
+/// image/file。
+///
+/// `thinking` / `redacted_thinking` 不接受 `cache_control`，不参与选点。
+fn anthropic_breakpoint_target(blocks: &[serde_json::Value]) -> Option<usize> {
+    let mut last_tool_use = None;
+    let mut tool_result = None;
+    let mut last_media = None;
+    for (index, block) in blocks.iter().enumerate() {
+        match block_type(block) {
+            Some(ANTHROPIC_TEXT_PART_TYPE) if block_text_cacheable(block) => return Some(index),
+            Some(ANTHROPIC_TOOL_USE_BLOCK_TYPE) => last_tool_use = Some(index),
+            Some(ANTHROPIC_TOOL_RESULT_BLOCK_TYPE) if block_content_cacheable(block) => {
+                tool_result = Some(index);
+            }
+            Some(ANTHROPIC_IMAGE_PART_TYPE) | Some(ANTHROPIC_DOCUMENT_PART_TYPE) => {
+                last_media = Some(index);
+            }
+            _ => {}
+        }
+    }
+    last_tool_use.or(tool_result).or(last_media)
+}
+
+fn block_type(block: &serde_json::Value) -> Option<&str> {
+    block.get("type").and_then(serde_json::Value::as_str)
+}
+
+fn block_text_cacheable(block: &serde_json::Value) -> bool {
+    block
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(cacheable_text)
+}
+
+fn block_content_cacheable(block: &serde_json::Value) -> bool {
+    block
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(cacheable_text)
 }
 
 pub(crate) fn model_visible_items(
@@ -307,22 +406,13 @@ fn anthropic_visible_text(message: &AgentModelMessage) -> Option<&str> {
     (!message.content.trim().is_empty()).then_some(message.content.as_str())
 }
 
-fn anthropic_tool_result_block(
-    result: &AgentModelToolResultMetadata,
-    cache_control: bool,
-) -> serde_json::Value {
-    let mut block = serde_json::json!({
-        "type": "tool_result",
+fn anthropic_tool_result_block(result: &AgentModelToolResultMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "type": ANTHROPIC_TOOL_RESULT_BLOCK_TYPE,
         "tool_use_id": result.call_id,
         "content": result.output,
         "is_error": !result.success,
-    });
-    if cache_control && cacheable_text(&result.output) {
-        block["cache_control"] = serde_json::json!({
-            "type": crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
-        });
-    }
-    block
+    })
 }
 
 fn anthropic_text_block(content: &str, cache_control: bool) -> serde_json::Value {
@@ -431,7 +521,7 @@ fn anthropic_tool_use_block(
 ) -> serde_json::Value {
     let input = function_arguments(&tool_use.input, &tool_use.name, model_tools);
     serde_json::json!({
-        "type": "tool_use",
+        "type": ANTHROPIC_TOOL_USE_BLOCK_TYPE,
         "id": tool_use.id,
         "name": provider_tool_name(&tool_use.name),
         "input": input,

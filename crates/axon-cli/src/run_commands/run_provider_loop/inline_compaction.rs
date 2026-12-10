@@ -276,16 +276,15 @@ impl WindowRolloverTransaction for InlineWindowRollover<'_, '_> {
     }
 
     fn current_window_id(&mut self) -> Option<String> {
-        let root = resolved_axon_root(&self.request.config_path).ok()?;
-        let session_dir = root.join("sessions").join(&self.request.session_id);
-        let notes = SessionNotes::load_from_session(&session_dir)
+        let window_id = resolved_axon_root(&self.request.config_path)
             .ok()
-            .flatten()?;
-        Some(
-            notes
-                .current_window_id
-                .unwrap_or_else(|| DEFAULT_WINDOW_ID.to_owned()),
-        )
+            .and_then(|root| {
+                let session_dir = root.join("sessions").join(&self.request.session_id);
+                SessionNotes::load_from_session(&session_dir).ok().flatten()
+            })
+            .and_then(|notes| notes.current_window_id)
+            .unwrap_or_else(|| DEFAULT_WINDOW_ID.to_owned());
+        Some(window_id)
     }
 
     fn commit(

@@ -66,7 +66,7 @@ fn anthropic_message_without_files_keeps_primary_text_anchor() {
 }
 
 #[test]
-fn anthropic_tail_backfills_past_image_only_and_tool_only_messages() {
+fn anthropic_tail_marks_tool_only_and_tool_result_messages() {
     let image_only = AgentModelMessage::text("user", "").with_local_images(vec![
         AgentModelLocalImageRef::local("image.png", "image/png"),
     ]);
@@ -93,24 +93,68 @@ fn anthropic_tail_backfills_past_image_only_and_tool_only_messages() {
         prompt_cache_plan: test_prompt_cache_plan(),
     });
 
-    let marked_text = plan
-        .anthropic_messages
-        .iter()
-        .filter_map(|message| message["content"].as_array())
-        .flatten()
-        .filter(|block| block.get("cache_control").is_some())
-        .filter_map(|block| block["text"].as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(marked_text, ["older request", "older response"]);
+    // 滚动尾两个断点落在最新的 tool_use 与 tool_result 上：工具循环的历史全部进入可命中前缀。
     assert_eq!(anthropic_cache_control_count(&plan), 2);
     assert!(plan.anthropic_messages.iter().all(|message| {
         message["content"]
             .as_array()
             .expect("Anthropic content blocks")
             .iter()
-            .filter(|block| matches!(block["type"].as_str(), Some("image" | "tool_use")))
+            .filter(|block| block["type"] == "image")
             .all(|block| block.get("cache_control").is_none())
     }));
+    let tool_use_blocks = plan
+        .anthropic_messages
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|block| block["type"] == "tool_use")
+        .collect::<Vec<_>>();
+    assert_eq!(tool_use_blocks.len(), 1);
+    assert_eq!(
+        tool_use_blocks[0]["cache_control"]["type"],
+        crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
+    );
+    let tool_result_blocks = plan
+        .anthropic_messages
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|block| block["type"] == "tool_result")
+        .collect::<Vec<_>>();
+    assert_eq!(tool_result_blocks.len(), 1);
+    assert_eq!(
+        tool_result_blocks[0]["cache_control"]["type"],
+        crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
+    );
+}
+
+#[test]
+fn anthropic_image_only_message_falls_back_to_image_breakpoint() {
+    let image_only = AgentModelMessage::text("user", "").with_local_images(vec![
+        AgentModelLocalImageRef::local("image.png", "image/png"),
+    ]);
+    let plan = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
+        format: PromptCacheProviderWireFormat::AnthropicMessages,
+        capabilities: anthropic_capabilities(),
+        supports_vision: true,
+        messages: vec![AgentModelMessage::text("user", "older request"), image_only].into(),
+        model_tools: Vec::new(),
+        prompt_cache_plan: test_prompt_cache_plan(),
+    });
+
+    let image_blocks = plan
+        .anthropic_messages
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .collect::<Vec<_>>();
+    assert_eq!(image_blocks.len(), 1);
+    assert_eq!(
+        image_blocks[0]["cache_control"]["type"],
+        crate::PROMPT_CACHE_CONTROL_TYPE_EPHEMERAL
+    );
 }
 
 #[test]

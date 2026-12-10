@@ -507,3 +507,27 @@ fn checkpoint_note_from_previous_window_is_still_reused() {
     assert_eq!(source, CheckpointSource::Model);
     assert_eq!(summary, submitted);
 }
+
+/// 首次写便签前的窗口身份必须是确定值。
+///
+/// 它决定 provider 可见历史尾部 `[id: <window>:<ordinal>]` 标记的字节形状：随机 ID 会让
+/// 会话中途第一次写便签（典型出现在第 8 步）把全部历史标记一次性改写，整段前缀当场击穿。
+#[test]
+fn fresh_session_notes_use_the_deterministic_default_window_id() {
+    let first = SessionNotes::new(GoalAnchor::new("确定窗口身份", Vec::new()), 1_000);
+    let second = SessionNotes::new(GoalAnchor::new("确定窗口身份", Vec::new()), 2_000);
+
+    assert_eq!(
+        first.current_window_id.as_deref(),
+        Some(crate::window_rollover::DEFAULT_WINDOW_ID)
+    );
+    assert_eq!(
+        first.current_window_id, second.current_window_id,
+        "同一会话身份不得因创建时刻不同而变化"
+    );
+    assert_eq!(
+        first.first_window_id.as_deref(),
+        Some(crate::window_rollover::DEFAULT_WINDOW_ID),
+        "首窗 ID 必须与读取侧兜底值一致，否则同一窗口会有两个身份"
+    );
+}

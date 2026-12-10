@@ -22,6 +22,8 @@ mod prompt_cache_wire_media_tests;
 mod prompt_cache_wire_system_tests;
 #[path = "../core/context/prompt_cache/prompt_cache_wire_thinking_tests.rs"]
 mod prompt_cache_wire_thinking_tests;
+#[path = "../core/context/prompt_cache/prompt_cache_wire_tool_breakpoint_tests.rs"]
+mod prompt_cache_wire_tool_breakpoint_tests;
 #[path = "../repo_structure/repo_structure_model_tests.rs"]
 mod repo_structure_model_tests;
 #[path = "../runtime/runtime_cell_tests.rs"]

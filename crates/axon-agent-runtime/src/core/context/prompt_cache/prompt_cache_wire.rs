@@ -132,8 +132,7 @@ fn lower_anthropic_messages(
     );
     let mark_tail = has_hint(&cache_hints, PromptCacheHintTarget::RecentMessageTail);
     let mark_tool_schema = has_hint(&cache_hints, PromptCacheHintTarget::LastToolSchema);
-    let (tail_breakpoints, tail_uncacheable) =
-        rolling_tail_breakpoint_indices(messages, mark_tail, &input.model_tools);
+    let (tail_breakpoints, tail_uncacheable) = rolling_tail_breakpoint_indices(messages, mark_tail);
     let system_breakpoint_index = last_cacheable_system_message_index(messages, mark_system);
     let session_context_breakpoint_index =
         last_session_stable_context_message_index(messages, mark_session_context);
@@ -324,12 +323,12 @@ fn last_session_stable_context_message_index(
 /// 上一轮末尾断点在本轮自然落入可命中前缀，从而把上轮 tail 转成 READ 命中。
 ///
 /// 跳过 cache_excluded 的临时消息（压缩指令、内部注入等），避免污染缓存断点。
-/// 跳过 tool result；工具结果属于本轮动态副作用，不能进入 provider cache breakpoint。
-/// 跳过最终 content blocks 无法携带 cache_control 的消息，并继续回补更老候选。
+/// 工具结果与只带 `tool_use` 的 assistant 消息同样是断点候选：多步工具循环里它们
+/// 占据历史的绝大部分，跳过它们等于整轮不打点。只跳过真正没有可承载块的消息，并继续
+/// 回补更老候选。
 fn rolling_tail_breakpoint_indices(
     messages: &[AgentModelMessage],
     mark_tail: bool,
-    model_tools: &[crate::ModelToolDefinition],
 ) -> (Vec<usize>, bool) {
     if !mark_tail {
         return (Vec::new(), false);
@@ -338,17 +337,12 @@ fn rolling_tail_breakpoint_indices(
     let mut skipped_uncacheable = false;
     for (index, message) in messages.iter().enumerate().rev() {
         if is_system_instruction_role(&message.role)
-            || message.role == "tool"
             || message.cache_excluded
             || is_session_stable_context_message(message)
         {
             continue;
         }
-        let cacheable =
-            prompt_cache_tool_wire::anthropic_content_blocks(message, true, model_tools)
-                .iter()
-                .any(has_cache_control);
-        if !cacheable {
+        if !prompt_cache_tool_wire::anthropic_message_cacheable(message) {
             skipped_uncacheable = true;
             continue;
         }

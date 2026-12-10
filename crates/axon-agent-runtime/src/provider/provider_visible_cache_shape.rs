@@ -1,10 +1,15 @@
 //! Provider 最终可见请求的缓存形状诊断。
 //!
 //! 仅记录 SHA-256 与消息数量，不保留 prompt、tool schema 或消息正文。
+//!
+//! `cache_control` 是**断点位置**而不是内容：滚动断点每轮随尾部前移，若让它参与哈希，
+//! 「断点正常前移」就会被误报成「前缀改写」，防回归门禁也就立不起来。因此计算形状前
+//! 先做一次规范化剥离，断点覆盖范围单独作为一路信号输出。
 
 use axon_crypto::sha256_hex;
 use axon_domain::{AxonError, AxonResult};
 use serde::Serialize;
+use std::borrow::Cow;
 
 use crate::ProviderStreamProtocol;
 
@@ -16,6 +21,8 @@ const BODY_INPUT_FIELD: &str = "input";
 const BODY_MESSAGES_FIELD: &str = "messages";
 const MESSAGE_ROLE_FIELD: &str = "role";
 const MESSAGE_SYSTEM_ROLE: &str = "system";
+/// Anthropic 断点标记键：位置信号，不属于 prompt 内容。
+const CACHE_CONTROL_FIELD: &str = "cache_control";
 
 const METADATA_PROTOCOL_FIELD: &str = "protocol";
 const METADATA_MODEL_HASH_FIELD: &str = "modelHash";
@@ -32,6 +39,7 @@ const METADATA_PREVIOUS_MESSAGE_COUNT_FIELD: &str = "previousMessageCount";
 const METADATA_CURRENT_MESSAGE_COUNT_FIELD: &str = "currentMessageCount";
 const METADATA_CANONICAL_PREFIX_HASH_FIELD: &str = "canonicalPrefixHash";
 const METADATA_COVERED_MESSAGE_COUNT_FIELD: &str = "coveredMessageCount";
+const METADATA_BREAKPOINT_COVERED_MESSAGES_FIELD: &str = "breakpointCoveredMessages";
 const METADATA_CONVERSATION_REWRITTEN_FIELD: &str = "conversationRewritten";
 const METADATA_MESSAGE_PREFIX_CHANGED_FIELD: &str = "messagePrefixChanged";
 
@@ -101,6 +109,8 @@ pub struct ProviderVisibleCacheShape {
     pub canonical_prefix_hash: String,
     /// 已覆盖的 provider-visible 消息数量。
     pub covered_message_count: usize,
+    /// 最后一处 `cache_control` 断点覆盖到的消息数（0 表示整轮没有断点）。
+    pub breakpoint_covered_messages: usize,
 }
 
 impl ProviderVisibleCacheShape {
@@ -114,20 +124,21 @@ impl ProviderVisibleCacheShape {
         let model = required_field(&body, BODY_MODEL_FIELD)?;
         let tools = required_field(&body, BODY_TOOLS_FIELD)?;
         let (system, messages) = visible_sections(protocol, &body)?;
+        // 断点标记先剥离：它描述「缓存到哪」，不描述「内容是什么」。
+        let system = without_cache_control(&system);
+        let tools = without_cache_control(tools);
         let model_hash = hash_json(model)?;
-        let system_hash = hash_json(&system)?;
-        let tools_hash = hash_json(tools)?;
+        let system_hash = hash_json(system.as_ref())?;
+        let tools_hash = hash_json(tools.as_ref())?;
         let options_hash = hash_request_options(&body)?;
-        let message_hashes = messages
-            .iter()
-            .map(hash_json)
-            .collect::<AxonResult<Vec<_>>>()?;
+        let (message_hashes, breakpoint_covered_messages) = hash_visible_messages(&messages)?;
+        // 聚合指纹直接拼逐条消息哈希：既不受断点位置影响，也省掉对整段历史的再次序列化。
         let prompt_hash = hash_json(&serde_json::json!({
             BODY_MODEL_FIELD: model,
-            BODY_SYSTEM_FIELD: system,
-            BODY_TOOLS_FIELD: tools,
-            BODY_MESSAGES_FIELD: messages,
-            METADATA_OPTIONS_HASH_FIELD: options_hash,
+            BODY_SYSTEM_FIELD: &system_hash,
+            BODY_TOOLS_FIELD: &tools_hash,
+            BODY_MESSAGES_FIELD: &message_hashes,
+            METADATA_OPTIONS_HASH_FIELD: &options_hash,
         }))?;
         let canonical_prefix_hash = hash_json(&serde_json::json!({
             BODY_MODEL_FIELD: model_hash,
@@ -147,6 +158,7 @@ impl ProviderVisibleCacheShape {
             prompt_hash,
             canonical_prefix_hash,
             covered_message_count,
+            breakpoint_covered_messages,
         })
     }
 
@@ -241,6 +253,7 @@ impl ProviderVisibleCacheShape {
                 comparison.message_prefix_changed,
             METADATA_CANONICAL_PREFIX_HASH_FIELD: self.canonical_prefix_hash,
             METADATA_COVERED_MESSAGE_COUNT_FIELD: self.covered_message_count,
+            METADATA_BREAKPOINT_COVERED_MESSAGES_FIELD: self.breakpoint_covered_messages,
         })
     }
 }
@@ -316,6 +329,56 @@ fn hash_json(value: &serde_json::Value) -> AxonResult<String> {
         .map_err(|_| AxonError::provider_failure("Provider 可见缓存形状序列化失败"))
 }
 
+/// 逐条计算剥离断点后的消息哈希，并记录最后一处断点覆盖到第几条消息。
+fn hash_visible_messages(messages: &[serde_json::Value]) -> AxonResult<(Vec<String>, usize)> {
+    let mut hashes = Vec::with_capacity(messages.len());
+    let mut breakpoint_covered_messages = 0_usize;
+    for (index, message) in messages.iter().enumerate() {
+        if contains_cache_control(message) {
+            breakpoint_covered_messages = index.saturating_add(1);
+        }
+        hashes.push(hash_json(without_cache_control(message).as_ref())?);
+    }
+    Ok((hashes, breakpoint_covered_messages))
+}
+
+/// 去掉 `cache_control` 后的视图：没有断点时零拷贝借用，只有真的带断点才复制。
+fn without_cache_control(value: &serde_json::Value) -> Cow<'_, serde_json::Value> {
+    if !contains_cache_control(value) {
+        return Cow::Borrowed(value);
+    }
+    let mut stripped = value.clone();
+    strip_cache_control(&mut stripped);
+    Cow::Owned(stripped)
+}
+
+fn contains_cache_control(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.contains_key(CACHE_CONTROL_FIELD) || map.values().any(contains_cache_control)
+        }
+        serde_json::Value::Array(items) => items.iter().any(contains_cache_control),
+        _ => false,
+    }
+}
+
+fn strip_cache_control(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove(CACHE_CONTROL_FIELD);
+            for child in map.values_mut() {
+                strip_cache_control(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                strip_cache_control(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn hash_request_options(body: &serde_json::Value) -> AxonResult<String> {
     let excluded = [
         BODY_MODEL_FIELD,
@@ -378,6 +441,7 @@ mod event_metadata_tests {
             prompt_hash: "p".to_owned(),
             canonical_prefix_hash: "c".to_owned(),
             covered_message_count: 0,
+            breakpoint_covered_messages: 0,
         }
     }
 
@@ -390,6 +454,47 @@ mod event_metadata_tests {
             conversation_rewritten: true,
             message_prefix_changed: false,
         }
+    }
+
+    /// 断点位置只是位置信号：同一份内容换一处 `cache_control`，消息哈希与前缀哈希都不变。
+    ///
+    /// 这是防回归门禁的前提：滚动断点每轮随尾部前移，若位置进入哈希，「正常前移」就会被
+    /// 误报成「前缀改写」。
+    #[test]
+    fn breakpoint_position_is_not_part_of_the_hashed_content() {
+        let first = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            r#"{"model":"m","tools":[],"system":[{"type":"text","text":"S"}],
+                "messages":[
+                    {"role":"user","content":[{"type":"text","text":"A","cache_control":{"type":"ephemeral"}}]},
+                    {"role":"assistant","content":[{"type":"text","text":"B"}]}
+                ]}"#,
+        )
+        .expect("首轮形状");
+        let second = ProviderVisibleCacheShape::from_serialized_request(
+            ProviderStreamProtocol::AnthropicMessages,
+            r#"{"model":"m","tools":[],"system":[{"type":"text","text":"S"}],
+                "messages":[
+                    {"role":"user","content":[{"type":"text","text":"A"}]},
+                    {"role":"assistant","content":[{"type":"text","text":"B","cache_control":{"type":"ephemeral"}}]}
+                ]}"#,
+        )
+        .expect("次轮形状");
+
+        assert_eq!(
+            first.message_hashes, second.message_hashes,
+            "断点位置不得进入消息哈希"
+        );
+        assert_eq!(
+            first.prompt_hash, second.prompt_hash,
+            "断点位置不得进入聚合指纹"
+        );
+        assert_eq!(first.breakpoint_covered_messages, 1);
+        assert_eq!(second.breakpoint_covered_messages, 2);
+        assert_eq!(
+            second.compare(Some(&first)).reason,
+            ProviderVisibleCacheBreakReason::ExactReplay
+        );
     }
 
     /// 只有本轮确实做过压缩投影，历史改写才归因为 `compaction_projection`。
