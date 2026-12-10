@@ -398,13 +398,16 @@ fn multi_step_tool_loop_keeps_prefix_append_only_across_turns() {
             ),
         ];
         let mut previous: Option<ProviderVisibleCacheShape> = None;
+        let mut cache_key: Option<String> = None;
         for turn in 0..TURNS {
             history.push(AgentModelMessage::cache_excluded(
                 "developer",
                 format!("<clock-context>turn={turn}</clock-context>"),
             ));
             history.push(AgentModelMessage::text("user", format!("第 {turn} 轮提问")));
-            previous = Some(plan_and_compare(protocol, &history, previous, turn));
+            let (shape, key) = plan_and_compare(protocol, &history, previous, turn);
+            assert_stable_cache_key(protocol, &mut cache_key, key, turn);
+            previous = Some(shape);
             for step in 0..STEPS_PER_TURN {
                 let call_id = format!("call-{turn}-{step}");
                 history.push(tool_call_message(&call_id));
@@ -413,15 +416,39 @@ fn multi_step_tool_loop_keeps_prefix_append_only_across_turns() {
                     format!("第 {turn} 轮第 {step} 步输出"),
                     true,
                 ));
-                previous = Some(plan_and_compare(protocol, &history, previous, turn));
+                let (shape, key) = plan_and_compare(protocol, &history, previous, turn);
+                assert_stable_cache_key(protocol, &mut cache_key, key, turn);
+                previous = Some(shape);
             }
             history.push(AgentModelMessage::text(
                 "assistant",
                 format!("第 {turn} 轮答复"),
             ));
-            previous = Some(plan_and_compare(protocol, &history, previous, turn));
+            let (shape, key) = plan_and_compare(protocol, &history, previous, turn);
+            assert_stable_cache_key(protocol, &mut cache_key, key, turn);
+            previous = Some(shape);
         }
     }
+}
+
+/// `prompt_cache_key` 在会话内必须恒定：它由稳定前缀哈希派生，一旦漂移，整条会话会被
+/// 分到新的服务端缓存副本上。
+fn assert_stable_cache_key(
+    protocol: ProviderStreamProtocol,
+    previous: &mut Option<String>,
+    current: Option<String>,
+    turn: usize,
+) {
+    let Some(current) = current else {
+        return;
+    };
+    if let Some(previous) = previous.as_ref() {
+        assert_eq!(
+            &current, previous,
+            "{protocol:?} 第 {turn} 轮：prompt_cache_key 在会话内必须恒定"
+        );
+    }
+    *previous = Some(current);
 }
 
 fn plan_and_compare(
@@ -429,7 +456,7 @@ fn plan_and_compare(
     history: &[AgentModelMessage],
     previous: Option<ProviderVisibleCacheShape>,
     turn: usize,
-) -> ProviderVisibleCacheShape {
+) -> (ProviderVisibleCacheShape, Option<String>) {
     let mut input = request_input(vec![model_tool()]);
     input.protocol = protocol;
     input.messages = crate::AgentModelHistorySnapshot::from(history.to_vec())
@@ -438,6 +465,17 @@ fn plan_and_compare(
     let plan = ProviderStreamingHttpRequestRuntime
         .plan(input)
         .expect("请求应生成");
+    let body: serde_json::Value = serde_json::from_str(&plan.body_text).expect("body 应为 JSON");
+    if protocol != ProviderStreamProtocol::AnthropicMessages {
+        assert!(
+            !contains_breakpoint(&body),
+            "{protocol:?} 不得携带 Anthropic 的 cache_control"
+        );
+    }
+    let cache_key = body
+        .get("prompt_cache_key")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     let shape = ProviderVisibleCacheShape::from_serialized_request(protocol, &plan.body_text)
         .expect("缓存形状应可提取");
     if let Some(previous) = previous.as_ref() {
@@ -471,7 +509,7 @@ fn plan_and_compare(
             coverage.1
         );
     }
-    shape
+    (shape, cache_key)
 }
 
 /// 断点覆盖的字符占比：返回（最后一处断点之前含本身的字符数，全部消息字符数）。
