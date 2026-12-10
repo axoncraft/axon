@@ -103,35 +103,22 @@ fn effective_through_sequence(detail: &ThreadDetail, compaction: &ThreadCompacti
     fallback
 }
 
-const HISTORY_TOOL_FOLD_TURN_EPOCH: usize = 4;
-const HISTORY_TOOL_FOLD_KEEP_RECENT_TURNS: usize = 2;
-
-/// 计算跨轮 4-turn 分桶折叠应覆盖的前缀轮次数。
+/// 收集若干轮次投影出的模型消息，并重放已持久化的折叠。
 ///
-/// 1..5 轮返回 0；6..9 轮恒返回 4；10..13 轮恒返回 8。同桶内前缀保持逐字节不变，
-/// 使折叠后的老轮次跨轮持续命中 Provider Prefix Cache。
-fn folded_turn_prefix_count(total_turns: usize) -> usize {
-    let min_turns = HISTORY_TOOL_FOLD_TURN_EPOCH + HISTORY_TOOL_FOLD_KEEP_RECENT_TURNS;
-    if total_turns < min_turns {
-        return 0;
-    }
-    ((total_turns - HISTORY_TOOL_FOLD_KEEP_RECENT_TURNS) / HISTORY_TOOL_FOLD_TURN_EPOCH)
-        * HISTORY_TOOL_FOLD_TURN_EPOCH
-}
-
-/// 收集若干轮次投影出的模型消息，并对已封桶的老轮次或已持久化折叠的 `call_id` 同步折叠。
+/// 会话内历史**只追加**：不再按 4 轮分桶折叠老轮次。跨轮折叠每跨一个 epoch 就把历史中段
+/// 改写一次，那一轮整段前缀缓存随之作废；而它省下的是工具回执正文（读价 0.1 倍），代价是
+/// 全量重写（写价 1.25 倍）。换窗时历史本来就要重写，压实放在那里做才不额外损失命中。
+///
+/// `folded_tool_call_ids` 是换窗压实与旧会话留下的折叠事实：按 `call_id` 原样重放，
+/// 保证同一份历史跨轮逐字节一致。
 fn collect_turn_model_messages<'a>(
     turns: impl IntoIterator<Item = &'a Turn>,
     folded_tool_call_ids: &BTreeSet<String>,
 ) -> Vec<AgentModelMessage> {
-    let turns = turns.into_iter().collect::<Vec<_>>();
-    let fold_until = folded_turn_prefix_count(turns.len());
     let mut messages = Vec::new();
-    for (index, turn) in turns.into_iter().enumerate() {
+    for turn in turns {
         let mut turn_messages = model_messages_from_turn(turn);
-        if index < fold_until {
-            axon_agent_runtime::fold_tool_results_in_prefix(&mut turn_messages);
-        } else if !folded_tool_call_ids.is_empty() {
+        if !folded_tool_call_ids.is_empty() {
             axon_agent_runtime::fold_tool_results_by_call_ids(
                 &mut turn_messages,
                 folded_tool_call_ids,

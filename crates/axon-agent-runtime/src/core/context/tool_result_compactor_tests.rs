@@ -2,12 +2,11 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
+use crate::AgentModelMessage;
 use crate::tool_result_compactor::{
     TOOL_RESULT_FOLD_MIN_SAVINGS_CHARS, collect_recent_tool_locators,
-    effective_fold_min_savings_chars, fold_stale_tool_results_batch,
-    fold_stale_tool_results_snapshot, fold_tool_results_by_call_ids, fold_tool_results_in_prefix,
+    fold_stale_tool_results_batch, fold_tool_results_by_call_ids, fold_tool_results_in_prefix,
 };
-use crate::{AgentModelHistorySnapshot, AgentModelMessage};
 
 fn tool_msg(call_id: &str, output: String, success: bool) -> AgentModelMessage {
     AgentModelMessage::tool_result(call_id, output, success)
@@ -196,26 +195,6 @@ fn fold_tool_results_in_prefix_folds_entire_epoch_slice() {
 }
 
 #[test]
-fn snapshot_fold_preserves_arc_sharing_when_below_threshold() {
-    let mut snapshot = AgentModelHistorySnapshot::from(vec![
-        tool_msg("c1", large_read_output("src/a.rs", 1, 50, 900), true),
-        tool_msg("c2", "short".to_owned(), true),
-        tool_msg("c3", "short".to_owned(), true),
-        tool_msg("c4", "short".to_owned(), true),
-        tool_msg("c5", "short".to_owned(), true),
-        tool_msg("c6", "short".to_owned(), true),
-        tool_msg("c7", "short".to_owned(), true),
-    ]);
-    let shared_clone = snapshot.clone();
-
-    let report =
-        fold_stale_tool_results_snapshot(&mut snapshot, TOOL_RESULT_FOLD_MIN_SAVINGS_CHARS);
-
-    assert_eq!(report.folded_count, 0);
-    assert!(snapshot.shares_storage_with(&shared_clone));
-}
-
-#[test]
 fn batch_read_file_fold_keeps_file_locators_and_detects_superseded_edit() {
     let batch_read = json!({
         "tool": "builtin.read_file",
@@ -263,10 +242,6 @@ fn batch_read_file_fold_keeps_file_locators_and_detects_superseded_edit() {
 
 #[test]
 fn shadow_archive_path_is_surfaced_on_fold_and_scaled_threshold_clamps() {
-    assert_eq!(effective_fold_min_savings_chars(20_000), 16_000);
-    assert_eq!(effective_fold_min_savings_chars(104_000), 52_000);
-    assert_eq!(effective_fold_min_savings_chars(800_000), 64_000);
-
     let raw_search = json!({
         "tool": "builtin.search",
         "status": "completed",

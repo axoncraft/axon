@@ -144,19 +144,7 @@ fn reasoning_without_tool_batch_is_not_projected_as_assistant_message() {
 }
 
 #[test]
-fn folded_turn_prefix_count_steps_in_four_turn_epochs() {
-    let expected = [0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8];
-    for (turns, expected_prefix) in expected.into_iter().enumerate() {
-        assert_eq!(
-            folded_turn_prefix_count(turns),
-            expected_prefix,
-            "turns={turns}"
-        );
-    }
-}
-
-#[test]
-fn collect_turn_model_messages_folds_completed_epoch_with_stable_prefix() {
+fn collect_turn_model_messages_never_folds_across_turns() {
     let make_turn = |seq: u64| Turn {
         turn_id: format!("turn-{seq}"),
         sequence: seq,
@@ -229,23 +217,11 @@ fn collect_turn_model_messages_folds_completed_epoch_with_stable_prefix() {
 
     assert_eq!(six_msgs.len(), 24);
     assert_eq!(
-        &seven_msgs[..16],
-        &six_msgs[..16],
-        "同一 4-turn epoch 内的折叠前缀必须逐字节一致以命中缓存"
+        &seven_msgs[..24],
+        &six_msgs[..],
+        "续接一轮只能追加：上一轮消息必须逐字节留作前缀"
     );
-    for turn_idx in 0..4 {
-        let tool_msg = &six_msgs[turn_idx * 4 + 2];
-        let output = &tool_msg
-            .provider_metadata
-            .as_ref()
-            .unwrap()
-            .tool_result
-            .as_ref()
-            .unwrap()
-            .output;
-        assert!(output.contains("\"folded\":true"), "前 4 轮工具结果应折叠");
-    }
-    for turn_idx in 4..6 {
+    for turn_idx in 0..6 {
         let tool_msg = &six_msgs[turn_idx * 4 + 2];
         let output = &tool_msg
             .provider_metadata
@@ -257,7 +233,7 @@ fn collect_turn_model_messages_folds_completed_epoch_with_stable_prefix() {
             .output;
         assert!(
             !output.contains("\"folded\":true"),
-            "最近 2 轮工具结果不得折叠"
+            "会话内不得折叠任何轮次的工具回执：第 {turn_idx} 轮被折叠了"
         );
     }
 }

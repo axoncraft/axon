@@ -15,16 +15,14 @@ pub(crate) use locators::collect_recent_tool_locators;
 
 /// 轮内批量折叠时，始终完整保留的最近工具回执条数。
 pub const TOOL_RESULT_FOLD_KEEP_RECENT: usize = 6;
-/// 轮内半程触发一次折叠后的最小冷却步数，避免跨越 50% 水位后高频改写中间历史击穿缓存。
-pub const TOOL_RESULT_FOLD_COOLDOWN_STEPS: u32 = 6;
+
 /// 已被后续读/改覆盖的 `builtin.read_file` 回执，至少跳过末尾的最近条数。
 const TOOL_RESULT_FOLD_SUPERSEDED_KEEP_RECENT: usize = 2;
 /// 低于或等于该字符数的工具回执已经够短，折叠收益极低，直接跳过。
 pub const TOOL_RESULT_FOLD_MIN_CHARS: usize = 512;
 /// 轮内半程折叠的最小净节省字符数门槛，未达门槛时保持原历史零改动以保护缓存。
 pub const TOOL_RESULT_FOLD_MIN_SAVINGS_CHARS: usize = 16_000;
-/// 轮内半程折叠净节省字符门槛的上限。
-const TOOL_RESULT_FOLD_MAX_SAVINGS_CHARS: usize = 64_000;
+
 /// 失败回执在折叠时保留的错误信息前缀长度（字符）。
 const TOOL_RESULT_FOLD_ERROR_HEAD_CHARS: usize = 256;
 
@@ -41,47 +39,6 @@ pub struct ToolResultFoldReport {
     pub saved_chars: usize,
     /// 本次实际折叠的工具回执 `call_id` 列表（供跨轮持久化重放）。
     pub folded_call_ids: Vec<String>,
-}
-
-/// 按当前窗口触发阈值计算轮内半程折叠的最小净节省字符门槛。
-#[must_use]
-pub fn effective_fold_min_savings_chars(trigger_tokens: u64) -> usize {
-    let scaled = usize::try_from((trigger_tokens / 8).saturating_mul(4)).unwrap_or(usize::MAX);
-    scaled.clamp(
-        TOOL_RESULT_FOLD_MIN_SAVINGS_CHARS,
-        TOOL_RESULT_FOLD_MAX_SAVINGS_CHARS,
-    )
-}
-
-/// 零拷贝快路径：先只读扫描历史快照，确有可折叠收益时才触发 `make_mut()` 写回。
-#[cfg(test)]
-pub(crate) fn fold_stale_tool_results_snapshot(
-    messages: &mut crate::AgentModelHistorySnapshot,
-    min_savings_chars: usize,
-) -> ToolResultFoldReport {
-    fold_stale_tool_results_snapshot_with_candidate_chars(messages, min_savings_chars).0
-}
-
-/// 同上，并额外返回未达门槛时的候选净节省字符数，供轮内守卫做 O(1) 增量短路。
-pub(crate) fn fold_stale_tool_results_snapshot_with_candidate_chars(
-    messages: &mut crate::AgentModelHistorySnapshot,
-    min_savings_chars: usize,
-) -> (ToolResultFoldReport, usize) {
-    let (replacements, saved_chars, candidate_saved_chars) =
-        plan_stale_tool_results_fold(messages.as_slice(), min_savings_chars);
-    if replacements.is_empty() {
-        return (ToolResultFoldReport::default(), candidate_saved_chars);
-    }
-    let folded_count = replacements.len();
-    let folded_call_ids = apply_fold_replacements(messages.make_mut(), replacements);
-    (
-        ToolResultFoldReport {
-            folded_count,
-            saved_chars,
-            folded_call_ids,
-        },
-        0,
-    )
 }
 
 /// 轮内半程批量折叠旧工具回执：未达到 `min_savings_chars` 时一字节都不改。

@@ -20,8 +20,7 @@ mod provider_retry;
 mod request_window;
 #[path = "agent_turn_runtime/tool_failure_loop_guard.rs"]
 mod tool_failure_loop_guard;
-#[path = "agent_turn_runtime/tool_fold_guard.rs"]
-mod tool_fold_guard;
+
 #[path = "agent_turn_runtime/types.rs"]
 mod types;
 
@@ -31,7 +30,6 @@ mod test_support;
 
 use provider_retry::*;
 use tool_failure_loop_guard::ToolLoopGuard;
-use tool_fold_guard::InTurnToolFoldGuard;
 pub use types::{
     AgentTurnIterationReport, AgentTurnRuntimeReport, AgentTurnSteerSource, AgentTurnToolDecision,
 };
@@ -115,7 +113,6 @@ impl AgentTurnRuntime {
         // 模型每次迭代都会再次命中同一个请求，于是一轮 turn 内无限换窗（真机实测
         // 两分钟换了 42 个窗口）。第一次兑现后该标记置位，后续只走自动策略。
         let mut requested_rollover_honored = false;
-        let mut tool_fold_guard = InTurnToolFoldGuard::default();
         // 估算比率在 turn 内累计样本：每轮用「请求体字节 + Provider 实测输入 token」校准一次，
         // 只用于把「实测锚点之后新增的尾部」折算准，不参与锚点本身的判定。
         let mut estimation_calibration = crate::token_estimator::EstimationCalibration::new();
@@ -186,30 +183,10 @@ impl AgentTurnRuntime {
                 // 只在真有锚点时判定，避免仅凭估算误换窗（真机教训：实测 188K、触发线
                 // 800K，却被全量估算判成超线，反复重建窗口）。
                 // 锚点能一直存在，是因为折叠只按净节省量下调它、从不清空。
-                let mut compression_reading = current_context_tokens.and(estimated_context_tokens);
-                if !explicit_rollover
-                    && compression_reading
-                        .is_some_and(|tokens| tokens >= active.runtime.policy.trigger_tokens / 2)
-                    && !active
-                        .runtime
-                        .should_compress(&messages, compression_reading)
-                    && let Some(saved_chars) = tool_fold_guard.maybe_fold(
-                        &mut messages,
-                        turn_index,
-                        active.runtime.policy.trigger_tokens,
-                    )
-                {
-                    request_input.server_conversation_state_ref = None;
-                    // 折叠改写了前缀，服务端会话状态随之作废；但 Provider 的输入 token 读数
-                    // 与缓存无关，折叠后仍是可靠上界。这里按净节省量下调锚点，而不是清空：
-                    // 清空会让换窗闸门在折叠之后彻底失明（真机：显示 194K，实际发出 1.31M）。
-                    // 每字符按 2 token 折算，宁可少减；少减只会提前换窗，不会漏判。
-                    let saved_tokens = (saved_chars as u64).div_ceil(2);
-                    current_context_tokens =
-                        current_context_tokens.map(|tokens| tokens.saturating_sub(saved_tokens));
-                    compression_reading =
-                        compression_reading.map(|tokens| tokens.saturating_sub(saved_tokens));
-                }
+                // 会话内不做轮内折叠：折叠会原地改写已经发出过的历史前缀，那一轮整段缓存
+                // 作废，而省下的只是工具回执正文（读价 0.1 倍、写价 1.25 倍）。逼近硬上限时
+                // 按下面的压缩路径换窗压实，那里本来就要重写历史。
+                let compression_reading = current_context_tokens.and(estimated_context_tokens);
                 let compression_outcome = if explicit_rollover {
                     active.maybe_compress_requested(
                         &mut messages,
@@ -228,7 +205,6 @@ impl AgentTurnRuntime {
                 match compression_outcome {
                     CompressionOutcome::Compressed => {
                         request_input.server_conversation_state_ref = None;
-                        tool_fold_guard.reset_after_rollover();
                         window_changed = true;
                         window_replaced = true;
                         // 窗口已真的被替换：本轮的溢出重试已经兑现。
@@ -505,7 +481,6 @@ impl AgentTurnRuntime {
                         ),
                         CompressionOutcome::Compressed
                     ) {
-                        tool_fold_guard.reset_after_rollover();
                         publish_active_window_best_effort(active, &mut idle_history);
                     }
                 }
@@ -527,7 +502,7 @@ impl AgentTurnRuntime {
                     turn_reports,
                     turn_events,
                     max_tokens_truncated,
-                    folded_tool_call_ids: tool_fold_guard.into_folded_call_ids(),
+                    folded_tool_call_ids: Vec::new(),
                 });
             }
             match execute_tools(&report, &final_messages, turn_id)? {
@@ -603,7 +578,7 @@ impl AgentTurnRuntime {
                         turn_reports,
                         turn_events,
                         max_tokens_truncated,
-                        folded_tool_call_ids: tool_fold_guard.into_folded_call_ids(),
+                        folded_tool_call_ids: Vec::new(),
                     });
                 }
             }
