@@ -301,12 +301,15 @@ impl ToolRegistry {
         {
             return cache.clone();
         }
-        let all = self
+        let mut all = self
             .tools
             .iter()
             .filter(|tool| tool.enabled)
             .map(model_tool_definition)
             .collect::<Vec<_>>();
+        // 工具表顺序必须只由名字决定：注册顺序随 MCP 并发发现抖动，顺序一变 `tools[]` 的
+        // 字节形状就变，整段静态前缀缓存随之作废。
+        all.sort_by(|left, right| left.qualified_name.cmp(&right.qualified_name));
         let provider = all.clone();
         let snapshot = ModelToolCache {
             revision: self.revision,
@@ -393,8 +396,9 @@ mod tests {
         ToolId, ToolOutputPolicy, ToolPermissionPolicy, ToolSchema, ToolSchemaField,
     };
 
+    /// 工具表顺序只由名字决定：请求顺序与注册顺序都不得泄漏到 provider 可见序列上。
     #[test]
-    fn restricted_registry_only_keeps_requested_tools_in_request_order() {
+    fn restricted_registry_only_keeps_requested_tools_in_name_order() {
         let mut registry = ToolRegistry::new();
         registry
             .register(test_tool(ToolId(1), "builtin", "read_file"))
@@ -405,9 +409,9 @@ mod tests {
 
         let restricted = registry
             .restricted_to_qualified_names(&[
-                "builtin.read_dir".to_owned(),
                 "builtin.read_file".to_owned(),
                 "builtin.read_dir".to_owned(),
+                "builtin.read_file".to_owned(),
             ])
             .unwrap();
 
@@ -423,6 +427,58 @@ mod tests {
             restricted
                 .validate_input("builtin", "glob", &ToolInput { fields: Vec::new() },)
                 .is_err()
+        );
+    }
+
+    /// 注册顺序抖动（MCP 并发发现）不得改变 `tools[]` 字节形状。
+    #[test]
+    fn provider_tool_order_is_registration_order_independent() {
+        let forward = {
+            let mut registry = ToolRegistry::new();
+            for (id, namespace, name) in [
+                (1, "builtin", "read_file"),
+                (2, "mcp__team", "query_db"),
+                (3, "builtin", "shell_command"),
+            ] {
+                registry
+                    .register(test_tool(ToolId(id), namespace, name))
+                    .unwrap();
+            }
+            registry
+        };
+        let backward = {
+            let mut registry = ToolRegistry::new();
+            for (id, namespace, name) in [
+                (3, "builtin", "shell_command"),
+                (2, "mcp__team", "query_db"),
+                (1, "builtin", "read_file"),
+            ] {
+                registry
+                    .register(test_tool(ToolId(id), namespace, name))
+                    .unwrap();
+            }
+            registry
+        };
+
+        let forward_names = forward
+            .model_tools_for_provider()
+            .iter()
+            .map(|tool| tool.qualified_name.clone())
+            .collect::<Vec<_>>();
+        let backward_names = backward
+            .model_tools_for_provider()
+            .iter()
+            .map(|tool| tool.qualified_name.clone())
+            .collect::<Vec<_>>();
+
+        assert_eq!(forward_names, backward_names);
+        assert_eq!(
+            forward_names,
+            vec![
+                "builtin.read_file",
+                "builtin.shell_command",
+                "mcp__team__query_db"
+            ]
         );
     }
 
