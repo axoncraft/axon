@@ -189,6 +189,8 @@ struct PairRedeemBody {
     #[serde(default)]
     device_model: Option<String>,
     #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
     platform: Option<String>,
     #[serde(default)]
     os_version: Option<String>,
@@ -278,13 +280,27 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
         else {
             return json_error(401, "pairing_token_invalid");
         };
+        let request_id = parsed
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let invalid_request_id = request_id.is_some_and(|request_id| {
+            request_id.len() > 64
+                || !request_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+        if invalid_request_id {
+            return json_error(400, "invalid_request_id");
+        }
         let client_info = KeyClientInfo {
             platform: parsed.platform,
             os_version: parsed.os_version,
             app_version: parsed.app_version,
         };
         let client_info = (!client_info.is_empty()).then_some(&client_info);
-        match pairing_store.redeem(
+        match pairing_store.redeem_with_request_id(
             &token,
             &key_store,
             super::PairingDevice {
@@ -294,6 +310,7 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
             },
             client_info,
             peer.as_deref(),
+            request_id,
         ) {
             Ok(issued) => json_ok(&serde_json::json!({
                 "id": issued.id,

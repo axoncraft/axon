@@ -1,10 +1,12 @@
 //! Gateway 一次性扫码配对会话：短时配对码生成、原子核销与普通 Key 签发。
 //!
 //! 安全边界：
-//! 1. 配对存储文件（`data/gateway/pairing-tokens.json`）只存每条配对码独立的盐与 PBKDF2 摘要，
-//!    不写明文；Unix 下以 0600 权限原子写盘。
+//! 1. 配对存储文件（`data/gateway/pairing-tokens.json`）在生成配对码时只存每条配对码独立的盐与
+//!    PBKDF2 摘要，不写明文；仅在签发成功且配对码尚未过期时短期保留签发明文用于重试回放，
+//!    过期即抹除。Unix 下以 0600 权限原子写盘。
 //! 2. 一次性明文（`axon_pair_<id>_<secret>`）只在生成配对码时出现一次；承载它的回执结构不实现 `Debug`。
-//! 3. 核销在写锁内先重载磁盘并完成常数时间比对与消费标记落盘，确保单次有效、防并发重放，
+//! 3. 核销在写锁内先重载磁盘并完成常数时间比对与消费标记落盘，确保单次有效、防并发重放；
+//!    同一 `requestId` 的重试按原签发结果回放，避免产生无人持有的孤儿 Key。
 //!    且 CLI `axon gateway pair` 生成的配对码对运行中的守护进程立即可见。
 
 use std::collections::HashSet;
@@ -111,6 +113,15 @@ struct PairingRecord {
     consumed_at_ms: Option<u64>,
     #[serde(default)]
     issued_key_id: Option<String>,
+    /// 签发时的客户端幂等键；重试携带同一个值才允许回放。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue_request_id: Option<String>,
+    /// 签发时的最终 Key 标签（可能来自 deviceName），回放回执按原值返回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued_label: Option<String>,
+    /// 签发明文：只保留到配对码过期，用于重试回放；过期即抹除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued_plaintext: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +190,9 @@ impl GatewayPairingStore {
             expires_at_ms,
             consumed_at_ms: None,
             issued_key_id: None,
+            issue_request_id: None,
+            issued_label: None,
+            issued_plaintext: None,
         };
 
         let _file_lock = acquire_pairing_lock(&self.path)?;
@@ -216,6 +230,29 @@ impl GatewayPairingStore {
         self.redeem_at(pair_token, key_store, device, client, peer, now_ms())
     }
 
+    /// 带客户端幂等键的兑换：同一次兑换的失败重试回放原签发结果，不再重复签发孤儿 Key。
+    ///
+    /// `request_id` 为 `None` 时行为与 [`Self::redeem`] 完全一致（一次性消费，重试返回 401）。
+    pub fn redeem_with_request_id(
+        &self,
+        pair_token: &str,
+        key_store: &GatewayKeyStore,
+        device: PairingDevice<'_>,
+        client: Option<&KeyClientInfo>,
+        peer: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<IssuedKey, GatewayPairingError> {
+        self.redeem_at_with_request_id(
+            pair_token,
+            key_store,
+            device,
+            client,
+            peer,
+            request_id,
+            now_ms(),
+        )
+    }
+
     /// 按显式当前时间执行一次性配对核销，供精确边界测试与生产入口共用。
     pub fn redeem_at(
         &self,
@@ -226,6 +263,21 @@ impl GatewayPairingStore {
         peer: Option<&str>,
         now: u64,
     ) -> Result<IssuedKey, GatewayPairingError> {
+        self.redeem_at_with_request_id(pair_token, key_store, device, client, peer, None, now)
+    }
+
+    /// 按显式当前时间执行一次性配对核销；`request_id` 用于同一次兑换的幂等回放。
+    pub fn redeem_at_with_request_id(
+        &self,
+        pair_token: &str,
+        key_store: &GatewayKeyStore,
+        device: PairingDevice<'_>,
+        client: Option<&KeyClientInfo>,
+        peer: Option<&str>,
+        request_id: Option<&str>,
+        now: u64,
+    ) -> Result<IssuedKey, GatewayPairingError> {
+        let request_id = request_id.map(str::trim).filter(|value| !value.is_empty());
         let token = pair_token.trim();
         let (id, encoded_secret) = token
             .strip_prefix(PLAINTEXT_PAIR_PREFIX)
@@ -243,10 +295,16 @@ impl GatewayPairingStore {
         let Some(index) = guard.iter().position(|record| record.id == id) else {
             return Err(GatewayPairingError::InvalidOrExpired);
         };
+        if guard[index].expires_at_ms <= now {
+            // 过期记录无法再回放：顺手抹掉盘上的签发明文，不等下一次写操作。
+            if guard[index].issued_plaintext.is_some() {
+                guard[index].issued_plaintext = None;
+                let _ = write_pairing_file(&self.path, &guard);
+            }
+            return Err(GatewayPairingError::InvalidOrExpired);
+        }
         let record = &guard[index];
-        if record.consumed_at_ms.is_some()
-            || record.expires_at_ms <= now
-            || record.hash_algo != KEY_HASH_ALGO
+        if record.hash_algo != KEY_HASH_ALGO
             || record.iterations == 0
             || record.iterations > MAX_PAIRING_ITERATIONS
         {
@@ -264,6 +322,11 @@ impl GatewayPairingStore {
             return Err(GatewayPairingError::InvalidOrExpired);
         }
 
+        // 已消费：只有同一 requestId 的重试才允许回放原签发结果，其余一律按已用处理。
+        if record.consumed_at_ms.is_some() {
+            return replay_consumed_record(record, request_id);
+        }
+
         let key_label = resolve_issued_key_label(&record.label, device.name);
         // 先将一次性配对码标记为已消费并落盘，再签发普通 Key：防止签发成功后落盘失败导致配对码可被重放。
         if let Some(slot) = guard.get_mut(index) {
@@ -276,19 +339,64 @@ impl GatewayPairingStore {
         // 设备标签只记客户端独立上报的 deviceTag，不拿 deviceName 顶替：设备名是 Key 标签的
         // 来源，把它复制成设备标签等于伪造一个客户端没上报过的字段。
         // 设备型号单独成字段，密钥列表据此识别机型，不必从标签里猜。
-        let issued = key_store.create_as_with_device(
+        let issued = match key_store.create_as_with_device(
             &key_label,
             &origin,
             client,
             device.tag,
             device.model,
-        )?;
+        ) {
+            Ok(issued) => issued,
+            Err(error) => {
+                // 签发失败：把消费标记回滚，允许用户用同一枚码重试；回滚失败保持 fail-closed。
+                if let Some(slot) = guard.iter_mut().find(|slot| slot.id == id) {
+                    slot.consumed_at_ms = None;
+                    slot.issue_request_id = None;
+                    slot.issued_label = None;
+                    slot.issued_plaintext = None;
+                    let _ = write_pairing_file(&self.path, &guard);
+                }
+                return Err(GatewayPairingError::KeyIssue(error));
+            }
+        };
         if let Some(slot) = guard.iter_mut().find(|slot| slot.id == id) {
             slot.issued_key_id = Some(issued.id.clone());
+            slot.issued_label = Some(issued.label.clone());
+            slot.issue_request_id = request_id.map(str::to_owned);
+            slot.issued_plaintext = Some(issued.plaintext.clone());
+            // 回填写盘失败不回滚已签发的 Key：明文已在本次回执里，客户端拿到即可；
+            // 落盘失败只影响重试回放，代价可控。
             let _ = write_pairing_file(&self.path, &guard);
         }
         Ok(issued)
     }
+}
+
+/// 已消费配对码的幂等回放：仅同一 `requestId` 且配对码未过期时返回原签发结果。
+fn replay_consumed_record(
+    record: &PairingRecord,
+    request_id: Option<&str>,
+) -> Result<IssuedKey, GatewayPairingError> {
+    let (Some(request_id), Some(stored_request_id)) =
+        (request_id, record.issue_request_id.as_deref())
+    else {
+        return Err(GatewayPairingError::InvalidOrExpired);
+    };
+    if request_id != stored_request_id {
+        return Err(GatewayPairingError::InvalidOrExpired);
+    }
+    let (Some(id), Some(label), Some(plaintext)) = (
+        record.issued_key_id.as_deref(),
+        record.issued_label.as_deref(),
+        record.issued_plaintext.as_deref(),
+    ) else {
+        return Err(GatewayPairingError::InvalidOrExpired);
+    };
+    Ok(IssuedKey {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        plaintext: plaintext.to_owned(),
+    })
 }
 
 fn resolve_issued_key_label(preset_label: &str, device_name: Option<&str>) -> String {
@@ -301,6 +409,12 @@ fn resolve_issued_key_label(preset_label: &str, device_name: Option<&str>) -> St
 }
 
 fn prune_records(records: &mut Vec<PairingRecord>, now: u64) {
+    // 明文只在配对码有效期内可回放；过期即抹除，不让它跟着 24 小时保留期继续躺在盘上。
+    for record in records.iter_mut() {
+        if record.expires_at_ms <= now {
+            record.issued_plaintext = None;
+        }
+    }
     records.retain(|record| match record.consumed_at_ms {
         Some(consumed) => now.saturating_sub(consumed) <= CONSUMED_RETENTION_MS,
         None => record.expires_at_ms > now,

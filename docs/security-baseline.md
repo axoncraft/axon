@@ -78,6 +78,8 @@ HTTP 入口原生承载 `/gateway/v1/ws`，使桌面端与移动端在单端口�
 
 唯一无需预先持有 Bearer Token 的入口是一次性扫码配对兑换路由 `POST /gateway/v1/pair/redeem`：它只接受尚未过期、且未曾消耗的一次性 `pairToken`（有效窗口 30 秒至 900 秒，默认 300 秒，核销一次立即作废），并仅签发普通 Key，不具备任何超管权限。
 
+核销的幂等例外：客户端可在请求体携带自生成的 `requestId`，同一 `pairToken` 与同一 `requestId` 在配对码有效期内重试时回放原签发结果（不再二次签发），用于抵御「服务端已签发、回执在网络上丢失」造成的孤儿 Key；换 `requestId` 或配对码过期后仍按已消耗拒绝。签发明文仅在配对码有效期内保留、过期即抹除。
+
 ### 3.3 管理面禁止查询串通道
 
 `/api/v1/keys` 只认 `Authorization: Bearer <token>`：

@@ -39,7 +39,7 @@ Authorization: Bearer <token>
 | `GET /gateway/v1/notifications?sessionId=<id>&limit=<n>` | 按会话列出未撤回、未过期的通知，按到达时间倒序；`limit` 缺省 50、上限 200 |
 | `DELETE /gateway/v1/notifications/<notificationId>?sessionId=<id>` | 撤回一条通知；幂等，重复撤回不报错 |
 | `GET /gateway/v1/interactions/<interactionId>` | 查询指定交互的处理结果 |
-| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`deviceTag`、`deviceModel`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`label` 取 `deviceName`（未上报时回落会话预设标签，不加前缀），`deviceTag` 与 `deviceModel` 分别作为设备标签与型号随 Key 落盘（`deviceTag` 独立上报，不取 `deviceName` 的值；超过 64 字符或含控制字符时按未上报处理），客户端信息随 Key 落盘 |
+| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`deviceTag`、`deviceModel`、`requestId`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`requestId` 为客户端生成的幂等键（1–64 位字母、数字、`-`、`_`），同一兑换动作在配对码有效期内重试时回放同一签发结果、不再新签 Key，缺省则保持一次性语义；`label` 取 `deviceName`（未上报时回落会话预设标签，不加前缀），`deviceTag` 与 `deviceModel` 分别作为设备标签与型号随 Key 落盘（`deviceTag` 独立上报，不取 `deviceName` 的值；超过 64 字符或含控制字符时按未上报处理），客户端信息随 Key 落盘 |
 | `/api/v1/...` | 扩展路由族，见下节 |
 
 `POST` 的硬性要求：

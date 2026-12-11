@@ -654,3 +654,7 @@ impl GatewayKeyStore {
 #[cfg(test)]
 #[path = "gateway_keys_tests.rs"]
 mod gateway_keys_tests;
+
+#[cfg(test)]
+#[path = "gateway_keys_audit_tests.rs"]
+mod gateway_keys_audit_tests;

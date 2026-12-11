@@ -219,3 +219,111 @@ fn lan_ipv4_filter_skips_clash_tun_and_link_local() {
     ]);
     assert_eq!(picked, Some(Ipv4Addr::new(192, 168, 40, 76)));
 }
+
+#[test]
+fn redeem_with_same_request_id_replays_same_key_without_orphan() {
+    let dir = axon_test_support::test_temp_path("gateway-pairing-idempotent");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
+    let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
+    let session = pairing_store
+        .create(Some(300), Some("幂等测试"))
+        .expect("生成配对码");
+
+    let first = pairing_store
+        .redeem_with_request_id(
+            &session.pair_token,
+            &key_store,
+            PairingDevice {
+                name: Some("iPhone 16"),
+                tag: None,
+                model: None,
+            },
+            None,
+            None,
+            Some("req-1"),
+        )
+        .expect("首次兑换");
+    // 响应丢失后的同一 requestId 重试：回放同一把 Key 与同一明文，不再新签发。
+    let replay = pairing_store
+        .redeem_with_request_id(
+            &session.pair_token,
+            &key_store,
+            PairingDevice::default(),
+            None,
+            None,
+            Some("req-1"),
+        )
+        .expect("同 requestId 重试应回放");
+    assert_eq!(replay.id, first.id);
+    assert_eq!(replay.plaintext, first.plaintext);
+    assert_eq!(replay.label, first.label);
+    assert_eq!(key_store.list().len(), 1, "重试不得产生孤儿 Key");
+
+    // 不同 requestId 的重放仍按已用拒绝；旧客户端不带 requestId 同样保持一次性。
+    assert_eq!(
+        pairing_store
+            .redeem_with_request_id(
+                &session.pair_token,
+                &key_store,
+                PairingDevice::default(),
+                None,
+                None,
+                Some("req-2"),
+            )
+            .err(),
+        Some(GatewayPairingError::InvalidOrExpired)
+    );
+    assert_eq!(
+        pairing_store
+            .redeem(
+                &session.pair_token,
+                &key_store,
+                PairingDevice::default(),
+                None,
+                None,
+            )
+            .err(),
+        Some(GatewayPairingError::InvalidOrExpired)
+    );
+}
+
+#[test]
+fn redeem_replay_stops_at_pairing_expiry_and_wipes_plaintext() {
+    let dir = axon_test_support::test_temp_path("gateway-pairing-replay-ttl");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
+    let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
+    let session = pairing_store
+        .create(Some(60), Some("ttl"))
+        .expect("生成配对码");
+
+    let first = pairing_store
+        .redeem_at_with_request_id(
+            &session.pair_token,
+            &key_store,
+            PairingDevice::default(),
+            None,
+            None,
+            Some("req-ttl"),
+            session.expires_at_ms.saturating_sub(1),
+        )
+        .expect("有效期内兑换");
+
+    // 配对码过期后，同一 requestId 也不能再回放；过期请求顺手把盘上明文抹掉。
+    assert_eq!(
+        pairing_store
+            .redeem_at_with_request_id(
+                &session.pair_token,
+                &key_store,
+                PairingDevice::default(),
+                None,
+                None,
+                Some("req-ttl"),
+                session.expires_at_ms,
+            )
+            .err(),
+        Some(GatewayPairingError::InvalidOrExpired)
+    );
+    let disk =
+        std::fs::read_to_string(dir.join(DEFAULT_PAIRING_STORE_RELATIVE_PATH)).expect("读配对存储");
+    assert!(!disk.contains(&first.plaintext), "过期后明文必须从盘上抹除");
+}

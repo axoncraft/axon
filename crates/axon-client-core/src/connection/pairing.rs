@@ -212,6 +212,8 @@ pub fn redeem_pairing_qr_with_device(
     device: PairDeviceInfo<'_>,
     budget: Duration,
 ) -> Result<RedeemedPairing, String> {
+    // 一次用户兑换动作一个幂等键：候选重试、直连转穿透都复用它，服务端据此回放同一签发结果。
+    let request_id = uuid::Uuid::new_v4().to_string();
     let candidates = dedup_normalized(&payload.endpoints);
     if candidates.is_empty() && payload.tunnel.is_none() {
         return Err("配对二维码缺少可用的网关候选地址".to_owned());
@@ -234,6 +236,7 @@ pub fn redeem_pairing_qr_with_device(
             &candidate_http_bases,
             payload.tunnel.as_ref(),
             &payload.pair_token,
+            &request_id,
             device,
             &profile_label,
             deadline,
@@ -245,6 +248,7 @@ pub fn redeem_pairing_qr_with_device(
                     return redeem_via_tunnel(
                         tunnel,
                         &payload.pair_token,
+                        &request_id,
                         device,
                         &profile_label,
                         candidate_http_bases,
@@ -260,6 +264,7 @@ pub fn redeem_pairing_qr_with_device(
         return redeem_via_tunnel(
             tunnel,
             &payload.pair_token,
+            &request_id,
             device,
             &profile_label,
             candidate_http_bases,
@@ -279,11 +284,12 @@ fn redeem_and_probe_direct(
     candidate_http_bases: &[String],
     tunnel: Option<&TunnelPairingInfo>,
     pair_token: &str,
+    request_id: &str,
     device: PairDeviceInfo<'_>,
     profile_label: &str,
     deadline: Deadline,
 ) -> Result<RedeemedPairing, DirectRedeemError> {
-    let redeemed = redeem_across_candidates(candidates, pair_token, device, deadline)?;
+    let redeemed = redeem_across_candidates(candidates, pair_token, request_id, device, deadline)?;
     // 兑换已成功的候选优先探测，不再重打排在前面但已证实不可达的候选地址。
     let mut probe_order = Vec::with_capacity(candidate_http_bases.len());
     probe_order.push(redeemed.0.http_base.clone());
@@ -356,13 +362,14 @@ fn trim_non_empty(value: Option<&str>) -> Option<&str> {
 fn redeem_via_tunnel(
     tunnel: &TunnelPairingInfo,
     pair_token: &str,
+    request_id: &str,
     device: PairDeviceInfo<'_>,
     profile_label: &str,
     lan_candidates: Vec<String>,
     budget: Duration,
 ) -> Result<RedeemedPairing, String> {
     let validated = validate_tunnel_pairing_info(tunnel.clone())?;
-    let mut body = serde_json::json!({ "pairToken": pair_token });
+    let mut body = serde_json::json!({ "pairToken": pair_token, "requestId": request_id });
     attach_client_fields(&mut body, device.name, device.tag, device.model);
     let body_json = body.to_string();
     let client = TunnelTransport::new(TunnelClientConfig {
@@ -388,12 +395,7 @@ fn redeem_via_tunnel(
     if status != 200 {
         return Err(format!("穿透配对接口返回状态码 {status}"));
     }
-    let parsed: RedeemKeyResponse =
-        serde_json::from_str(&text).map_err(|e| format!("配对回执无法识别：{e}"))?;
-    let pending = PendingCredential::new(parsed.plaintext);
-    if pending.is_empty() {
-        return Err("网关返回了空的普通 Key".to_owned());
-    }
+    let pending = parse_redeem_payload(&text)?;
 
     let meta_url = format!("{base}/api/v1/meta");
     let (meta_status, _) = client
@@ -419,13 +421,25 @@ fn redeem_via_tunnel(
     })
 }
 
+/// 解析兑换回执并校验明文非空；供直连与穿透两条路径共用。
+fn parse_redeem_payload(text: &str) -> Result<PendingCredential, String> {
+    let parsed: RedeemKeyResponse =
+        serde_json::from_str(text).map_err(|error| format!("配对回执无法识别：{error}"))?;
+    let pending = PendingCredential::new(parsed.plaintext);
+    if pending.is_empty() {
+        return Err("网关返回了空的普通 Key".to_owned());
+    }
+    Ok(pending)
+}
+
 fn redeem_across_candidates(
     candidates: &[CloudAddress],
     pair_token: &str,
+    request_id: &str,
     device: PairDeviceInfo<'_>,
     deadline: Deadline,
 ) -> Result<(CloudAddress, PendingCredential), DirectRedeemError> {
-    let mut body = serde_json::json!({ "pairToken": pair_token });
+    let mut body = serde_json::json!({ "pairToken": pair_token, "requestId": request_id });
     attach_client_fields(&mut body, device.name, device.tag, device.model);
     let body_bytes = serde_json::to_vec(&body)
         .map_err(|error| DirectRedeemError::Terminal(format!("构造配对请求失败：{error}")))?;
@@ -452,17 +466,33 @@ fn redeem_across_candidates(
                 let status = response.status().as_u16();
                 let text = response.into_body().read_to_string().unwrap_or_default();
                 if status == 200 {
-                    let parsed: RedeemKeyResponse =
-                        serde_json::from_str(&text).map_err(|error| {
-                            DirectRedeemError::Terminal(format!("配对回执无法识别：{error}"))
-                        })?;
-                    let pending = PendingCredential::new(parsed.plaintext);
-                    if pending.is_empty() {
-                        return Err(DirectRedeemError::Terminal(
-                            "网关返回了空的普通 Key".to_owned(),
-                        ));
+                    match parse_redeem_payload(&text) {
+                        Ok(pending) => return Ok((addr.clone(), pending)),
+                        Err(parse_error) => {
+                            // 服务端已按 requestId 签发但回执损坏：用同一幂等键再取一次。
+                            if let Some(retry_remaining) = deadline.remaining() {
+                                let retry_timeout = retry_remaining
+                                    .max(Duration::from_millis(300))
+                                    .min(retry_remaining);
+                                let retry_pending = endpoint::http_agent(retry_timeout)
+                                    .post(&url)
+                                    .header("content-type", "application/json")
+                                    .header("accept", "application/json")
+                                    .send(&body_bytes)
+                                    .ok()
+                                    .filter(|retry| retry.status().as_u16() == 200)
+                                    .and_then(|retry| {
+                                        let retry_text =
+                                            retry.into_body().read_to_string().unwrap_or_default();
+                                        parse_redeem_payload(&retry_text).ok()
+                                    });
+                                if let Some(pending) = retry_pending {
+                                    return Ok((addr.clone(), pending));
+                                }
+                            }
+                            return Err(DirectRedeemError::Terminal(parse_error));
+                        }
                     }
-                    return Ok((addr.clone(), pending));
                 }
                 if status == 401 || status == 403 {
                     return Err(DirectRedeemError::Terminal(
