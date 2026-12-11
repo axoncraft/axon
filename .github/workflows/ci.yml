@@ -59,13 +59,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # master 直推走 Quick Gate（轻量门禁）：不跑三端编译矩阵，只做 docs 与空白/格式/豁免检查。
-          # 全量矩阵留给 PR 与发版 tag，避免日常提交吃满 CI 时长。
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
-            echo "branch push -> quick gate only"
-            echo "code=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          # master 直推同样进入编译矩阵：主干没有编译门禁时，回归只能等到打 tag 才暴露
+          # （2026-12-11 的 Unix no such table 就是这样潜伏了两天）。
+          # 时长由「分支推送轻量模式」兜住：Windows / macOS 腿在分支上只做编译级验证，
+          # 三腿全量留给 PR 与发版 tag。
 
           # 分支新建、tag 首次推送与人工触发时没有可比较的基线，按有代码改动处理
           if [ -z "${BASE_SHA}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
@@ -313,8 +310,14 @@ jobs:
       # 其余 28 个没有平台分支，在 Linux 腿已完整覆盖，重复跑不产生额外信息。
       # 依赖的 lib 仍会因 doctor / smoke 被编译，省下的是这些 crate 测试目标的编译与执行。
       - name: 单元测试
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code == 'true' && (github.ref_type == 'tag' || github.event_name == 'pull_request' || runner.os == 'Linux')
         run: cargo test --locked ${{ matrix.test_scope }}
+
+      # 分支推送时另两条腿只做编译级验证：类型与 cfg 分支错误当场可见，
+      # 平台的运行时差异留给 tag / PR 的全量三腿。
+      - name: 编译验证（分支推送）
+        if: needs.changes.outputs.code == 'true' && github.ref_type != 'tag' && github.event_name != 'pull_request' && runner.os != 'Linux'
+        run: cargo test --locked --no-run ${{ matrix.test_scope }}
 
       # release 全量编译（43 crate + tauri）是整条腿最贵的一步。发行包结构在各平台一致，
       # 没必要在 3 条腿各跑一次 release；Windows/macOS 只用 debug 产物验证运行时。
@@ -323,11 +326,11 @@ jobs:
         run: ${{ matrix.python }} tools/smoke-cli-package.py
 
       - name: Daemon 与 doctor smoke
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code == 'true' && (github.ref_type == 'tag' || github.event_name == 'pull_request' || runner.os == 'Linux')
         run: cargo run -p axon-cli -- doctor --check runtime
 
       - name: TUI three-region smoke
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code == 'true' && (github.ref_type == 'tag' || github.event_name == 'pull_request' || runner.os == 'Linux')
         run: ${{ matrix.python }} tools/smoke-tui.py
 
   mobile:
