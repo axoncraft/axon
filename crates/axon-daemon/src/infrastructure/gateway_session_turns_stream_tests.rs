@@ -17,6 +17,9 @@ const WAIT: Duration = Duration::from_secs(5);
 struct Fixture {
     store: SqliteRuntimeStore,
     session_id: DaemonSessionId,
+    /// 临时目录句柄必须与 store 同寿：只当局部变量时，`new` 返回即被回收，
+    /// 之后新建连接会在已删路径上重建空库（Linux 可删被占用文件，表现为 no such table）。
+    _directory: axon_test_support::TestTempDir,
 }
 
 impl Fixture {
@@ -25,7 +28,11 @@ impl Fixture {
         let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
         let session_id = axon_session::new_session_id();
         store.create_session(&session_id, ".", 1).expect("会话行");
-        Self { store, session_id }
+        Self {
+            store,
+            session_id,
+            _directory: directory,
+        }
     }
 
     /// 落一条派发轮：渠道即派发标记，它可以不带 lease 直接结算。
