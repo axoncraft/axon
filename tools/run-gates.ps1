@@ -26,6 +26,8 @@ param(
     # 与日常门禁的 fingerprint 不一致，每次都会全量重编（axon-cli 单个 lib 目标实测 201s），
     # 成本与代码门禁的迭代频率不匹配。发布前或改动性能敏感路径时显式加 -Perf。
     [switch]$Perf,
+    # 全量模式（发布前用）：忽略变更闭包，各门禁按全仓跑，不做增量裁剪。
+    [switch]$Full,
     # 启用 sccache 作为 RUSTC_WRAPPER。首次会触发一次全量重编，之后跨 worktree 与
     # 跨 feature 组合复用对象文件。
     [switch]$Sccache
@@ -221,7 +223,7 @@ function Add-GateTiming([string]$Name, [string]$Status, [int]$Seconds) {
 
 # 1) 文档门禁：只在 Markdown 有改动时跑（全仓链接扫描实测 14.5 秒）
 Invoke-Gate 'check-docs.py' {
-    if ($changedMarkdown.Count -eq 0) {
+    if (-not $Full -and $changedMarkdown.Count -eq 0) {
         Write-Host '[gate] 无 Markdown 改动，跳过'
         return
     }
@@ -232,11 +234,12 @@ Invoke-Gate 'check-docs.py' {
 #    增量模式：全量扫 2000 多个源文件实测 75.1 秒；逐文件规则只需看本次改动，
 #    Cargo.toml 依赖边界与配置范围仍在脚本内部跑全量。
 Invoke-Gate 'check-architecture.py' {
-    if ($changedRustFiles.Count -eq 0 -and $changedManifests.Count -eq 0) {
+    if (-not $Full -and $changedRustFiles.Count -eq 0 -and $changedManifests.Count -eq 0) {
         Write-Host '[gate] 无 Rust 源码或清单改动，跳过架构检查'
         return
     }
-    & python -X utf8 ./tools/check-architecture.py --changed-files @changedRustFiles
+    if ($Full) { & python -X utf8 ./tools/check-architecture.py }
+    else { & python -X utf8 ./tools/check-architecture.py --changed-files @changedRustFiles }
 }
 
 # 3) 空白与冲突痕迹
@@ -251,14 +254,19 @@ Invoke-Gate 'git diff --check' {
 #    全量模式保持 cargo fmt --all（语义不变）；快检只查本次改动的 .rs：
 #    全仓 rustfmt 要扫 2301 个文件、固定 20 秒以上且与改动量无关。
 Invoke-Gate 'cargo fmt --all --check' {
-    if ($changedRustFiles.Count -eq 0) {
+    if (-not $Full -and $changedRustFiles.Count -eq 0) {
         Write-Host '[gate] 无 Rust 改动，跳过格式检查'
         return
     }
-    $edition = (Select-String -Path 'Cargo.toml' -Pattern '^\s*edition\s*=\s*"(\d+)"' | Select-Object -First 1).Matches.Groups[1].Value
-    if (-not $edition) { throw '无法从 Cargo.toml 解析 edition' }
-    Write-Host ("[gate] 只检查 {0} 个变更文件（edition {1}）" -f $changedRustFiles.Count, $edition)
-    & rustfmt "--edition" $edition "--check" @changedRustFiles
+    if ($Full) {
+        Write-Host '[gate] 全量模式：cargo fmt --all --check'
+        & cargo fmt --all --check
+    } else {
+        $edition = (Select-String -Path 'Cargo.toml' -Pattern '^\s*edition\s*=\s*"(\d+)"' | Select-Object -First 1).Matches.Groups[1].Value
+        if (-not $edition) { throw '无法从 Cargo.toml 解析 edition' }
+        Write-Host ("[gate] 只检查 {0} 个变更文件（edition {1}）" -f $changedRustFiles.Count, $edition)
+        & rustfmt "--edition" $edition "--check" @changedRustFiles
+    }
 }
 
 # 5) 编译期 lint 豁免检查
@@ -272,32 +280,42 @@ Skip-Gate 'cargo check --locked --workspace --all-targets' '由 clippy 覆盖：
 # 7) Clippy 静态分析（只编译不执行，不需要隔离）
 #    默认只编变更 crate；反向依赖不在此编译，提交前可手动补跑全量 cargo clippy --workspace。
 Invoke-Gate 'cargo clippy --locked --workspace --all-targets -D warnings' {
-    if ($changedCrates.Count -eq 0) {
+    if (-not $Full -and $changedCrates.Count -eq 0) {
         Write-Host '[gate] 无 Rust 改动，跳过 clippy'
         return
     }
-    $pkgArgs = @($changedCrates | ForEach-Object { @('-p', $_) })
-    Write-Host ("[gate] 只分析变更 crate（反向依赖未编译）：{0}" -f ($changedCrates -join ', '))
-    cargo clippy --locked @pkgArgs --all-targets -- -D warnings 2>&1 | Select-Object -Last 40
+    if ($Full) {
+        Write-Host '[gate] 全量模式：cargo clippy --workspace'
+        cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | Select-Object -Last 40
+    } else {
+        $pkgArgs = @($changedCrates | ForEach-Object { @('-p', $_) })
+        Write-Host ("[gate] 只分析变更 crate（反向依赖未编译）：{0}" -f ($changedCrates -join ', '))
+        cargo clippy --locked @pkgArgs --all-targets -- -D warnings 2>&1 | Select-Object -Last 40
+    }
 }
 
 # 8) 单元测试：必须隔离，测试会打开运行态库
 #    全量实测 1439 秒，是整套门禁里最大的一项，且几乎全是编译时间。
 #    默认只编并跑变更 crate，反向依赖的用例不在其中（全仓测试请补跑隔离全量）。
 Invoke-Gate 'cargo test --locked --workspace' {
-    if ($changedCrates.Count -eq 0) {
+    if (-not $Full -and $changedCrates.Count -eq 0) {
         Write-Host '[gate] 无 Rust 改动，跳过测试'
         return
     }
-    $pkgArgs = @($changedCrates | ForEach-Object { @('-p', $_) })
-    Write-Host ("[gate] 只跑变更 crate（反向依赖未覆盖）：{0}" -f ($changedCrates -join ', '))
-    Invoke-Isolated { cargo test --locked @pkgArgs 2>&1 | Select-Object -Last 60 }
+    if ($Full) {
+        Write-Host '[gate] 全量模式：cargo test --workspace'
+        Invoke-Isolated { cargo test --locked --workspace 2>&1 | Select-Object -Last 60 }
+    } else {
+        $pkgArgs = @($changedCrates | ForEach-Object { @('-p', $_) })
+        Write-Host ("[gate] 只跑变更 crate（反向依赖未覆盖）：{0}" -f ($changedCrates -join ', '))
+        Invoke-Isolated { cargo test --locked @pkgArgs 2>&1 | Select-Object -Last 60 }
+    }
 }
 
 # 9) 前端：桌面端 UI
 if (Test-Path ./crates/axon-desktop/ui/package.json) {
     Invoke-Gate 'desktop ui: npm ci + build' {
-        if (-not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
+        if (-not $Full -and -not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
         # npm ci 会删掉 node_modules 重装（实测 30 到 120 秒）；package-lock 没变时纯属浪费。
         $uiDir = 'crates/axon-desktop/ui'
         $nm = Join-Path $uiDir 'node_modules'
@@ -312,7 +330,7 @@ if (Test-Path ./crates/axon-desktop/ui/package.json) {
         npm --prefix $uiDir run build 2>&1 | Select-Object -Last 8
     }
     Invoke-Gate 'desktop ui: lint + test' {
-        if (-not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
+        if (-not $Full -and -not $needDesktopUi) { Write-Host '[gate] 无桌面 UI 或共享 UI 改动，跳过'; return }
         npm --prefix crates/axon-desktop/ui run lint 2>&1 | Select-Object -Last 20
         $lintCode = $LASTEXITCODE
         npm --prefix crates/axon-desktop/ui test 2>&1 | Select-Object -Last 25
@@ -323,7 +341,7 @@ if (Test-Path ./crates/axon-desktop/ui/package.json) {
 # 10) 前端：移动端 UI
 if (Test-Path ./crates/axon-mobile/ui/package.json) {
     Invoke-Gate 'mobile ui: npm ci + build' {
-        if (-not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
+        if (-not $Full -and -not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
         # 同上：锁文件未变就不重装依赖。
         $uiDir = 'crates/axon-mobile/ui'
         $nm = Join-Path $uiDir 'node_modules'
@@ -338,7 +356,7 @@ if (Test-Path ./crates/axon-mobile/ui/package.json) {
         npm --prefix $uiDir run build 2>&1 | Select-Object -Last 8
     }
     Invoke-Gate 'mobile ui: lint + test' {
-        if (-not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
+        if (-not $Full -and -not $needMobileUi) { Write-Host '[gate] 无移动 UI 或共享 UI 改动，跳过'; return }
         npm --prefix crates/axon-mobile/ui run lint 2>&1 | Select-Object -Last 20
         $lintCode = $LASTEXITCODE
         npm --prefix crates/axon-mobile/ui test 2>&1 | Select-Object -Last 25
@@ -353,7 +371,7 @@ Invoke-Gate 'check-versions.py' {
 
 # 12) UI 契约门禁
 Invoke-Gate 'check-ui-contract.py' {
-    if (-not $needDesktopUi -and -not $needMobileUi) {
+    if (-not $Full -and -not $needDesktopUi -and -not $needMobileUi) {
         Write-Host '[gate] 无 UI 改动，跳过'
         return
     }
