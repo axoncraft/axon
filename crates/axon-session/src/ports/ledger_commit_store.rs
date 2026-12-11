@@ -57,4 +57,19 @@ pub trait LedgerCommitStore: Send + Sync {
         expected_goal_revision: u64,
         event: &LedgerEvent,
     ) -> Result<(), LedgerCommitError>;
+
+    /// 目标轮收口：在同一事务里提交执行终态、可复查结果、目标 revision 与流水账。
+    ///
+    /// 与 [`LedgerCommitStore::commit_execution`] 的唯一区别是守卫：目标执行轮由 Daemon
+    /// 直接投递成 Interaction，不持有 `work_items` lease，因此这里按「执行仍在途 + 目标
+    /// revision 未变」收敛，不校验 owner/token。结果按 `execution_id` 幂等，重复收口不
+    /// 会改写已经落定的结论。
+    fn conclude_goal_execution(
+        &self,
+        execution: &ExecutionRecord,
+        result: &ResultRecord,
+        goal: &GoalRecord,
+        expected_goal_revision: u64,
+        event: &LedgerEvent,
+    ) -> Result<(), LedgerCommitError>;
 }

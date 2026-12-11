@@ -92,6 +92,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   onClearIncomingShareAttachment,
 }) => {
   const metricsOpenRef = useRef<(() => void) | null>(null);
+  const goalsRefreshRef = useRef<(() => void) | null>(null);
   const shortViewport = viewportState?.shortViewport === true;
   const health = snapshot?.health;
 
@@ -261,6 +262,9 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           onRefresh={() => {
             void retryProbe();
             onRetryWorkspaces();
+            if (isConnected && section === 'goals') {
+              goalsRefreshRef.current?.();
+            }
           }}
           onReloadSession={() => sessionReloadRef.current?.()}
         />
@@ -315,6 +319,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             connectionKey={connectionKey}
             configRevision={configRevision}
             metricsOpenRef={metricsOpenRef}
+            goalsRefreshRef={goalsRefreshRef}
             goalsOpen={goalsOpen}
             onCloseGoals={() => onSetGoalsOpen(false)}
             subagentsOpen={subagentsOpen}

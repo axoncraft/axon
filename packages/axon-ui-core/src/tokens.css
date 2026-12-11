@@ -1676,6 +1676,7 @@ summary:focus-visible {
   html[data-pointer='coarse'] .axon-page-btn,
   html[data-pointer='coarse'] .axon-switch,
   html[data-pointer='coarse'] .axon-btn,
+  html[data-pointer='coarse'] .axon-hit-y,
   html[data-pointer='coarse'] .axon-segment-btn {
     position: relative;
   }

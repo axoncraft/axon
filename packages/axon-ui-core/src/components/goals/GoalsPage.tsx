@@ -1,7 +1,7 @@
 import React from 'react';
 
 import { AlertCircleIcon, ChecklistIcon, RefreshIcon, SearchIcon } from '../../icons';
-import type { GoalCardView } from '../../goalTypes';
+import type { GoalCardView, GoalDetailView } from '../../goalTypes';
 import {
   countGoals,
   countSummary,
@@ -18,6 +18,7 @@ import { PageShell } from '../ui/shell';
 import { Banner, EmptyState, LoadingState, Panel, Text } from '../ui/surfaces';
 import { GoalBoard } from './GoalBoard';
 import { GoalDetailDialog } from './GoalDetailDialog';
+import { MobileGoalBoard } from './MobileGoalBoard';
 
 /*
  * 目标看板页。
@@ -37,6 +38,16 @@ export interface GoalSessionTarget {
   title: string;
 }
 
+/** 自定义详情视图所需的参数（供移动端底部抽屉或其它宿主接管）。 */
+export interface GoalDetailRenderProps {
+  goal: GoalCardView | null;
+  detail: GoalDetailView | null;
+  loading: boolean;
+  error: string | null;
+  onClose: () => void;
+  onEnterSession: (() => void) | null;
+}
+
 const FILTER_OPTIONS: readonly { value: GoalFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'open', label: '未完成' },
@@ -48,9 +59,23 @@ const PAGE_TITLE = '目标看板';
 export interface GoalsPageProps {
   /** 进入执行会话：把会话目标交给上层，由它切到真实会话视图。 */
   onOpenSession?: (target: GoalSessionTarget) => void;
+  /** 移动端看板布局（状态页签与自适应流式卡片）。 */
+  mobile?: boolean;
+  /** 嵌入移动工作台单顶栏，隐藏桌面 PageShell 顶栏。 */
+  embedded?: boolean;
+  /** 向外层顶栏注册看板刷新函数，避免页面内重复显示刷新按钮。 */
+  onRegisterRefresh?: (refresh: (() => void) | null) => void;
+  /** 自定义详情渲染（例如移动端接入原生底部抽屉）。 */
+  renderDetail?: (props: GoalDetailRenderProps) => React.ReactNode;
 }
 
-export const GoalsPage: React.FC<GoalsPageProps> = ({ onOpenSession }) => {
+export const GoalsPage: React.FC<GoalsPageProps> = ({
+  onOpenSession,
+  mobile = false,
+  embedded = false,
+  onRegisterRefresh,
+  renderDetail,
+}) => {
   const [query, setQuery] = React.useState('');
   const [filter, setFilter] = React.useState<GoalFilter>('all');
   const [expanded, setExpanded] = React.useState<GoalColumnId[]>([]);
@@ -58,6 +83,12 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({ onOpenSession }) => {
   // 看板始终是这一页的唯一视图，进入会话交给上层，因此看板不必为执行页暂停轮询。
   const feed = useGoalBoard();
   const detailFeed = useGoalDetail(detailGoal?.goalId ?? null, detailGoal !== null);
+
+  React.useEffect(() => {
+    if (onRegisterRefresh === undefined) return undefined;
+    onRegisterRefresh(feed.refresh);
+    return () => onRegisterRefresh(null);
+  }, [onRegisterRefresh, feed.refresh]);
 
   const goals = feed.view?.goals ?? [];
   const visible = React.useMemo(
@@ -138,8 +169,47 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({ onOpenSession }) => {
     </Button>
   );
 
-  return (
-    <PageShell title={PAGE_TITLE} actions={refreshAction} fill wide>
+  const resolvedDetailGoal = detailGoal !== null ? (detailFeed.detail?.goal ?? detailGoal) : null;
+  const detailProps: GoalDetailRenderProps = {
+    goal: detailGoal,
+    detail: detailFeed.detail,
+    loading: detailFeed.loading,
+    error: detailFeed.error,
+    onClose: () => setDetailGoal(null),
+    // 详情比列表多解析一步全局目标的工作区，因此「能否进会话」以详情为准：
+    // 列表卡上没有工作区时，用户在这里仍然拿得到入口。
+    onEnterSession:
+      resolvedDetailGoal !== null && hasSessionBinding(resolvedDetailGoal)
+        ? () => enterSession(resolvedDetailGoal)
+        : null,
+  };
+  const detailNode = renderDetail !== undefined ? renderDetail(detailProps) : <GoalDetailDialog {...detailProps} />;
+
+  if (mobile) {
+    return (
+      <>
+        <MobileGoalBoard
+          goals={goals}
+          truncated={truncated}
+          loading={feed.loading}
+          error={feed.error}
+          pollError={feed.pollError}
+          hasData={feed.view !== null}
+          query={query}
+          onQueryChange={setQuery}
+          expanded={expanded}
+          onExpand={expandColumn}
+          onRefresh={feed.refresh}
+          hostRefreshHandled={onRegisterRefresh !== undefined}
+          onInspectGoal={setDetailGoal}
+          onOpenSession={openGoal}
+        />
+        {detailNode}
+      </>
+    );
+  }
+
+  const boardStage = (
       <div className="flex-1 min-h-0 flex flex-col gap-3.5">
         <div className="shrink-0 flex flex-wrap items-center gap-2.5">
           <div className="w-full sm:w-80">
@@ -216,21 +286,23 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({ onOpenSession }) => {
           />
         )}
       </div>
+  );
 
-      <GoalDetailDialog
-        goal={detailGoal}
-        detail={detailFeed.detail}
-        loading={detailFeed.loading}
-        error={detailFeed.error}
-        onClose={() => setDetailGoal(null)}
-        // 详情比列表多解析一步全局目标的工作区，因此「能否进会话」以详情为准：
-        // 列表卡上没有工作区时，用户在这里仍然拿得到入口。
-        onEnterSession={
-          detailGoal !== null && hasSessionBinding(detailFeed.detail?.goal ?? detailGoal)
-            ? () => enterSession(detailFeed.detail?.goal ?? detailGoal)
-            : null
-        }
-      />
+  if (embedded) {
+    return (
+      <main className="flex-1 min-w-0 h-full flex flex-col bg-canvas overflow-clip">
+        <div className="flex-1 min-h-0 overflow-clip">
+          <div className="w-full h-full min-h-0 flex flex-col px-4 py-3.5">{boardStage}</div>
+        </div>
+        {detailNode}
+      </main>
+    );
+  }
+
+  return (
+    <PageShell title={PAGE_TITLE} actions={refreshAction} fill wide>
+      {boardStage}
+      {detailNode}
     </PageShell>
   );
 };

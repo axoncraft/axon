@@ -37,6 +37,8 @@ export interface GoalContractSectionsProps {
   loading?: boolean;
   /** 详情读取失败原因。 */
   error?: string | null;
+  /** 紧凑模式（移动端详情抽屉减少空白占位）。 */
+  compact?: boolean;
 }
 
 export const GoalContractSections: React.FC<GoalContractSectionsProps> = ({
@@ -51,14 +53,17 @@ export const GoalContractSections: React.FC<GoalContractSectionsProps> = ({
   latestResultSucceeded = null,
   loading = false,
   error = null,
+  compact = false,
 }) => {
   const hasCancelReason =
     cancellationReason !== null && cancellationReason.trim().length > 0;
   const hasLatestResult =
     latestResultSummary !== null && latestResultSummary.trim().length > 0;
 
+  const cardMinHeight = compact ? 'min-h-[84px]' : 'min-h-[132px]';
+
   const objectiveCard = (
-    <div className="h-full min-h-[132px] rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col justify-between gap-2.5">
+    <div className={`h-full ${cardMinHeight} rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col justify-between gap-2.5`}>
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="h-5 inline-flex items-center gap-1.5">
@@ -115,7 +120,7 @@ export const GoalContractSections: React.FC<GoalContractSectionsProps> = ({
   );
 
   const stepsCard = (
-    <div className="h-full min-h-[132px] rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col gap-2.5">
+    <div className={`h-full ${cardMinHeight} rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col gap-2.5`}>
       <div className="flex items-center justify-between gap-2">
         <span className="h-5 inline-flex items-center gap-1.5">
           <ListIcon size={13} className="shrink-0 text-gold-ink" />
@@ -154,7 +159,7 @@ export const GoalContractSections: React.FC<GoalContractSectionsProps> = ({
   );
 
   const acceptanceCard = (
-    <div className="h-full min-h-[132px] rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col gap-2.5">
+    <div className={`h-full ${cardMinHeight} rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 flex flex-col gap-2.5`}>
       <div className="flex items-center justify-between gap-2">
         <span className="h-5 inline-flex items-center gap-1.5">
           <CheckIcon size={13} className="shrink-0 text-ok-ink" />

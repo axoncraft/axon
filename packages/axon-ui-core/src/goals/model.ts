@@ -303,3 +303,207 @@ export function countSummary(
   if (!truncated) return base;
   return `${base} · 已达上限，仅显示 ${limit} 个`;
 }
+
+/** 移动端目标看板页签标识：全部 + 四类状态栏目。 */
+export type GoalMobileTabId = 'all' | GoalColumnId;
+
+/** 移动端页签顺序：全部在首，进行中紧随其后方便单手直达。 */
+export const GOAL_MOBILE_TABS: readonly { id: GoalMobileTabId; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'running', label: '进行中' },
+  { id: 'proposed', label: '待开始' },
+  { id: 'paused', label: '已暂停' },
+  { id: 'settled', label: '已结束' },
+];
+
+/** 移动端「全部」页签下的分组紧要顺序：在跑与待留意在前，已结束沉底。 */
+export const MOBILE_GROUP_ORDER: readonly GoalColumnId[] = [
+  'running',
+  'paused',
+  'proposed',
+  'settled',
+];
+
+/** 移动端各页签计数分布。 */
+export type GoalMobileTabCounts = Record<GoalMobileTabId, number>;
+
+/** 统计一组目标在移动端五个页签中的数量分布。 */
+export function countMobileTabs(goals: readonly GoalCardView[]): GoalMobileTabCounts {
+  const counts: GoalMobileTabCounts = {
+    all: goals.length,
+    running: 0,
+    proposed: 0,
+    paused: 0,
+    settled: 0,
+  };
+  for (const goal of goals) {
+    counts[goalStatusMeta(goal.status).column] += 1;
+  }
+  return counts;
+}
+
+const COLUMN_LABEL_MAP: Record<GoalColumnId, string> = {
+  proposed: '待开始',
+  running: '进行中',
+  paused: '已暂停',
+  settled: '已结束',
+};
+
+/** 状态在同一栏目内的展示权重：等待中需要人为介入，优先于普通在跑；其余按默认权重。 */
+function mobileStatusPriority(status: GoalStatus): number {
+  if (status === 'waiting') return 0;
+  if (status === 'active') return 1;
+  if (status === 'paused') return 2;
+  if (status === 'proposed') return 3;
+  if (status === 'failed') return 4;
+  if (status === 'completed') return 5;
+  return 6;
+}
+
+/**
+ * 移动端目标排序：最近有动态的目标排在最前面，同时间时需关注的状态靠前。
+ *
+ * 这样刚在对话里下发的新目标与最新完成结果会直接停在首屏，不需要向下翻阅历史记录。
+ */
+export function sortMobileGoals(goals: readonly GoalCardView[]): GoalCardView[] {
+  return [...goals].sort((a, b) => {
+    if (b.lastActivityAtMs !== a.lastActivityAtMs) {
+      return b.lastActivityAtMs - a.lastActivityAtMs;
+    }
+    if (b.updatedAtMs !== a.updatedAtMs) {
+      return b.updatedAtMs - a.updatedAtMs;
+    }
+    return mobileStatusPriority(a.status) - mobileStatusPriority(b.status);
+  });
+}
+
+/** 移动端「全部」页签下的非空分组切片（跳过空分组，避免空框占屏）。 */
+export function mobileGoalGroups(
+  goals: readonly GoalCardView[],
+  expanded: readonly GoalColumnId[],
+  limit: number = COLUMN_CARD_LIMIT,
+): GoalColumnSlice[] {
+  const result: GoalColumnSlice[] = [];
+  for (const columnId of MOBILE_GROUP_ORDER) {
+    const members = sortMobileGoals(
+      goals.filter((goal) => goalStatusMeta(goal.status).column === columnId),
+    );
+    if (members.length === 0) continue;
+    const cap = expanded.includes(columnId)
+      ? members.length
+      : Math.min(limit, members.length);
+    result.push({
+      id: columnId,
+      label: COLUMN_LABEL_MAP[columnId],
+      dot: columnHeaderDot(columnId, members),
+      total: members.length,
+      visible: members.slice(0, cap),
+      hidden: members.length - cap,
+    });
+  }
+  return result;
+}
+
+/** 移动端单个状态页签的渲染切片。 */
+export function mobileTabSlice(
+  goals: readonly GoalCardView[],
+  columnId: GoalColumnId,
+  expanded: readonly GoalColumnId[],
+  limit: number = COLUMN_CARD_LIMIT,
+): GoalColumnSlice {
+  const members = sortMobileGoals(
+    goals.filter((goal) => goalStatusMeta(goal.status).column === columnId),
+  );
+  const cap = expanded.includes(columnId)
+    ? members.length
+    : Math.min(limit, members.length);
+  return {
+    id: columnId,
+    label: COLUMN_LABEL_MAP[columnId],
+    dot: columnHeaderDot(columnId, members),
+    total: members.length,
+    visible: members.slice(0, cap),
+    hidden: members.length - cap,
+  };
+}
+
+/** 移动端卡片焦点的语义提示：等待原因 > 下一步 > 已收口结果摘要。 */
+export interface MobileGoalCue {
+  kind: 'waiting' | 'next' | 'result';
+  label: string;
+  text: string;
+  tone: 'warning' | 'default' | 'ok' | 'danger';
+}
+
+/** 提取移动端卡片最值得一眼看清的进展或结果提示。 */
+export function mobileGoalCue(goal: GoalCardView): MobileGoalCue | null {
+  const baseCue = goalProgressCue(goal);
+  if (baseCue !== null) {
+    return {
+      kind: baseCue.kind,
+      label: baseCue.label,
+      text: baseCue.text,
+      tone: baseCue.tone,
+    };
+  }
+  const summary = cleanPreview(goal.latestResult?.summaryPreview ?? '');
+  if (summary.length > 0) {
+    return {
+      kind: 'result',
+      label: goal.latestResult?.succeeded === false ? '异常' : '结果',
+      text: summary,
+      tone: goal.latestResult?.succeeded === false ? 'danger' : 'ok',
+    };
+  }
+  return null;
+}
+
+/** 移动端页签空态文案。 */
+export function mobileTabEmptyCopy(
+  tab: GoalMobileTabId,
+  hasQuery: boolean,
+): { title: string; description: string; action: 'clear-query' | 'show-all' | 'none' } {
+  if (hasQuery) {
+    return {
+      title: '没有匹配的目标',
+      description:
+        tab === 'all'
+          ? '换个关键词再试一次。'
+          : '当前页签没有匹配目标，可以清空关键词或切到全部查看。',
+      action: 'clear-query',
+    };
+  }
+  if (tab === 'running') {
+    return {
+      title: '暂无进行中的目标',
+      description: '正在执行或等待处理的目标会实时出现在这里。',
+      action: 'show-all',
+    };
+  }
+  if (tab === 'proposed') {
+    return {
+      title: '暂无待开始的目标',
+      description: '尚未启动的规划目标会排在这里。',
+      action: 'show-all',
+    };
+  }
+  if (tab === 'paused') {
+    return {
+      title: '暂无已暂停的目标',
+      description: '被挂起等待恢复的目标会集中显示在这里。',
+      action: 'show-all',
+    };
+  }
+  if (tab === 'settled') {
+    return {
+      title: '暂无已结束的目标',
+      description: '已完成、已失败或已取消的目标会归档到这里。',
+      action: 'show-all',
+    };
+  }
+  return {
+    title: '还没有目标',
+    description: '在对话中交代需要持续推进的目标，进度会在这里集中跟进。',
+    action: 'none',
+  };
+}

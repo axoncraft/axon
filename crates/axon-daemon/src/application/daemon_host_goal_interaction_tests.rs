@@ -12,8 +12,8 @@ use axon_domain::{
 };
 use axon_protocol::{GoalToolCommand, GoalToolRequest};
 use axon_session::{
-    CheckpointTelemetry, EventLogStore, ExecutionStore, GoalStore, SessionEventRecord,
-    SqliteRuntimeStore, WorkspaceResolver, WorkspaceStore,
+    CheckpointTelemetry, EventLogStore, ExecutionStore, GoalStore, ResultStore,
+    SessionEventRecord, SqliteRuntimeStore, WorkspaceResolver, WorkspaceStore,
 };
 use axon_session_runtime::{
     ActionExecutionRequest, RuntimeClock, TurnExecutionError, TurnExecutionOutcome, TurnExecutor,
@@ -222,6 +222,16 @@ fn goal_start_submits_a_goal_attributed_interaction() {
         "执行轮的正文是目标契约全文：{}",
         dispatch.content
     );
+
+    // 首投必须推后兜底重投：执行行仍是 queued，不推后下一拍就会把同一目标投成第二轮。
+    let execution = store
+        .get_execution(&execution_id)
+        .expect("读取执行账本")
+        .expect("执行账本已存在");
+    assert!(
+        execution.retry_at_ms.is_some_and(|at| at > TEST_NOW_MS),
+        "首投后必须推后兜底重投：{execution:?}"
+    );
 }
 
 #[test]
@@ -248,6 +258,19 @@ fn goal_execution_runs_as_a_primary_turn_and_settles_the_ledger() {
         .expect("读取目标")
         .expect("目标已存在");
     assert_eq!(goal.status, GoalStatus::Completed);
+
+    // 结论必须落盘：完成通知与看板都按 (goal, execution) 读这条记录，缺了它
+    // latestResult 永远为空，界面只知道「已完成」却拿不到任何结论。
+    let result = store
+        .result_for_execution(&execution_id)
+        .expect("读取执行结果")
+        .expect("目标执行必须落下结果记录");
+    assert!(result.succeeded, "成功的执行必须落成功结论：{result:?}");
+    assert_eq!(result.goal_id, goal_id);
+    assert!(
+        !result.summary.trim().is_empty(),
+        "结果摘要不能为空，否则完成通知只剩标题"
+    );
 
     // 事件必须带本轮 interaction 归属，否则界面按 interaction 订阅时看不到正文。
     let events = store.replay_events(&session_id, 0, 64).expect("回放事件");
@@ -410,5 +433,57 @@ fn redispatch_skips_an_execution_that_is_already_delivered() {
         inbox_rows(&store).len(),
         before + 1,
         "重复重投不得写入第二条"
+    );
+}
+
+/// 重投耗尽：执行行已被落成 failed，目标也必须收尾成 failed 并留下失败结论。
+///
+/// 只改执行行不管目标，看板会继续显示「进行中」，而这一轮已经不会再被任何一轮领走，
+/// 只是把僵尸从 queued 换成 failed。
+#[test]
+fn exhausted_redispatch_fails_the_goal_with_a_failure_result() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let workspace_id = register_workspace(&store, directory.path());
+    let host = start_host(&store, "goal-exhausted-host");
+    let (goal_id, execution_id, _) = create_running_goal(&host, &store, &workspace_id);
+
+    // 模拟重投次数耗尽：存储层已把执行行落成 failed。
+    let connection = rusqlite::Connection::open(store.path()).expect("打开运行态库");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("设置忙等超时");
+    connection
+        .execute(
+            "UPDATE work_items SET status='failed',attempt=3,retry_at_ms=NULL \
+             WHERE execution_id=?1",
+            [execution_id.as_str()],
+        )
+        .expect("构造重投耗尽态");
+    drop(connection);
+
+    let execution = store
+        .get_execution(&execution_id)
+        .expect("读取执行账本")
+        .expect("执行账本已存在");
+    host.fail_goal_after_exhausted_redispatch(&execution, TEST_NOW_MS);
+
+    let goal = store
+        .get_goal(&goal_id)
+        .expect("读取目标")
+        .expect("目标已存在");
+    assert_eq!(
+        goal.status,
+        GoalStatus::Failed,
+        "重投耗尽的执行必须把目标推进到失败态"
+    );
+    let result = store
+        .result_for_execution(&execution_id)
+        .expect("读取执行结果")
+        .expect("失败的执行必须落下结论");
+    assert!(!result.succeeded, "失败的执行必须落失败结论：{result:?}");
+    assert!(
+        !result.summary.trim().is_empty(),
+        "失败结论也要有可读说明"
     );
 }

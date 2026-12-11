@@ -123,6 +123,19 @@ pub trait ExecutionStore: Send + Sync {
         Ok(false)
     }
 
+    /// 把下一次兜底重投推到指定时刻；不改尝试次数与状态。
+    ///
+    /// 重投成功之后必须调用：执行行仍是 queued，不推后就会被下一拍 due 扫描再次选中，
+    /// 同一轮会在还没跑完时被重复投递成新的 Interaction。
+    fn defer_execution(
+        &self,
+        _execution_id: &ExecutionId,
+        _retry_at_ms: u64,
+        _now_ms: u64,
+    ) -> Result<(), ExecutionStoreError> {
+        Ok(())
+    }
+
     /// 读取 Execution。
     fn get_execution(
         &self,
