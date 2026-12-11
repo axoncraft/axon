@@ -434,13 +434,6 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({
     <>
       <PageShell
         title="自动化任务"
-        description={
-          splitView
-            ? "查看任务的调度、会话与执行历史。"
-            : mobile
-              ? "任务产生的会话都在这里，点一行进入。"
-              : "按计划运行的任务。右侧是任务产生的会话，点一行进入。"
-        }
         actions={
           <>
             {!mobile && (
@@ -498,7 +491,6 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({
             <AutomationList
               jobs={jobs}
               selectedId={rightPane.kind === "task" ? rightPane.jobId : null}
-              sessionsActive={rightPane.kind === "sessions" && rightPane.jobId === null}
               query={query}
               filter={filter}
               page={jobPage}
@@ -514,10 +506,6 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({
               onFilterChange={setFilter}
               onSelect={(jobId) => openTask(jobId)}
               onCreate={create}
-              onShowSessions={() => {
-                backToSessions();
-                setMobileTab("sessions");
-              }}
               onShowAll={() => {
                 setQuery("");
                 setFilter("all");

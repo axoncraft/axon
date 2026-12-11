@@ -1,24 +1,30 @@
 import React from "react";
-import type { CronSessionFilter, CronSessionSummary, CronSessionsResult } from "../../types";
+import type {
+  CronListResult,
+  CronSessionFilter,
+  CronSessionSummary,
+  CronSessionsResult,
+} from "../../types";
 import * as ipc from "../../ipc";
 import {
   AlertCircleIcon,
+  ChevronDownIcon,
   ClockIcon,
   SearchIcon,
   SettingsIcon,
 } from "../../icons";
 import { Button, IconButton, Input, SegmentedControl } from "../ui/controls";
+import { Dropdown, MenuItem } from "../ui/overlays";
 import { Pagination } from "../ui/pagination";
-import { PanelHeader } from "../ui/PanelHeader";
 import {
   Banner,
   Chip,
   EmptyState,
   LoadingState,
-  Panel,
   StateDot,
   Text,
 } from "../ui/surfaces";
+import { AutomationListShell } from "./AutomationListShell";
 import { formatDateTime } from "../pageFormat";
 import {
   SESSION_FILTERS,
@@ -29,11 +35,12 @@ import {
   sessionRunState,
   sessionTitleOf,
 } from "./sessionList";
+import { JOB_FILTERS, jobFilterStatus, type JobFilter } from "./listFilters";
 
 const PAGE_SIZE = 20;
+const TASK_PAGE_SIZE = 20;
 const POLL_MS = 5_000;
 const SEARCH_DEBOUNCE_MS = 250;
-const MAX_JOB_PILLS = 48;
 
 const pageCount = (total: number, pageSize: number) =>
   Math.max(1, Math.ceil(total / pageSize));
@@ -43,12 +50,6 @@ const rangeSummary = (page: number, pageSize: number, total: number): string => 
   const end = Math.min(page * pageSize, total);
   return `第 ${start} 至 ${end} 条，共 ${total} 条`;
 };
-
-/** 快筛胶囊里的一项任务。 */
-interface JobPill {
-  jobId: string;
-  name: string;
-}
 
 export interface AutomationSessionsPanelProps {
   /** 当前聚焦的任务标识；为空表示看全部自动化会话。 */
@@ -87,14 +88,53 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
   const [result, setResult] = React.useState<CronSessionsResult | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
-  const [pills, setPills] = React.useState<JobPill[]>([]);
+  /** 任务选择弹窗：筛选、搜索与分页都在弹窗内完成，不占页面空间。 */
+  const [taskOpen, setTaskOpen] = React.useState(false);
+  const [taskQuery, setTaskQuery] = React.useState("");
+  const [appliedTaskQuery, setAppliedTaskQuery] = React.useState("");
+  const [taskFilter, setTaskFilter] = React.useState<JobFilter>("all");
+  const [taskPage, setTaskPage] = React.useState(1);
+  const [taskResult, setTaskResult] = React.useState<CronListResult | null>(null);
+  const [taskLoading, setTaskLoading] = React.useState(false);
   const serial = React.useRef(0);
+  const taskSerial = React.useRef(0);
   const focusedId = focusedJobId;
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setAppliedQuery(query.trim()), SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [query]);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(
+      () => setAppliedTaskQuery(taskQuery.trim()),
+      SEARCH_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [taskQuery]);
+
+  /** 弹窗打开后按「筛选 + 搜索 + 页码」读任务页；关闭时作废在途请求。 */
+  React.useEffect(() => {
+    if (!taskOpen) return undefined;
+    const request = ++taskSerial.current;
+    setTaskLoading(true);
+    void ipc
+      .cronList(taskPage, TASK_PAGE_SIZE, jobFilterStatus(taskFilter), appliedTaskQuery)
+      .then((next) => {
+        if (request === taskSerial.current) setTaskResult(next);
+      })
+      .catch(() => {
+        if (request === taskSerial.current) {
+          setTaskResult((current) => current ?? null);
+        }
+      })
+      .finally(() => {
+        if (request === taskSerial.current) setTaskLoading(false);
+      });
+    return () => {
+      taskSerial.current += 1;
+    };
+  }, [taskOpen, taskPage, taskFilter, appliedTaskQuery]);
 
   const refresh = React.useCallback(
     async (targetPage = page, silent = false) => {
@@ -111,18 +151,6 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
         if (request !== serial.current) return;
         setResult(next);
         setError(null);
-        // 快筛胶囊只在「全部 + 无聚焦」这一档更新：进入聚焦后任务集合不变，
-        // 若跟着收窄，胶囊会随点击逐个消失。
-        if (focusedId === null && filter === "all") {
-          setPills((current) => {
-            const seen = new Map(current.map((item) => [item.jobId, item]));
-            for (const session of next.sessions) {
-              seen.set(session.jobId, { jobId: session.jobId, name: session.jobName });
-            }
-            // 任务总数有限，但不会无限增长：只保留最近出现的一批作为快筛入口。
-            return [...seen.values()].slice(-MAX_JOB_PILLS);
-          });
-        }
       } catch (failure) {
         if (request !== serial.current) return;
         setError(failure instanceof Error ? failure.message : "读取自动化会话失败");
@@ -156,34 +184,18 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
   const focusedName =
     focusedId === null
       ? null
-      : (pills.find((pill) => pill.jobId === focusedId)?.name ??
+      : (taskResult?.jobs.find((job) => job.jobId === focusedId)?.name ??
         sessions[0]?.jobName ??
         "任务会话");
 
   return (
-    <Panel clip className={`@container flex min-h-0 flex-col ${className}`}>
-      <PanelHeader
-        title={focusedName ?? "全部自动化会话"}
-        description={
-          focusedId !== null
-            ? "这条任务产生的会话，点一行进入。"
-            : "任务执行落在各自的会话里，点一行进入。"
-        }
-        action={
-          focusedId !== null ? (
-            <Button variant="ghost" size="sm" onClick={onClearFocus}>
-              查看全部
-            </Button>
-          ) : result !== null ? (
-            <Text tone="tertiary" size="xs" className="tabular-nums">
-              共 {result.total} 条会话
-            </Text>
-          ) : undefined
-        }
-      />
-
-      <div className="shrink-0 p-3 space-y-2.5">
-        <Input
+    <AutomationListShell
+      className={className}
+      toolbar={
+        <>
+          {/* 搜索 + 任务选择 + 状态筛选；标题与计数归页面外壳。 */}
+          <Input
+          className="h-10"
           icon={<SearchIcon size={14} />}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -191,49 +203,122 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
           aria-label="搜索自动化会话"
           onClear={() => setQuery("")}
         />
-        <SegmentedControl
-          label="会话状态筛选"
-          options={SESSION_FILTERS}
-          value={filter}
-          onChange={setFilter}
-          className="max-w-full"
-        />
-        {pills.length > 1 && (
-          <div className="-mx-0.5 flex gap-1.5 overflow-x-auto px-0.5 pb-1 scroll-visible [touch-action:pan-x_pan-y]">
-            <button
-              type="button"
-              onClick={onClearFocus}
-              aria-pressed={focusedId === null}
-              className={`shrink-0 h-7 px-2.5 rounded-full hairline text-micro transition-colors duration-100 ${
-                focusedId === null
-                  ? "bg-active text-text-primary border-border-strong font-medium"
-                  : "bg-surface text-text-secondary border-border-hairline hover:bg-hover"
-              }`}
-            >
-              全部会话
-            </button>
-            {pills.map((pill) => (
-              <button
-                key={pill.jobId}
-                type="button"
-                title={pill.name}
-                aria-pressed={pill.jobId === focusedId}
-                onClick={() => onFocusJob(pill.jobId)}
-                className={`shrink-0 h-7 px-2.5 rounded-full hairline text-micro transition-colors duration-100 max-w-[180px] truncate ${
-                  pill.jobId === focusedId
-                    ? "bg-active text-text-primary border-border-strong font-medium"
-                    : "bg-surface text-text-secondary border-border-hairline hover:bg-hover"
-                }`}
+        <div className="flex items-center gap-2">
+          <Dropdown
+            align="start"
+            closeOnSelect
+            className="min-w-0 flex-1"
+            menuClassName="w-[360px] max-w-[calc(100vw-48px)] p-0 [&_button]:h-9"
+            onOpenChange={(open) => {
+              setTaskOpen(open);
+              // 每次打开都从「全部 + 空搜索 + 第一页」开始：选择器不是记忆型控件。
+              if (open) {
+                setTaskQuery("");
+                setAppliedTaskQuery("");
+                setTaskFilter("all");
+                setTaskPage(1);
+              }
+            }}
+            trigger={({ open, toggle }) => (
+              <Button
+                variant="outline"
+                size="sm"
+                className="!h-10 w-full justify-between"
+                aria-expanded={open}
+                onClick={toggle}
               >
-                {pill.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {error !== null && sessions.length > 0 && (
-        <div className="shrink-0 px-3 pb-2">
+                <span className="min-w-0 truncate">
+                  {focusedName === null ? "全部任务" : `任务：${focusedName}`}
+                </span>
+                <ChevronDownIcon size={12} className="shrink-0 text-text-tertiary" />
+              </Button>
+            )}
+          >
+            {/* 弹窗内自带搜索、状态筛选与分页：任务再多也不用在一个长列表里找。 */}
+            <div className="space-y-1.5 p-1.5" onKeyDown={(event) => event.stopPropagation()}>
+              <Input
+                className="h-9"
+                icon={<SearchIcon size={13} />}
+                value={taskQuery}
+                onChange={(event) => setTaskQuery(event.target.value)}
+                placeholder="搜索任务"
+                aria-label="搜索任务"
+                onClear={() => setTaskQuery("")}
+              />
+              <SegmentedControl
+                label="任务状态筛选"
+                options={JOB_FILTERS}
+                value={taskFilter}
+                onChange={(next) => {
+                  setTaskFilter(next);
+                  setTaskPage(1);
+                }}
+                className="w-full [&_button]:h-7"
+              />
+            </div>
+            <div className="max-h-[300px] overflow-y-auto scroll-visible border-t border-border-hairline p-1">
+              <MenuItem selected={focusedId === null} onSelect={onClearFocus}>
+                全部任务
+              </MenuItem>
+              {taskResult?.jobs.map((job) => (
+                <MenuItem
+                  key={job.jobId}
+                  selected={job.jobId === focusedId}
+                  onSelect={() => onFocusJob(job.jobId)}
+                >
+                  {job.name}
+                </MenuItem>
+              ))}
+              {!taskLoading && taskResult !== null && taskResult.jobs.length === 0 && (
+                <Text tone="tertiary" size="xs" className="block px-2 py-2">
+                  没有匹配的任务
+                </Text>
+              )}
+              {taskLoading && (
+                <Text tone="tertiary" size="xs" className="block px-2 py-2">
+                  读取中…
+                </Text>
+              )}
+            </div>
+            {(taskResult?.total ?? 0) > TASK_PAGE_SIZE && (
+              <div
+                className="flex items-center justify-between border-t border-border-hairline px-1 py-1"
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={taskPage <= 1 || taskLoading}
+                  onClick={() => setTaskPage((current) => Math.max(1, current - 1))}
+                >
+                  上一页
+                </Button>
+                <Text tone="tertiary" size="xs" className="tabular-nums">
+                  {taskPage} / {pageCount(taskResult?.total ?? 0, TASK_PAGE_SIZE)}
+                </Text>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={taskResult?.hasMore !== true || taskLoading}
+                  onClick={() => setTaskPage((current) => current + 1)}
+                >
+                  下一页
+                </Button>
+              </div>
+            )}
+          </Dropdown>
+          <SegmentedControl
+            label="会话状态筛选"
+            options={SESSION_FILTERS}
+            value={filter}
+            onChange={setFilter}
+            className="shrink-0 [&_button]:h-8"
+          />
+        </div>
+        </>
+      }
+      banner={
+        error !== null && sessions.length > 0 ? (
           <Banner
             tone="danger"
             icon={<AlertCircleIcon size={14} />}
@@ -244,10 +329,22 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
               </Button>
             }
           />
-        </div>
-      )}
-
-      <div className="min-h-0 flex-1 @[780px]:overflow-y-auto @[780px]:scroll-visible">
+        ) : undefined
+      }
+      footer={
+        result !== null && result.total > PAGE_SIZE ? (
+          <Pagination
+            page={page}
+            pageCount={pageCount(result.total, PAGE_SIZE)}
+            pageSize={PAGE_SIZE}
+            summary={rangeSummary(page, PAGE_SIZE, result.total)}
+            onPageChange={setPage}
+            label="自动化会话分页"
+            busy={loading}
+          />
+        ) : undefined
+      }
+    >
         {loading && sessions.length === 0 ? (
           <LoadingState label="正在读取自动化会话" />
         ) : error !== null && sessions.length === 0 ? (
@@ -279,20 +376,7 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
             ))}
           </>
         )}
-      </div>
-
-      {result !== null && result.total > PAGE_SIZE && (
-        <Pagination
-          page={page}
-          pageCount={pageCount(result.total, PAGE_SIZE)}
-          pageSize={PAGE_SIZE}
-          summary={rangeSummary(page, PAGE_SIZE, result.total)}
-          onPageChange={setPage}
-          label="自动化会话分页"
-          busy={loading}
-        />
-      )}
-    </Panel>
+    </AutomationListShell>
   );
 };
 

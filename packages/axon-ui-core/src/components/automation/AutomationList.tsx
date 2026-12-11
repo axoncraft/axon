@@ -11,13 +11,12 @@ import { Button, IconButton, Input, SegmentedControl } from "../ui/controls";
 import {
   Chip,
   EmptyState,
-  Hairline,
   ListRow,
   LoadingState,
-  Panel,
   StateDot,
   Text,
 } from "../ui/surfaces";
+import { AutomationListShell } from "./AutomationListShell";
 import { Pagination } from "../ui/pagination";
 import { scheduleText } from "./schedule";
 import { taskSessionHint } from "./sessionList";
@@ -43,8 +42,6 @@ const rangeSummary = (page: number, pageSize: number, total: number): string => 
 export interface AutomationListProps {
   jobs: CronJob[];
   selectedId: string | null;
-  /** 右侧当前展示的是「全部会话」：列表顶部锚点据此高亮。 */
-  sessionsActive: boolean;
   query: string;
   filter: JobFilter;
   page: number;
@@ -65,8 +62,6 @@ export interface AutomationListProps {
   /** 列表里同时存在系统任务与用户任务时，才逐行标注「系统」。 */
   showSystemChip: boolean;
   className?: string;
-  /** 点击「全部会话」锚点。 */
-  onShowSessions: () => void;
   onQueryChange: (value: string) => void;
   onFilterChange: (value: JobFilter) => void;
   onSelect: (jobId: string) => void;
@@ -88,7 +83,6 @@ export interface AutomationListProps {
 export const AutomationList: React.FC<AutomationListProps> = ({
   jobs,
   selectedId,
-  sessionsActive,
   query,
   filter,
   page,
@@ -100,7 +94,6 @@ export const AutomationList: React.FC<AutomationListProps> = ({
   onRetry,
   showSystemChip,
   className = "",
-  onShowSessions,
   onQueryChange,
   onFilterChange,
   onSelect,
@@ -112,25 +105,41 @@ export const AutomationList: React.FC<AutomationListProps> = ({
   const searching = query.trim().length > 0;
   const empty = jobEmptyState(filter, searching);
   return (
-    <Panel clip className={`flex min-h-0 flex-col ${className}`}>
-      <div className="shrink-0 p-4 space-y-2.5">
-        <Input
-          icon={<SearchIcon size={14} />}
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="搜索任务"
-          aria-label="搜索任务"
-          onClear={() => onQueryChange("")}
-        />
-        <SegmentedControl
-          label="任务状态筛选"
-          options={JOB_FILTERS}
-          value={filter}
-          onChange={onFilterChange}
-        />
-      </div>
-      <Hairline />
-      <div className="min-h-0 flex-1 @[780px]:overflow-y-auto @[780px]:scroll-visible">
+    <AutomationListShell
+      className={className}
+      toolbar={
+        <>
+          <Input
+            className="h-10"
+            icon={<SearchIcon size={14} />}
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="搜索任务"
+            aria-label="搜索任务"
+            onClear={() => onQueryChange("")}
+          />
+          <SegmentedControl
+            label="任务状态筛选"
+            options={JOB_FILTERS}
+            value={filter}
+            onChange={onFilterChange}
+          />
+        </>
+      }
+      footer={
+        total > pageSize ? (
+          <Pagination
+            page={page}
+            pageCount={pageCount(total, pageSize)}
+            pageSize={pageSize}
+            busy={busy}
+            summary={rangeSummary(page, pageSize, total)}
+            onPageChange={onPageChange}
+            label="任务分页"
+          />
+        ) : undefined
+      }
+    >
         {loading && jobs.length === 0 ? (
           <LoadingState label="正在读取任务" />
         ) : loadError !== null && jobs.length === 0 ? (
@@ -172,17 +181,6 @@ export const AutomationList: React.FC<AutomationListProps> = ({
           />
         ) : (
           <>
-            <ListRow selected={sessionsActive} onClick={onShowSessions}>
-              <ClockIcon size={14} className="shrink-0 text-text-tertiary" />
-              <div className="min-w-0 flex-1">
-                <Text size="sm" strong truncate>
-                  全部会话
-                </Text>
-                <Text tone="secondary" size="xs" className="mt-0.5 block">
-                  按最近活动查看每条任务的会话
-                </Text>
-              </div>
-            </ListRow>
             {jobs.map((job) => {
               const running = job.running === true;
               const hint = taskSessionHint(job);
@@ -238,18 +236,6 @@ export const AutomationList: React.FC<AutomationListProps> = ({
             })}
           </>
         )}
-      </div>
-      {total > pageSize && (
-        <Pagination
-          page={page}
-          pageCount={pageCount(total, pageSize)}
-          pageSize={pageSize}
-          busy={busy}
-          summary={rangeSummary(page, pageSize, total)}
-          onPageChange={onPageChange}
-          label="任务分页"
-        />
-      )}
-    </Panel>
+    </AutomationListShell>
   );
 };
