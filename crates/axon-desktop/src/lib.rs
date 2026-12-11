@@ -95,8 +95,8 @@ pub mod workspace_files_gateway;
 
 use automation::{
     cron_config, cron_create, cron_get, cron_history, cron_list, cron_pause, cron_remove,
-    cron_resume, cron_run, cron_update, memory_archive, memory_forget, memory_get, memory_list,
-    memory_remove, memory_scopes, memory_stats, memory_unarchive, memory_write,
+    cron_resume, cron_run, cron_sessions, cron_update, memory_archive, memory_forget, memory_get,
+    memory_list, memory_remove, memory_scopes, memory_stats, memory_unarchive, memory_write,
 };
 use catalog::{provider_profile_remove, provider_profile_upsert};
 use clipboard::{clipboard_read_text, clipboard_write_text};
@@ -363,6 +363,7 @@ pub fn run() {
             gateway_health,
             gateway_start_service,
             cron_list,
+            cron_sessions,
             cron_config,
             cron_get,
             cron_history,

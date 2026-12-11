@@ -9,8 +9,9 @@ use super::goal_execution;
 use super::{DaemonHost, DaemonHostError};
 use crate::ports::ProcessIdentity;
 use axon_domain::{
-    AGENT_DISPATCH_SOURCE_CHANNEL, AudienceContext, AudienceKind, DisclosurePolicy, GoalRecord,
-    GoalStatus, InteractionId, InteractionRecord, InteractionSource, ReplyRoute,
+    AGENT_DISPATCH_SOURCE_CHANNEL, AudienceContext, AudienceKind, DisclosurePolicy,
+    ExecutionStatus, GoalRecord, GoalStatus, InteractionId, InteractionRecord, InteractionSource,
+    ReplyRoute,
 };
 use axon_session::{GoalExecutionSpec, GoalSessionRequest, RuntimeStore};
 use axon_session_runtime::{EventPublisher, ORIGIN_CHANNEL_GOAL, RuntimeClock, TurnExecutor};
@@ -82,7 +83,7 @@ where
             execution.attempt
         );
         let workspace_id = payload_workspace_id(&payload);
-        self.append_goal_interaction(
+        let inserted = self.append_goal_interaction(
             goal,
             workspace_id.as_deref(),
             &execution.session_id,
@@ -91,8 +92,14 @@ where
             audience,
             prompt,
             now_ms,
-        )
-        .map(|_| ())
+        )?;
+        if inserted {
+            // 首投之后也必须推后兜底重投：执行行仍是 queued，而 due 扫描会把
+            // 「attempt>0 且 retry_at 为空」当成重启遗留。不推后，下一拍就会把它重投成
+            // 第二条 Interaction，同一目标会被并行跑两轮。
+            self.defer_goal_execution(&execution.execution_id, now_ms);
+        }
+        Ok(())
     }
 
     /// 目标更新后向目标会话投递一笔新要求。
@@ -159,9 +166,52 @@ where
 
     /// 失败重投：把到期重试的执行重新提交成一条新 Interaction。
     ///
-    /// 返回本轮是否真的新插入了：同一执行同一尝试次数的来源标识固定，重复投递会命中
-    /// 存储层的来源幂等分支（只回执、不写行），所以以 append 回执为准，不把空转计成投递。
+    /// 先在当前 attempt 上投：来源幂等键是 `(channel, goal-execution:{goal}:{attempt})`，
+    /// 这一轮没投过就会直接落库。投不进去说明该 attempt 已经投过、只是那一轮没跑起来
+    /// （线上实测有目标因此卡在 queued 整整 7 天），这时才递增 attempt 换一个新的来源键
+    /// 再投。attempt 达到上限时执行行已落 failed，返回 false，不冒充投递成功。
     pub(super) fn resubmit_goal_execution(
+        &self,
+        goal: &GoalRecord,
+        execution: &axon_domain::ExecutionRecord,
+        now_ms: u64,
+    ) -> Result<bool, DaemonHostError> {
+        // 常规路径：失败退避到期后的首次重投就走这里。
+        if self.append_goal_execution_interaction(goal, execution, now_ms)? {
+            self.defer_goal_execution(&execution.execution_id, now_ms);
+            return Ok(true);
+        }
+        // 该 attempt 的来源键已被占用：换一个 attempt 再投，否则会永远撞同一个幂等键。
+        let retrying = self
+            .store
+            .retry_execution(
+                &execution.execution_id,
+                now_ms.saturating_add(
+                    super::interaction_turn_runner::GOAL_EXECUTION_REDISPATCH_TIMEOUT_MS,
+                ),
+                super::interaction_turn_runner::GOAL_EXECUTION_MAX_ATTEMPTS,
+                now_ms,
+            )
+            .map_err(|error| DaemonHostError::Worker(error.to_string()))?;
+        if !retrying {
+            // 已达最大尝试次数：存储层已把这一行落 failed，不再重复投递。
+            return Ok(false);
+        }
+        let Some(execution) = self
+            .store
+            .get_execution(&execution.execution_id)
+            .map_err(|error| DaemonHostError::Worker(error.to_string()))?
+        else {
+            return Ok(false);
+        };
+        self.append_goal_execution_interaction(goal, &execution, now_ms)
+    }
+
+    /// 把一条目标执行按它当前的 attempt 投递成 Interaction。
+    ///
+    /// 返回存储层的 `inserted` 回执：同一 attempt 的来源键已经用过时是 false（只回执、
+    /// 不写行），调用方据此决定是否换一个 attempt 重新投。
+    fn append_goal_execution_interaction(
         &self,
         goal: &GoalRecord,
         execution: &axon_domain::ExecutionRecord,
@@ -198,6 +248,25 @@ where
         )
     }
 
+    /// 投出之后把兜底重投推到投递期限之后。
+    ///
+    /// 执行行投出后仍是 `queued`：不推后就会被下一拍 due 扫描再次选中，同一轮还没跑完
+    /// 就被重复投成新的 Interaction。推后失败只告警：本轮投递已经落库，不该因此回滚。
+    fn defer_goal_execution(&self, execution_id: &axon_domain::ExecutionId, now_ms: u64) {
+        if let Err(error) = self.store.defer_execution(
+            execution_id,
+            now_ms.saturating_add(
+                super::interaction_turn_runner::GOAL_EXECUTION_REDISPATCH_TIMEOUT_MS,
+            ),
+            now_ms,
+        ) {
+            axon_logger::warning(&format!(
+                "目标执行兜底重投推后失败: execution={}, error={error}",
+                execution_id.as_str()
+            ));
+        }
+    }
+
     /// 退避到期的目标执行重新投递成一条 Interaction。
     ///
     /// 目标轮的重试不再依赖 Worker 重新领取：退避到期就是再提交一条 Interaction，
@@ -212,13 +281,77 @@ where
                 continue;
             };
             if goal.status == GoalStatus::Cancelled {
+                // 目标已取消：这一轮永远不会再跑。把执行行结算成 cancelled，否则它会
+                // 永远留在 queued，看板的执行积压指标一直挂着一条没人会处理的行。
+                if let Err(error) = self.store.finish_execution(
+                    &execution.execution_id,
+                    ExecutionStatus::Cancelled,
+                    now_ms,
+                ) {
+                    axon_logger::warning(&format!(
+                        "取消目标的执行收敛失败: execution={}, error={error}",
+                        execution.execution_id.as_str()
+                    ));
+                }
                 continue;
             }
-            if let Ok(true) = self.resubmit_goal_execution(&goal, &execution, now_ms) {
-                redispatched = redispatched.saturating_add(1);
+            match self.resubmit_goal_execution(&goal, &execution, now_ms) {
+                Ok(true) => redispatched = redispatched.saturating_add(1),
+                // 重投次数耗尽：执行行已落 failed，目标也必须如实收尾。
+                Ok(false) => self.fail_goal_after_exhausted_redispatch(&execution, now_ms),
+                // 投递失败必须留痕：吞掉错误会让目标静默停在 queued，看板上永远显示「进行中」。
+                Err(error) => axon_logger::warning(&format!(
+                    "目标执行重投失败: goal={}, execution={}, error={error}",
+                    goal.goal_id.as_str(),
+                    execution.execution_id.as_str()
+                )),
             }
         }
         redispatched
+    }
+
+    /// 重投次数耗尽：执行行已被存储层落成 failed，目标也必须如实收尾。
+    ///
+    /// 只改执行行不管目标，看板会继续显示「进行中」，而它已经不会再被任何一轮领走，
+    /// 只是把僵尸从 queued 换成 failed。这里补一次目标失败收口：状态推进、失败结果与
+    /// 流水账一起提交。
+    pub(super) fn fail_goal_after_exhausted_redispatch(
+        &self,
+        execution: &axon_domain::ExecutionRecord,
+        now_ms: u64,
+    ) {
+        let Ok(Some(mut goal)) = self.store.get_goal(&execution.goal_id) else {
+            return;
+        };
+        if goal.status.is_terminal() {
+            return;
+        }
+        let expected_revision = goal.revision;
+        if goal.transition(GoalStatus::Failed, now_ms).is_err() {
+            return;
+        }
+        let Some(result) = super::interaction_turn_runner::goal_execution_result(
+            execution, &goal, false, None, now_ms,
+        ) else {
+            return;
+        };
+        let Some(event) = super::interaction_turn_runner::goal_conclusion_event(&goal, false)
+        else {
+            return;
+        };
+        let mut settled = execution.clone();
+        settled.status = ExecutionStatus::Failed;
+        settled.updated_at_ms = now_ms;
+        if let Err(error) =
+            self.store
+                .conclude_goal_execution(&settled, &result, &goal, expected_revision, &event)
+        {
+            axon_logger::warning(&format!(
+                "重投耗尽后目标收口失败: goal={}, execution={}, error={error}",
+                goal.goal_id.as_str(),
+                execution.execution_id.as_str()
+            ));
+        }
     }
 
     /// 写入一条目标 Interaction：目标轮唯一的入站事实。

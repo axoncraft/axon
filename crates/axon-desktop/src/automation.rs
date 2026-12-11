@@ -13,6 +13,26 @@ pub fn cron_list(
     axon_client_core::automation::cron_list(page, page_size, status, search)
 }
 
+/// 列出自动化任务产生的关联会话。
+#[tauri::command(async)]
+pub fn cron_sessions(
+    page: Option<usize>,
+    page_size: Option<usize>,
+    search: Option<String>,
+    job_id: Option<String>,
+    filter: Option<String>,
+    include_empty: Option<bool>,
+) -> Result<Value, String> {
+    axon_client_core::automation::cron_sessions(
+        page,
+        page_size,
+        search,
+        job_id,
+        filter,
+        include_empty,
+    )
+}
+
 /// 读取 Cron 运行配置。
 #[tauri::command(async)]
 pub fn cron_config() -> Result<Value, String> {

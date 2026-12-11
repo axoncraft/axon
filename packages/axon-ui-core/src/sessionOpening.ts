@@ -7,6 +7,7 @@
 
 import type { SessionSelection } from './conversation/targets';
 import type { SessionFacts } from './conversation/sessionFacts';
+import type { CronJob, CronSessionTarget } from './types';
 
 /**
  * 后台驱动会话的只读说明：输入坞禁用时显示在占位位置。
@@ -88,6 +89,40 @@ export function goalSessionSelection(
     title: target.title,
     channel: 'goal',
     backTo: backTo === null ? null : { ...backTo, backTo: null },
+  };
+}
+
+/**
+ * 任务运行会话的选择：任务已绑定会话且工作区可解析时给出。
+ *
+ * 自动化页面与侧栏的任务行都走这一份：渠道固定 `cron`，模型与思考强度
+ * 随任务配置带入，进入会话后输入坞显示的就是这一轮真正会用的组合。
+ */
+export function cronJobSelection(job: CronJob): SessionSelection | null {
+  if (!job.workspaceId || !job.sessionId) return null;
+  return {
+    workspaceId: job.workspaceId,
+    workspacePath: job.workspacePath ?? '',
+    sessionId: job.sessionId,
+    destination: job.destination ?? '',
+    title: job.name,
+    channel: 'cron',
+    fixedModel: job.model ?? null,
+    fixedReasoningEffort: job.reasoningEffort ?? null,
+  };
+}
+
+/** 自动化会话列表直达：字段与 `cronJobSelection` 同口径，来源是会话行。 */
+export function cronSessionSelection(target: CronSessionTarget): SessionSelection {
+  return {
+    workspaceId: target.workspaceId,
+    workspacePath: target.workspacePath,
+    sessionId: target.sessionId,
+    destination: target.destination,
+    title: target.title,
+    channel: 'cron',
+    fixedModel: target.model ?? null,
+    fixedReasoningEffort: target.reasoningEffort ?? null,
   };
 }
 

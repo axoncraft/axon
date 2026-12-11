@@ -27,7 +27,7 @@ use tauri::{Emitter, Manager};
 
 use commands::automation::{
     cron_config, cron_create, cron_history, cron_list, cron_pause, cron_remove, cron_resume,
-    cron_run, cron_update,
+    cron_run, cron_sessions, cron_update,
 };
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::connection::{
@@ -257,6 +257,7 @@ pub fn run() {
             connection_keys_create,
             connection_keys_revoke,
             cron_list,
+            cron_sessions,
             cron_config,
             cron_get,
             cron_history,

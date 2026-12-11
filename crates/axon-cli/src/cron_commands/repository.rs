@@ -628,6 +628,7 @@ mod heartbeat;
 mod manual;
 #[path = "repository_reads.rs"]
 mod reads;
+pub(crate) use reads::CronJobRead;
 #[cfg(test)]
 #[path = "repository_tests.rs"]
 mod repository_tests;

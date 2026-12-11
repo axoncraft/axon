@@ -7,6 +7,8 @@ import type {
   CronJob,
   CronHistoryResult,
   CronConfigResult,
+  CronSessionFilter,
+  CronSessionsResult,
   MemoryArchiveStatus,
   MemoryCursor,
   MemoryKind,
@@ -58,6 +60,22 @@ export const voiceCancel = (reason: 'user_cancel' | 'client_close' = 'user_cance
 const CRON_PAGE_SIZE = 20;
 export const cronList = (page = 1, pageSize = CRON_PAGE_SIZE, status = '', search = ''): Promise<CronListResult> =>
   call('cron_list', { page, pageSize, status, search });
+export const cronSessions = (options?: {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  jobId?: string;
+  filter?: CronSessionFilter;
+  includeEmpty?: boolean;
+}): Promise<CronSessionsResult> =>
+  call('cron_sessions', {
+    page: options?.page ?? 1,
+    pageSize: options?.pageSize ?? CRON_PAGE_SIZE,
+    search: options?.search ?? '',
+    jobId: options?.jobId ?? '',
+    filter: options?.filter ?? 'all',
+    includeEmpty: options?.includeEmpty ?? false,
+  });
 export const cronConfig = (): Promise<CronConfigResult> => call('cron_config');
 export const cronGet = (jobId: string): Promise<CronJob> => call('cron_get', { jobId });
 export const cronHistory = (jobId: string, page = 1, pageSize = CRON_PAGE_SIZE): Promise<CronHistoryResult> =>

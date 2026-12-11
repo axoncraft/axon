@@ -3,13 +3,16 @@
 use super::SqliteRuntimeStore;
 use crate::{
     DecisionStore, ExecutionStore, GoalCommitStore, GoalStore, LedgerCommitStore, LedgerEventStore,
-    ports::RuntimeStore,
+    ResultStore, ports::RuntimeStore,
 };
 use axon_domain::{
     DecisionEffect, DecisionId, DecisionRecord, ExecutionId, ExecutionRecord, ExecutionStatus,
     GoalId, GoalListQuery, GoalPlan, GoalQueryScope, GoalRecord, GoalStatus, LedgerEvent,
     LedgerEventId, ResultId, ResultRecord, ScopeRef,
 };
+
+#[path = "sqlite_runtime_store_tests_event_segment.rs"]
+mod event_segment;
 
 #[test]
 fn session_summary_reads_title_from_sessions_table() {
@@ -356,6 +359,112 @@ fn ledger_commit_rolls_back_all_records_on_stale_task_revision() {
 }
 
 #[test]
+fn conclude_goal_execution_settles_a_queued_goal_with_its_result() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let mut goal = GoalRecord::new(
+        GoalId::new("goal-conclude").expect("Goal ID"),
+        ScopeRef::global(),
+        "目标收口",
+        GoalPlan {
+            objective: "验证目标执行轮收口".to_owned(),
+            steps: Vec::new(),
+            write_policy: Default::default(),
+        },
+        vec!["结论落盘".to_owned()],
+        1,
+    )
+    .expect("goal");
+    store.create_goal(&goal).expect("创建 goal");
+    goal.transition(GoalStatus::Active, 2).expect("激活");
+    store.update_goal(&goal, 0).expect("更新 goal");
+
+    // 目标执行轮由 Daemon 直接投递成 Interaction，从不 claim，因此这里刻意让执行停在
+    // queued 且没有 lease：这正是线上卡了 7 天的那种行形态。
+    let execution = ExecutionRecord::new(
+        ExecutionId::new("execution-conclude").expect("Execution ID"),
+        goal.goal_id.clone(),
+        3,
+    );
+    store.enqueue_execution(&execution).expect("入队");
+
+    let expected_revision = goal.revision;
+    let mut settled_goal = goal.clone();
+    settled_goal
+        .transition(GoalStatus::Completed, 6)
+        .expect("完成 goal");
+    let result = ResultRecord::success(
+        ResultId::new("result-conclude").expect("Result ID"),
+        goal.goal_id.clone(),
+        execution.execution_id.clone(),
+        "已完成并给出结论",
+        6,
+    );
+    let event = LedgerEvent {
+        event_id: LedgerEventId::new("event-conclude").expect("Event ID"),
+        sequence: 0,
+        event_type: "goal.completed".to_owned(),
+        idempotency_key: "goal.completed:goal-conclude:2".to_owned(),
+        cause_event_id: None,
+        payload_json: "{}".to_owned(),
+        occurred_at_ms: 6,
+    };
+    let mut settled_execution = execution.clone();
+    settled_execution.status = ExecutionStatus::Completed;
+    settled_execution.updated_at_ms = 6;
+
+    store
+        .conclude_goal_execution(
+            &settled_execution,
+            &result,
+            &settled_goal,
+            expected_revision,
+            &event,
+        )
+        .expect("收口目标执行");
+
+    assert_eq!(
+        store
+            .result_for_execution(&execution.execution_id)
+            .expect("读取结果")
+            .map(|record| record.succeeded),
+        Some(true),
+        "完成通知必须有可读结论"
+    );
+    assert_eq!(
+        store
+            .get_goal(&goal.goal_id)
+            .expect("读取目标")
+            .expect("目标")
+            .status,
+        GoalStatus::Completed
+    );
+
+    // 重复收口：revision 已经前进，第二次必须被乐观锁挡住，且结果不会被改写。
+    assert!(
+        store
+            .conclude_goal_execution(
+                &settled_execution,
+                &result,
+                &settled_goal,
+                expected_revision,
+                &event,
+            )
+            .is_err(),
+        "重复收口必须被 revision 守卫拒绝"
+    );
+    let connection = rusqlite::Connection::open(store.path()).expect("打开数据库");
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM goal_results WHERE execution_id=?1",
+            rusqlite::params![execution.execution_id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("查询结果条数");
+    assert_eq!(count, 1, "同一执行只能有一条结论");
+}
+
+#[test]
 fn decision_store_enforces_scope_revision_and_latest_revoke_fails_closed() {
     let directory = axon_test_support::test_temp_dir();
     let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
@@ -572,30 +681,4 @@ fn cancelling_task_persists_request_and_event_and_blocks_claim() {
         )
         .expect("查询取消事件");
     assert_eq!(event_count, 1);
-}
-
-#[test]
-fn event_segment_directory_is_the_session_primary_key() {
-    // 事件日志按会话分目录，目录名就是主键：对不上就等于历史读不到。
-    let directory = axon_test_support::test_temp_dir();
-    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
-    let session_id =
-        axon_domain::DaemonSessionId::new("01J8ZQ7K3M4N5P6Q7R8S9T0V1W").expect("会话标识");
-    store.create_session(&session_id, ".", 10).expect("建会话");
-
-    let path = store.event_log(&session_id).path();
-    let segment = path
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|name| name.to_str())
-        .expect("事件分段目录名");
-    assert_eq!(
-        segment,
-        session_id.as_str(),
-        "事件目录名必须等于会话主键：{path:?}"
-    );
-    assert!(
-        path.to_string_lossy().ends_with("session.v1.jsonl.zstd"),
-        "日志文件名保持当前格式化代：{path:?}"
-    );
 }

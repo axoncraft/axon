@@ -14,6 +14,10 @@ use axon_domain::{
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
+#[path = "execution_repository_status.rs"]
+mod execution_repository_status;
+pub(super) use execution_repository_status::{parse_status, status_code};
+
 const RETRY_BACKOFF_BASE_MS: u64 = 1_000;
 const RETRY_BACKOFF_MAX_EXPONENT: u32 = 6;
 const MAX_EXECUTION_CLAIM_BATCH: u32 = 64;
@@ -240,6 +244,29 @@ impl ExecutionStore for SqliteRuntimeStore {
             )
             .map_err(storage_error)?;
         Ok(retrying)
+    }
+
+    /// 把下一次兜底重投推到指定时刻；不改尝试次数与状态。
+    fn defer_execution(
+        &self,
+        execution_id: &ExecutionId,
+        retry_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), ExecutionStoreError> {
+        self.initialize().map_err(runtime_error)?;
+        let connection = self.connection().map_err(runtime_error)?;
+        connection
+            .execute(
+                "UPDATE work_items SET retry_at_ms=?2,updated_at_ms=?3 \
+                 WHERE execution_id=?1 AND status IN ('queued','running','waiting')",
+                params![
+                    execution_id.as_str(),
+                    i64_value(retry_at_ms).map_err(runtime_error)?,
+                    i64_value(now_ms).map_err(runtime_error)?
+                ],
+            )
+            .map_err(storage_error)?;
+        Ok(())
     }
 
     fn get_execution(
@@ -592,32 +619,6 @@ pub(super) fn read_execution(row: &Row<'_>) -> rusqlite::Result<ExecutionRecord>
         updated_at_ms: u64_value(row.get(11)?)?,
         payload_json: row.get(12)?,
     })
-}
-
-fn parse_status(value: &str) -> rusqlite::Result<ExecutionStatus> {
-    match value {
-        "queued" => Ok(ExecutionStatus::Queued),
-        "running" => Ok(ExecutionStatus::Running),
-        "waiting" => Ok(ExecutionStatus::Waiting),
-        "uncertain" => Ok(ExecutionStatus::Uncertain),
-        "completed" => Ok(ExecutionStatus::Completed),
-        "failed" => Ok(ExecutionStatus::Failed),
-        "cancelled" => Ok(ExecutionStatus::Cancelled),
-        _ => Err(decode_error("executions.status", value)),
-    }
-}
-
-/// 执行状态的落库取值：终态集合的 SQL 词表也由它生成，只此一处。
-pub(super) fn status_code(status: ExecutionStatus) -> &'static str {
-    match status {
-        ExecutionStatus::Queued => "queued",
-        ExecutionStatus::Running => "running",
-        ExecutionStatus::Waiting => "waiting",
-        ExecutionStatus::Uncertain => "uncertain",
-        ExecutionStatus::Completed => "completed",
-        ExecutionStatus::Failed => "failed",
-        ExecutionStatus::Cancelled => "cancelled",
-    }
 }
 
 fn runtime_error(error: impl std::fmt::Display) -> ExecutionStoreError {

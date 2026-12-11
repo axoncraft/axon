@@ -19,7 +19,12 @@ import { WindowChrome } from './components/ui/WindowChrome';
 import { CommandPalette } from './components/ui/CommandPalette';
 import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
 import { GoalsPage } from '@axon/ui-core/components/goals/GoalsPage';
-import { goalSessionSelection, originBarFor } from '@axon/ui-core/sessionOpening';
+import {
+  cronJobSelection,
+  cronSessionSelection,
+  goalSessionSelection,
+  originBarFor,
+} from '@axon/ui-core/sessionOpening';
 import { useLastViewRestore } from '@axon/ui-core/useLastViewRestore';
 import { useSessionPresence } from '@axon/ui-core/useSessionPresence';
 import { buildPaletteItems } from './paletteItems';
@@ -154,6 +159,16 @@ export const App: React.FC = () => {
       return next_marks;
     });
   }, []);
+
+  /** 页面里的后台会话直达：选中并切到对话页；目标不成立时原地不动。 */
+  const openBackgroundSession = useCallback(
+    (next: SessionSelection | null) => {
+      if (next === null) return;
+      selectSession(next);
+      setCurrentTab('chat');
+    },
+    [selectSession],
+  );
 
   // 删除与归档后主区回到首屏；判定与观察集中在一个 hook 里（见 useSessionPresence）。
   useSessionPresence(selection, workspaces, selectSession);
@@ -592,29 +607,17 @@ export const App: React.FC = () => {
         ) : currentTab === 'workspace' ? (
           <WorkspaceOverview />
         ) : currentTab === 'automation' ? (
-          <AutomationPage onOpenSession={(job: CronJob) => {
-            if (!job.workspaceId || !job.sessionId) return;
-            selectSession({
-              workspaceId: job.workspaceId,
-              workspacePath: job.workspacePath ?? '',
-              sessionId: job.sessionId,
-              destination: job.destination ?? '',
-              title: job.name,
-              channel: 'cron',
-              fixedModel: job.model,
-              fixedReasoningEffort: job.reasoningEffort,
-            });
-            setCurrentTab('chat');
-          }} />
+          <AutomationPage
+            onOpenSession={(job: CronJob) => openBackgroundSession(cronJobSelection(job))}
+            /* 会话列表直达：带上工作区、投递目标与模型事实，与目标看板同一套口径。 */
+            onOpenSessionTarget={(target) => openBackgroundSession(cronSessionSelection(target))}
+          />
         ) : currentTab === 'memory' ? (
           <MemoryPage connected={health.available} />
         ) : currentTab === 'goals' ? (
           <GoalsPage
             /* 目标执行会话交给主舞台：与自动化页共用同一套 session 目标口径。 */
-            onOpenSession={(target) => {
-              selectSession(goalSessionSelection(target));
-              setCurrentTab('chat');
-            }}
+            onOpenSession={(target) => openBackgroundSession(goalSessionSelection(target))}
           />
         ) : (
           <ErrorBoundary>

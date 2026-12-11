@@ -1,6 +1,8 @@
 import React from "react";
 import type { CronHistoryResult, CronJob } from "../../types";
 import {
+  ChecklistIcon,
+  ChevronRightIcon,
   ClockIcon,
   CloseIcon,
   EditIcon,
@@ -21,6 +23,7 @@ import {
 } from "../ui/surfaces";
 import { formatMoment } from "../pageFormat";
 import { AutomationEditor } from "./AutomationEditor";
+import { DisclosureRow } from "../conversation/DisclosureRow";
 import { wakeLabel, type FormState } from "./jobForm";
 import { AutomationHistory } from "./AutomationHistory";
 import { scheduleText, type ScheduleForm } from "./schedule";
@@ -52,6 +55,8 @@ export interface AutomationDetailProps {
   onRun: () => void;
   onDelete: () => void;
   onHistory: (page?: number) => void;
+  /** 展开或收起执行历史；收起只切换本地视图，不重复请求。 */
+  onToggleHistory: () => void;
   onOpenSession: (job: CronJob) => void;
 }
 
@@ -83,6 +88,7 @@ export const AutomationDetail: React.FC<AutomationDetailProps> = ({
   onRun,
   onDelete,
   onHistory,
+  onToggleHistory,
   onOpenSession,
 }) => {
   const title = selected?.name ?? "新建自动化任务";
@@ -108,10 +114,10 @@ export const AutomationDetail: React.FC<AutomationDetailProps> = ({
                   </Text>
                 </span>
                 <span
-                  className="ml-auto min-w-0 truncate px-1.5 py-0.5 rounded-xs bg-surface-sunken font-mono text-2xs text-text-tertiary"
+                  className="ml-auto shrink-0 text-2xs text-text-caption"
                   title={selected.jobId}
                 >
-                  {selected.jobId}
+                  {selected.system === true ? "系统任务" : "自定义任务"}
                 </span>
               </>
             ) : (
@@ -138,6 +144,7 @@ export const AutomationDetail: React.FC<AutomationDetailProps> = ({
           />
         ) : selected !== null ? (
           <DetailBody
+            key={selected.jobId}
             job={selected}
             history={history}
             historyLoading={historyLoading}
@@ -145,8 +152,9 @@ export const AutomationDetail: React.FC<AutomationDetailProps> = ({
             historyPage={historyPage}
             pageSize={pageSize}
             showHistory={showHistory}
-            busy={busy}
             onHistory={onHistory}
+            onToggleHistory={onToggleHistory}
+            onEnterSession={() => onOpenSession(selected)}
           />
         ) : null}
       </div>
@@ -213,6 +221,12 @@ export const AutomationDetail: React.FC<AutomationDetailProps> = ({
   );
 };
 
+/** 任务内容折叠时的单行摘要：只取首行并收掉多余空白。 */
+function contentPreview(text: string | null | undefined): string {
+  const first = (text ?? "").split("\n").find((line) => line.trim().length > 0);
+  return (first ?? "").trim();
+}
+
 const DetailBody: React.FC<{
   job: CronJob;
   history: CronHistoryResult | null;
@@ -221,113 +235,188 @@ const DetailBody: React.FC<{
   historyPage: number;
   pageSize: number;
   showHistory: boolean;
-  busy: boolean;
   onHistory: (page?: number) => void;
-}> = ({ job, history, historyLoading, historyError, historyPage, pageSize, showHistory, busy, onHistory }) => (
-  <div className="space-y-5">
-    <section className="@container space-y-2.5">
-      <SectionHeading
-        title="调度"
-        description="按 Gateway 所在设备的本地时区执行。"
-      />
-      <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3.5 grid grid-cols-1 @[360px]:grid-cols-2 gap-3.5">
-        <FormField label="执行计划">
-          <Text size="sm" strong>{scheduleText(job.schedule)}</Text>
-        </FormField>
-        <FormField label="状态">
-          <span className="flex items-center gap-1.5">
-            <StateDot state={jobState(job)} />
-            <Text size="sm" strong>{statusText(job.status)}</Text>
-          </span>
-        </FormField>
-        <FormField label="下次执行">
-          <Text size="sm" className="tabular-nums">
-            {job.status === "completed"
-              ? "不再执行"
-              : formatMoment(job.nextRunAtMs)}
-          </Text>
-        </FormField>
-        <FormField label="上次执行">
-          <Text size="sm" className="tabular-nums">
-            {formatMoment(job.lastRunAtMs)}
-          </Text>
-        </FormField>
-      </div>
-    </section>
-    <section className="space-y-2.5">
-      <SectionHeading
-        title="任务内容"
-        description={
-          job.noAgent === true
-            ? "脚本任务，不调用 Agent。"
-            : "每次调度交给 Agent 的提示词。"
-        }
-      />
-      <FormField label={job.noAgent === true ? "脚本" : "提示词"}>
-        <pre
-          className={`rounded-md bg-code-block hairline border-border-hairline px-3.5 py-2.5 whitespace-pre-wrap break-words ${
-            job.noAgent === true ? "font-mono text-code text-code-ink" : "font-sans text-row text-text-prose"
-          }`}
-        >
-          {job.noAgent === true ? job.script : job.prompt}
-        </pre>
-      </FormField>
-      {job.skills.length > 0 && (
-        <FormField label="Skills">
-          <Text size="sm">{job.skills.join("、")}</Text>
-        </FormField>
-      )}
-      {job.workdir != null && job.workdir.length > 0 && (
-        <FormField label="工作目录">
-          <Text size="sm" mono className="block break-all">
-            {job.workdir}
-          </Text>
-        </FormField>
-      )}
-      <FormField label="投递目标">
-        <Text
-          size="sm"
-          mono={job.wake != null}
-          className="block break-all"
-          tone={job.wake != null ? "primary" : "tertiary"}
-        >
-          {wakeLabel(job.wake)}
-        </Text>
-      </FormField>
-      {job.lastRunSuccess === false && (
-        <FormField label="上次失败原因">
-          <Text size="sm" tone="danger" className="block break-words">
-            {job.lastRunError ?? "原因未知"}
-          </Text>
-        </FormField>
-      )}
-    </section>
-    <section className="space-y-2">
-      <SectionHeading
-        title="执行历史"
-        description="每次调度都会留下一条记录。"
-        action={
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => onHistory(showHistory ? historyPage : 1)}
+  onToggleHistory: () => void;
+  onEnterSession: () => void;
+}> = ({
+  job,
+  history,
+  historyLoading,
+  historyError,
+  historyPage,
+  pageSize,
+  showHistory,
+  onHistory,
+  onToggleHistory,
+  onEnterSession,
+}) => {
+  const [contentOpen, setContentOpen] = React.useState(false);
+  const canEnterSession = job.workspaceId != null && job.sessionId != null;
+  const contentText = job.noAgent === true ? job.script : job.prompt;
+  const preview = contentPreview(contentText);
+  return (
+    <div className="space-y-4">
+      {job.sessionId != null && (
+        <section className="space-y-2">
+          <SectionHeading
+            title="会话"
+            description="这条任务的执行落在自己的会话里，历史与停止都在那边。"
+          />
+          <button
+            type="button"
+            disabled={!canEnterSession}
+            onClick={onEnterSession}
+            className="w-full flex items-center gap-3 rounded-md bg-surface-sunken/45 hairline border-border-hairline px-3.5 py-2.5 text-left transition-colors duration-100 enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
           >
-            <ClockIcon size={14} />
-            {showHistory ? "刷新" : "查看历史"}
-          </Button>
-        }
-      />
-      {showHistory && (
-        <AutomationHistory
-          history={history}
-          loading={historyLoading}
-          error={historyError}
-          page={historyPage}
-          pageSize={pageSize}
-          onLoad={(page) => onHistory(page)}
-        />
+            <StateDot state={jobState(job)} />
+            <span className="min-w-0 flex-1">
+              <Text size="sm" strong truncate>
+                {job.sessionTitle ?? job.name}
+              </Text>
+              <Text tone="secondary" size="xs" className="mt-0.5 block truncate">
+                {(job.sessionTurnCount ?? 0) > 0
+                  ? `${job.sessionTurnCount} 轮 · `
+                  : ""}
+                {job.sessionLastActivityAtMs != null
+                  ? `最近 ${formatMoment(job.sessionLastActivityAtMs)}`
+                  : "尚未产生轮次"}
+              </Text>
+            </span>
+            <ChevronRightIcon size={14} className="shrink-0 text-text-tertiary" />
+          </button>
+        </section>
       )}
-    </section>
-  </div>
-);
+
+      <section className="@container space-y-2">
+        <SectionHeading
+          title="调度"
+          description="按 Gateway 所在设备的本地时区执行。"
+        />
+        <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline p-3 grid grid-cols-1 @[360px]:grid-cols-2 gap-2.5">
+          <FormField label="执行计划">
+            <Text size="sm" strong>
+              {scheduleText(job.schedule)}
+            </Text>
+          </FormField>
+          <FormField label="状态">
+            <span className="flex items-center gap-1.5">
+              <StateDot state={jobState(job)} />
+              <Text size="sm" strong>
+                {statusText(job.status)}
+              </Text>
+            </span>
+          </FormField>
+          <FormField label="下次执行">
+            <Text size="sm" className="tabular-nums">
+              {job.status === "completed" ? "不再执行" : formatMoment(job.nextRunAtMs)}
+            </Text>
+          </FormField>
+          <FormField label="上次执行">
+            <Text size="sm" className="tabular-nums">
+              {formatMoment(job.lastRunAtMs)}
+            </Text>
+          </FormField>
+        </div>
+        {job.lastRunSuccess === false && (
+          <div
+            className={`rounded-md hairline px-3 py-2 space-y-0.5 ${
+              job.lastRunInterrupted
+                ? "bg-gold-soft/60 border-gold/25"
+                : "bg-danger-soft/60 border-danger/25"
+            }`}
+          >
+            <Text
+              tone={job.lastRunInterrupted ? "warning" : "danger"}
+              size="xs"
+              strong
+              className="block"
+            >
+              {job.lastRunInterrupted ? "上次执行已中断" : "上次执行失败"}
+            </Text>
+            {/* 中断是「按人的意思停下」，原因读作事实说明，不染危险色。 */}
+            <Text
+              tone={job.lastRunInterrupted ? "secondary" : "danger"}
+              size="xs"
+              className="block break-words"
+            >
+              {job.lastRunError ?? "原因未知"}
+            </Text>
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline px-2">
+          <DisclosureRow
+            open={contentOpen}
+            onToggle={() => setContentOpen((current) => !current)}
+            icon={<ChecklistIcon size={14} />}
+            label={job.noAgent === true ? "脚本" : "提示词"}
+            title={contentOpen ? undefined : preview}
+            titleText={preview}
+            meta={job.skills.length > 0 ? `Skills ${job.skills.length}` : undefined}
+          />
+        </div>
+        {contentOpen && (
+          <div className="space-y-2.5">
+            <pre
+              className={`rounded-md bg-code-block hairline border-border-hairline px-3.5 py-2.5 whitespace-pre-wrap break-words max-h-[40vh] overflow-y-auto scroll-visible ${
+                job.noAgent === true
+                  ? "font-mono text-code text-code-ink"
+                  : "font-sans text-row text-text-prose"
+              }`}
+            >
+              {job.noAgent === true ? job.script : job.prompt}
+            </pre>
+            {job.skills.length > 0 && (
+              <FormField label="Skills">
+                <Text size="sm">{job.skills.join("、")}</Text>
+              </FormField>
+            )}
+            {job.workdir != null && job.workdir.length > 0 && (
+              <FormField label="工作目录">
+                <Text size="sm" mono className="block break-all">
+                  {job.workdir}
+                </Text>
+              </FormField>
+            )}
+            <FormField label="投递目标">
+              <Text
+                size="sm"
+                mono={job.wake != null}
+                className="block break-all"
+                tone={job.wake != null ? "primary" : "tertiary"}
+              >
+                {wakeLabel(job.wake)}
+              </Text>
+            </FormField>
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <div className="rounded-md bg-surface-sunken/45 hairline border-border-hairline px-2">
+          <DisclosureRow
+            open={showHistory}
+            onToggle={onToggleHistory}
+            icon={<ClockIcon size={14} />}
+            label="执行历史"
+            title={showHistory ? undefined : "每次调度都会留下一条记录"}
+            meta={history !== null ? `共 ${history.total} 条` : undefined}
+            active={historyLoading}
+          />
+        </div>
+        {showHistory && (
+          <AutomationHistory
+            history={history}
+            loading={historyLoading}
+            error={historyError}
+            page={historyPage}
+            pageSize={pageSize}
+            onLoad={(page) => onHistory(page)}
+          />
+        )}
+      </section>
+    </div>
+  );
+};

@@ -235,6 +235,11 @@ export interface CronJob {
   updatedAtMs: number;
   system?: boolean;
   sessionId?: string;
+  sessionTitle?: string | null;
+  sessionTurnCount?: number;
+  sessionInteractionCount?: number;
+  sessionSubagentCount?: number;
+  sessionLastActivityAtMs?: number | null;
   workspaceId?: string | null;
   workspacePath?: string;
   destination?: string;
@@ -243,6 +248,8 @@ export interface CronJob {
   reasoningEffort?: string | null;
   canDelete?: boolean;
   lastRunSuccess?: boolean | null;
+  lastRunInterrupted?: boolean | null;
+  lastRunDurationMs?: number | null;
   lastRunError?: string | null;
 }
 
@@ -287,11 +294,13 @@ export interface CronConfigResult {
   systemJobIds: string[];
 }
 
-export interface CronSessionTarget {
-  workspaceId: string;
-  sessionId: string;
-  title: string;
-}
+/** 自动化会话列表与进入目标的类型出口；定义在 cronTypes 里守住单文件行数。 */
+export type {
+  CronSessionFilter,
+  CronSessionSummary,
+  CronSessionsResult,
+  CronSessionTarget,
+} from './cronTypes';
 
 /** 设置弹窗的二级分区。 */
 export type SettingsSection =

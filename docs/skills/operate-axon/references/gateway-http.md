@@ -248,6 +248,7 @@ Cron：
 | 方法与路径 | 用途 |
 |---|---|
 | `GET /api/v1/crons` | 列表，支持查询参数 |
+| `GET /api/v1/crons/sessions` | 关联会话列表，支持 `page`、`pageSize`、`search`、`jobId`、`filter`（`all`、`running`、`attention`）与 `includeEmpty` |
 | `POST /api/v1/crons` | 创建 |
 | `GET /api/v1/crons/config` | 读取 Cron 配置，含 `defaultNotificationChatId`（用户未指明目标时的默认 `wake` 建议值） |
 | `GET /api/v1/crons/<id>` | 读取单个 Cron |

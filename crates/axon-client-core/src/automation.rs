@@ -32,6 +32,40 @@ pub fn cron_list(
     gateway::get_json(&format!("/crons?{query}"))
 }
 
+/// 列出自动化任务产生的关联会话。
+pub fn cron_sessions(
+    page: Option<usize>,
+    page_size: Option<usize>,
+    search: Option<String>,
+    job_id: Option<String>,
+    filter: Option<String>,
+    include_empty: Option<bool>,
+) -> Result<Value, String> {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("page", &page.unwrap_or(1).max(1).to_string())
+        .append_pair(
+            "pageSize",
+            &page_size
+                .unwrap_or(DEFAULT_PAGE_SIZE)
+                .clamp(1, MAX_HISTORY_PAGE_SIZE)
+                .to_string(),
+        );
+    if let Some(value) = search.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        query.append_pair("search", value);
+    }
+    if let Some(value) = job_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        query.append_pair("jobId", value);
+    }
+    if let Some(value) = filter.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        query.append_pair("filter", value);
+    }
+    if include_empty == Some(true) {
+        query.append_pair("includeEmpty", "true");
+    }
+    gateway::get_json(&format!("/crons/sessions?{}", query.finish()))
+}
+
 /// 读取 Cron 运行配置。
 pub fn cron_config() -> Result<Value, String> {
     gateway::get_json("/crons/config")

@@ -1,7 +1,13 @@
 import React from "react";
 import type { CronJob } from "../../types";
-import { AlertCircleIcon, ClockIcon, PlusIcon, SearchIcon } from "../../icons";
-import { Button, Input, SegmentedControl } from "../ui/controls";
+import {
+  AlertCircleIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  PlusIcon,
+  SearchIcon,
+} from "../../icons";
+import { Button, IconButton, Input, SegmentedControl } from "../ui/controls";
 import {
   Chip,
   EmptyState,
@@ -14,6 +20,7 @@ import {
 } from "../ui/surfaces";
 import { Pagination } from "../ui/pagination";
 import { scheduleText } from "./schedule";
+import { taskSessionHint } from "./sessionList";
 import { jobState } from "./status";
 import {
   JOB_FILTERS,
@@ -36,6 +43,8 @@ const rangeSummary = (page: number, pageSize: number, total: number): string => 
 export interface AutomationListProps {
   jobs: CronJob[];
   selectedId: string | null;
+  /** 右侧当前展示的是「全部会话」：列表顶部锚点据此高亮。 */
+  sessionsActive: boolean;
   query: string;
   filter: JobFilter;
   page: number;
@@ -56,6 +65,8 @@ export interface AutomationListProps {
   /** 列表里同时存在系统任务与用户任务时，才逐行标注「系统」。 */
   showSystemChip: boolean;
   className?: string;
+  /** 点击「全部会话」锚点。 */
+  onShowSessions: () => void;
   onQueryChange: (value: string) => void;
   onFilterChange: (value: JobFilter) => void;
   onSelect: (jobId: string) => void;
@@ -63,14 +74,21 @@ export interface AutomationListProps {
   /** 切到「全部」：暂停或已结束页签为空时，给一条看全量的出口。 */
   onShowAll: () => void;
   onPageChange: (page: number) => void;
+  /** 从任务行直接进入它的会话；不给时不渲染行尾入口。 */
+  onOpenSession?: (job: CronJob) => void;
 }
 
 /**
- * 任务列表：搜索、状态筛选与分页固定在卡片首尾，只有行区域在列内滚动。
+ * 紧凑任务列表：搜索、状态筛选与分页固定在卡片首尾，只有行区域在列内滚动。
+ *
+ * 行内只保留「名称、状态点、下次时刻、计划与一句会话读数」：自动化页的主视角
+ * 是右侧会话列表，任务在这里是索引而不是内容；提示词、Skills 与执行历史都在
+ * 详情里按需展开。
  */
 export const AutomationList: React.FC<AutomationListProps> = ({
   jobs,
   selectedId,
+  sessionsActive,
   query,
   filter,
   page,
@@ -82,12 +100,14 @@ export const AutomationList: React.FC<AutomationListProps> = ({
   onRetry,
   showSystemChip,
   className = "",
+  onShowSessions,
   onQueryChange,
   onFilterChange,
   onSelect,
   onCreate,
   onShowAll,
   onPageChange,
+  onOpenSession,
 }) => {
   const searching = query.trim().length > 0;
   const empty = jobEmptyState(filter, searching);
@@ -110,7 +130,7 @@ export const AutomationList: React.FC<AutomationListProps> = ({
         />
       </div>
       <Hairline />
-      <div className="flex-1 min-h-0 overflow-y-auto scroll-visible">
+      <div className="min-h-0 flex-1 @[780px]:overflow-y-auto @[780px]:scroll-visible">
         {loading && jobs.length === 0 ? (
           <LoadingState label="正在读取任务" />
         ) : loadError !== null && jobs.length === 0 ? (
@@ -151,50 +171,72 @@ export const AutomationList: React.FC<AutomationListProps> = ({
             }
           />
         ) : (
-          jobs.map((job) => {
-            const running = job.running === true;
-            return (
-              <ListRow
-                key={job.jobId}
-                selected={job.jobId === selectedId}
-                onClick={() => onSelect(job.jobId)}
-              >
-                <StateDot state={jobState(job)} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-2">
-                    <Text size="sm" strong truncate className="min-w-0 flex-1">
-                      {job.name}
-                    </Text>
-                    <Text
-                      tone="caption"
-                      size="xs"
-                      className="shrink-0 tabular-nums"
-                    >
-                      {jobMomentText(job)}
-                    </Text>
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
-                    {running && (
-                      <>
-                        <Text tone="secondary" size="xs" className="shrink-0">
-                          运行中
-                        </Text>
+          <>
+            <ListRow selected={sessionsActive} onClick={onShowSessions}>
+              <ClockIcon size={14} className="shrink-0 text-text-tertiary" />
+              <div className="min-w-0 flex-1">
+                <Text size="sm" strong truncate>
+                  全部会话
+                </Text>
+                <Text tone="secondary" size="xs" className="mt-0.5 block">
+                  按最近活动查看每条任务的会话
+                </Text>
+              </div>
+            </ListRow>
+            {jobs.map((job) => {
+              const running = job.running === true;
+              const hint = taskSessionHint(job);
+              const canOpen = job.sessionId != null && job.workspaceId != null;
+              return (
+                <ListRow
+                  key={job.jobId}
+                  selected={job.jobId === selectedId}
+                  onClick={() => onSelect(job.jobId)}
+                >
+                  <StateDot state={jobState(job)} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-2">
+                      <Text size="sm" strong truncate className="min-w-0 flex-1">
+                        {job.name}
+                      </Text>
+                      <Text
+                        tone="caption"
+                        size="xs"
+                        className="shrink-0 tabular-nums"
+                      >
+                        {jobMomentText(job)}
+                      </Text>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                      {running && <Chip tone="ok">运行中</Chip>}
+                      <Text tone="secondary" size="xs" truncate className="min-w-0">
+                        {scheduleText(job.schedule)}
+                      </Text>
+                      {hint !== null && (
                         <Text tone="tertiary" size="xs" className="shrink-0">
-                          ·
+                          {hint}
                         </Text>
-                      </>
-                    )}
-                    <Text tone="secondary" size="xs" truncate className="min-w-0">
-                      {scheduleText(job.schedule)}
-                    </Text>
-                    {showSystemChip && job.system === true && (
-                      <Chip className="ml-auto">系统</Chip>
-                    )}
+                      )}
+                      {showSystemChip && job.system === true && (
+                        <Chip className="ml-auto">系统</Chip>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </ListRow>
-            );
-          })
+                  {onOpenSession !== undefined && canOpen && (
+                    <IconButton
+                      label={`进入会话 ${job.name}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenSession(job);
+                      }}
+                    >
+                      <ChevronRightIcon size={12} />
+                    </IconButton>
+                  )}
+                </ListRow>
+              );
+            })}
+          </>
         )}
       </div>
       {total > pageSize && (

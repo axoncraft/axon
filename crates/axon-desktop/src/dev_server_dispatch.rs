@@ -394,6 +394,18 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             optional_string("status"),
             optional_string("search"),
         )?),
+        "cron_sessions" => Ok(crate::automation::cron_sessions(
+            args.get("page")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok()),
+            args.get("pageSize")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok()),
+            optional_string("search"),
+            optional_string("jobId"),
+            optional_string("filter"),
+            args.get("includeEmpty").and_then(Value::as_bool),
+        )?),
         "cron_config" => Ok(crate::automation::cron_config()?),
         "cron_get" => Ok(crate::automation::cron_get(as_str("jobId")?)?),
         "cron_history" => Ok(crate::automation::cron_history(

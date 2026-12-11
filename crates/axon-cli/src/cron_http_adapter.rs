@@ -1,8 +1,11 @@
 use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
 use axon_domain::{CronJob, CronJobInput, CronJobStatus, CronJobUpdate, CronRunRecord};
-use axon_session::WorkspaceResolver;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+#[path = "cron_session_views.rs"]
+mod cron_session_views;
 
 use crate::cron_commands::{
     MEMORY_CONSOLIDATION_CRON_JOB_ID, SESSION_CLEANUP_CRON_JOB_ID, execute_and_persist,
@@ -100,13 +103,54 @@ impl CronHttpAdapter {
             return Err(CronHttpError::bad_request("任务状态筛选无效"));
         }
         let search = query_value(query, "search").unwrap_or_default();
-        let (jobs, total) = self
-            .repository()?
+        let repository = self.repository()?;
+        let (jobs, total) = repository
             .jobs_page(&status, search.trim(), page_size, offset)
             .map_err(CronHttpError::internal)?;
+        let session_ids: Vec<&str> = jobs
+            .iter()
+            .filter_map(|read| read.session_id.as_deref())
+            .collect();
+        let facts_map = cron_session_views::read_cron_session_facts(&self.axon_root, &session_ids);
+        /*
+         * 模型配置一次批量读：逐条调用 cron_agent_config 会为每条任务重载配置并
+         * 打开一次连接，20 条任务就是 20 次。未固化的任务用配置默认值补位，
+         * 但不在列表请求里写库：固化发生在首次真正执行时。
+         */
+        let mut agent_configs = repository.all_agent_configs().unwrap_or_default();
+        let default_fixed = if jobs
+            .iter()
+            .any(|read| !read.job.no_agent && !agent_configs.contains_key(&read.job.job_id))
+        {
+            crate::cron_commands::default_agent_config(&self.config_path)
+        } else {
+            None
+        };
+        let mut workspace_cache = HashMap::new();
         let jobs = jobs
             .into_iter()
-            .map(|read| self.render_job(read.job, read.latest_run, read.running))
+            .map(|read| {
+                let fixed = if read.job.no_agent {
+                    None
+                } else {
+                    agent_configs
+                        .remove(&read.job.job_id)
+                        .or_else(|| default_fixed.clone())
+                };
+                let facts = read
+                    .session_id
+                    .as_deref()
+                    .and_then(|sid| facts_map.get(sid));
+                self.render_job(
+                    read.job,
+                    read.latest_run,
+                    read.running,
+                    read.session_id.clone(),
+                    facts,
+                    &mut workspace_cache,
+                    fixed,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(serde_json::json!({
             "jobs": jobs, "total": total, "page": page, "pageSize": page_size,
@@ -131,7 +175,32 @@ impl CronHttpAdapter {
         let running = self
             .repository()?
             .is_running(&job.job_id, axon_time::unix_now_ms())?;
-        self.render_job(job, latest_run, running)
+        let session_id = crate::cron_commands::find_cron_session(&self.axon_root, &job.job_id)
+            .ok()
+            .flatten()
+            .map(|id| id.as_str().to_owned());
+        let facts_map = match session_id.as_deref() {
+            Some(sid) => cron_session_views::read_cron_session_facts(&self.axon_root, &[sid]),
+            None => HashMap::new(),
+        };
+        let facts = session_id.as_deref().and_then(|sid| facts_map.get(sid));
+        let mut workspace_cache = HashMap::new();
+        // 详情页沿用首次使用即固化的语义：列表只读现值，这里才落固定组合。
+        let destination = local_cron_session_key(&job);
+        let fixed = if job.no_agent {
+            None
+        } else {
+            crate::cron_commands::cron_agent_config(&self.config_path, &destination)?
+        };
+        self.render_job(
+            job,
+            latest_run,
+            running,
+            session_id.clone(),
+            facts,
+            &mut workspace_cache,
+            fixed,
+        )
     }
 
     fn render_job(
@@ -139,28 +208,19 @@ impl CronHttpAdapter {
         job: CronJob,
         latest_run: Option<CronRunRecord>,
         running: bool,
+        session_id: Option<String>,
+        facts: Option<&cron_session_views::CronSessionFacts>,
+        workspace_cache: &mut HashMap<PathBuf, String>,
+        fixed: Option<(String, String)>,
     ) -> Result<serde_json::Value, CronHttpError> {
         let system = is_system_job(&job.job_id);
-        let workspace_path = job
-            .workdir
-            .as_deref()
-            .map(std::path::Path::new)
-            .unwrap_or(&self.axon_root);
-        let workspace = WorkspaceResolver
-            .resolve(workspace_path, axon_time::unix_now_ms())
-            .map_err(|error| CronHttpError::internal(format!("解析 Cron 工作区失败：{error}")))?;
+        let (workspace_id, workspace_path) = cron_session_views::resolve_job_workspace(
+            &self.axon_root,
+            &job,
+            facts,
+            workspace_cache,
+        );
         let destination = local_cron_session_key(&job);
-        let fixed = if job.no_agent {
-            None
-        } else {
-            crate::cron_commands::cron_agent_config(&self.config_path, &destination)?
-        };
-        // 自动化列表里的「进入会话」读的是任务创建时就绑定好的那条 cron 会话：
-        // 绑定事实源是 cron 库的绑定表，不按时间挑「最近一条」，也不会指向该
-        // Workspace 最近活跃的 primary 会话（那是用户的对话）。
-        let session_id = crate::cron_commands::find_cron_session(&self.axon_root, &job.job_id)
-            .ok()
-            .flatten();
         let mut payload =
             serde_json::to_value(&job).map_err(|e| CronHttpError::internal(e.to_string()))?;
         if let Some(object) = payload.as_object_mut() {
@@ -176,20 +236,50 @@ impl CronHttpAdapter {
             object.insert("system".to_owned(), serde_json::Value::Bool(system));
             object.insert(
                 "sessionId".to_owned(),
-                session_id.map_or(serde_json::Value::Null, |id| {
-                    serde_json::Value::String(id.as_str().to_owned())
-                }),
+                session_id.map_or(serde_json::Value::Null, serde_json::Value::String),
             );
             object.insert(
                 "workspaceId".to_owned(),
-                serde_json::Value::String(workspace.workspace_id.as_str().to_owned()),
+                if workspace_id.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::Value::String(workspace_id)
+                },
             );
             object.insert(
                 "workspacePath".to_owned(),
                 serde_json::json!(workspace_path),
             );
             object.insert("destination".to_owned(), serde_json::json!(destination));
-            object.insert("running".to_owned(), serde_json::json!(running));
+            let effective_running = running || facts.is_some_and(|f| f.session_running);
+            object.insert("running".to_owned(), serde_json::json!(effective_running));
+            object.insert(
+                "sessionTitle".to_owned(),
+                facts
+                    .and_then(|f| f.title.as_ref())
+                    .map_or(serde_json::Value::Null, |v| {
+                        serde_json::Value::String(v.clone())
+                    }),
+            );
+            object.insert(
+                "sessionTurnCount".to_owned(),
+                serde_json::json!(facts.map_or(0, |f| f.turn_count)),
+            );
+            object.insert(
+                "sessionInteractionCount".to_owned(),
+                serde_json::json!(facts.map_or(0, |f| f.interaction_count)),
+            );
+            object.insert(
+                "sessionSubagentCount".to_owned(),
+                serde_json::json!(facts.map_or(0, |f| f.subagent_count)),
+            );
+            object.insert(
+                "sessionLastActivityAtMs".to_owned(),
+                facts
+                    .map(|f| f.last_activity_at_ms)
+                    .filter(|ms| *ms > 0)
+                    .map_or(serde_json::Value::Null, |ms| serde_json::json!(ms)),
+            );
             object.insert(
                 "model".to_owned(),
                 serde_json::json!(fixed.as_ref().map(|(model, _)| model)),
@@ -204,6 +294,22 @@ impl CronHttpAdapter {
                 latest_run
                     .as_ref()
                     .map(|run| serde_json::Value::Bool(run.success))
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            object.insert(
+                "lastRunInterrupted".to_owned(),
+                latest_run
+                    .as_ref()
+                    .map(|run| serde_json::Value::Bool(run.interrupted))
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            object.insert(
+                "lastRunDurationMs".to_owned(),
+                latest_run
+                    .as_ref()
+                    .map(|run| {
+                        serde_json::json!(run.finished_at_ms.saturating_sub(run.started_at_ms))
+                    })
                     .unwrap_or(serde_json::Value::Null),
             );
             object.insert(
@@ -248,10 +354,11 @@ impl CronHttpAdapter {
         )
         .map_err(|e| CronHttpError::bad_request(e.to_string()))?;
         // 创建即绑定会话：与 CLI 共用同一处逻辑，任务一存在就有自己那条 cron 会话。
-        crate::cron_commands::bind_new_job_session(&self.config_path, &self.axon_root, &job, now)
-            .map_err(CronHttpError::internal)?;
+        // 必须先保存任务行再写 session_id 列，否则行不存在时写入会直接报错。
         self.repository()?
             .save_job(&job)
+            .map_err(CronHttpError::internal)?;
+        crate::cron_commands::bind_new_job_session(&self.config_path, &self.axon_root, &job, now)
             .map_err(CronHttpError::internal)?;
         self.job_payload(job)
     }
@@ -388,6 +495,41 @@ impl CronHttpAdapter {
             ],
         }))
     }
+
+    fn sessions(&self, query: Option<&str>) -> Result<serde_json::Value, CronHttpError> {
+        let page_size = query_value(query, "pageSize")
+            .or_else(|| query_value(query, "limit"))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_LIST_LIMIT)
+            .clamp(1, MAX_HISTORY_LIMIT);
+        let page = query_value(query, "page")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let filter = query_value(query, "filter").unwrap_or_default();
+        if !matches!(filter.as_str(), "" | "all" | "running" | "attention") {
+            return Err(CronHttpError::bad_request("会话状态筛选无效"));
+        }
+        let include_empty = query_value(query, "includeEmpty")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let reads = self
+            .repository()?
+            .jobs_with_sessions()
+            .map_err(CronHttpError::internal)?;
+        cron_session_views::build_cron_sessions_payload(
+            &self.axon_root,
+            reads,
+            &cron_session_views::CronSessionListQuery {
+                page,
+                page_size,
+                search: query_value(query, "search").unwrap_or_default(),
+                job_id: query_value(query, "jobId"),
+                filter,
+                include_empty,
+            },
+        )
+        .map_err(CronHttpError::internal)
+    }
 }
 
 impl GatewayHttpRouteHandler for CronHttpAdapter {
@@ -407,6 +549,7 @@ impl GatewayHttpRouteHandler for CronHttpAdapter {
         let result = match (method, parts.as_slice()) {
             ("GET", []) => self.list(query),
             ("GET", ["config"]) => self.config(),
+            ("GET", ["sessions"]) => self.sessions(query),
             ("POST", []) => self.create(body),
             ("GET", [id]) => self.get(id),
             ("POST", [id]) => self.update(id, body),

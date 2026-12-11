@@ -14,6 +14,7 @@ pub(crate) struct CronJobRead {
     pub(crate) job: CronJob,
     pub(crate) latest_run: Option<CronRunRecord>,
     pub(crate) running: bool,
+    pub(crate) session_id: Option<String>,
 }
 
 fn decode_run(row: &Row<'_>) -> rusqlite::Result<CronRunRecord> {
@@ -53,7 +54,8 @@ impl CronRepository {
             .prepare(&format!(
                 "SELECT j.payload_json, (SELECT r.payload_json FROM cron_runs r
                 WHERE r.job_id = j.job_id ORDER BY r.started_at_ms DESC, r.run_id DESC LIMIT 1),
-                COALESCE(j.claim_until_ms > ?6, 0)
+                COALESCE(j.claim_until_ms > ?6, 0),
+                j.session_id
              FROM cron_jobs j WHERE {JOB_FILTER}
              ORDER BY j.created_at_ms, j.job_id LIMIT ?4 OFFSET ?5"
             ))
@@ -80,6 +82,7 @@ impl CronRepository {
                         job: decode_job_row(row)?,
                         latest_run,
                         running: row.get(2)?,
+                        session_id: row.get(3)?,
                     })
                 },
             )
@@ -87,6 +90,46 @@ impl CronRepository {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error("解析 Cron 任务页"))?;
         Ok((jobs, sqlite_count(total)?))
+    }
+
+    /// 读取所有已绑定会话的未移除任务（供自动化会话列表投影使用）。
+    pub(crate) fn jobs_with_sessions(&self) -> Result<Vec<CronJobRead>, String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(db_error("开始 Cron 会话列表读取"))?;
+        let removed = CronJobStatus::Removed.as_str();
+        let now_ms = super::to_i64(axon_time::unix_now_ms())?;
+        let mut statement = transaction
+            .prepare(
+                "SELECT j.payload_json, (SELECT r.payload_json FROM cron_runs r
+                WHERE r.job_id = j.job_id ORDER BY r.started_at_ms DESC, r.run_id DESC LIMIT 1),
+                COALESCE(j.claim_until_ms > ?2, 0),
+                j.session_id
+             FROM cron_jobs j
+             WHERE j.status <> ?1 AND j.session_id IS NOT NULL AND TRIM(j.session_id) <> ''
+             ORDER BY j.updated_at_ms DESC, j.job_id ASC",
+            )
+            .map_err(db_error("读取 Cron 绑定会话"))?;
+        let jobs = statement
+            .query_map(params![removed, now_ms], |row| {
+                let latest: Option<String> = row.get(1)?;
+                let latest_run = latest
+                    .map(|payload| {
+                        serde_json::from_str(&payload).map_err(|_| rusqlite::Error::InvalidQuery)
+                    })
+                    .transpose()?;
+                Ok(CronJobRead {
+                    job: decode_job_row(row)?,
+                    latest_run,
+                    running: row.get(2)?,
+                    session_id: row.get(3)?,
+                })
+            })
+            .map_err(db_error("查询 Cron 绑定会话"))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error("解析 Cron 绑定会话"))?;
+        Ok(jobs)
     }
 
     pub(crate) fn runs_page(

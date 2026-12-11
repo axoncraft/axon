@@ -1,11 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConnectionFact } from '@axon/ui-core/connectionState';
 import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
-import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
+import {
+  cronJobSelection,
+  cronSessionSelection,
+  goalSessionSelection,
+} from '@axon/ui-core/sessionOpening';
 import type { CronJob, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
 import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
-import { GoalsPage, type GoalSessionTarget } from '@axon/ui-core/components/goals/GoalsPage';
+import {
+  GoalsPage,
+  type GoalDetailRenderProps,
+  type GoalSessionTarget,
+} from '@axon/ui-core/components/goals/GoalsPage';
 import { MemoryPage } from '@axon/ui-core/components/MemoryPage';
 import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
 import { registerBackHandler } from '../layout/nativeBridge';
@@ -13,6 +21,7 @@ import type { MobileWindowClass } from '../layout/windowClass';
 import { MobileConversationView, type MobileConversationMeta } from './MobileConversationView';
 import type { MobileNavSection } from './MobileNavDrawer';
 import { MobileSettingsView } from './MobileSettingsView';
+import { MobileGoalDetailSheet } from './MobileGoalDetailSheet';
 
 export interface MobileWorkspaceSectionHostProps {
   section: MobileNavSection;
@@ -27,6 +36,7 @@ export interface MobileWorkspaceSectionHostProps {
   connectionKey: string;
   configRevision: number;
   metricsOpenRef: React.MutableRefObject<(() => void) | null>;
+  goalsRefreshRef: React.MutableRefObject<(() => void) | null>;
   goalsOpen: boolean;
   onCloseGoals: () => void;
   subagentsOpen: boolean;
@@ -66,6 +76,7 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   connectionKey,
   configRevision,
   metricsOpenRef,
+  goalsRefreshRef,
   goalsOpen,
   onCloseGoals,
   subagentsOpen,
@@ -94,6 +105,17 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   const [hostWidth, setHostWidth] = useState(0);
   const [automationDetailOpen, setAutomationDetailOpen] = useState(false);
   const [automationCloseTrigger, setAutomationCloseTrigger] = useState(0);
+  const registerGoalsRefresh = useCallback(
+    (refresh: (() => void) | null) => {
+      goalsRefreshRef.current = refresh;
+    },
+    [goalsRefreshRef],
+  );
+
+  const renderGoalDetail = useCallback(
+    (detailProps: GoalDetailRenderProps) => <MobileGoalDetailSheet {...detailProps} />,
+    [],
+  );
 
   useEffect(() => {
     const node = hostRef.current;
@@ -163,26 +185,29 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
       {isConnected && section === 'automation' && (
         <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
           <AutomationPage
+            mobile
             onDetailOpenChange={setAutomationDetailOpen}
             closeDetailTrigger={automationCloseTrigger}
             onOpenSession={(job: CronJob) => {
-              if (!job.workspaceId || !job.sessionId) return;
-              onSelectSelection({
-                workspaceId: job.workspaceId,
-                workspacePath: job.workspacePath ?? '',
-                sessionId: job.sessionId,
-                destination: job.destination ?? '',
-                title: job.name,
-                channel: 'cron',
-              });
+              const next = cronJobSelection(job);
+              if (next === null) return;
+              onSelectSelection(next);
+              onSelectSection('chat');
+            }}
+            onOpenSessionTarget={(target) => {
+              onSelectSelection(cronSessionSelection(target));
               onSelectSection('chat');
             }}
           />
         </div>
       )}
       {isConnected && section === 'goals' && (
-        <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
+        <div className="flex-1 min-h-0 flex flex-col">
           <GoalsPage
+            mobile={windowClass !== 'expanded'}
+            embedded
+            onRegisterRefresh={registerGoalsRefresh}
+            renderDetail={renderGoalDetail}
             onOpenSession={(target: GoalSessionTarget) => {
               onSelectSelection(goalSessionSelection(target, selection));
               onSelectSection('chat');

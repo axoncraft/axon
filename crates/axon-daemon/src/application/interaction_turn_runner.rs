@@ -13,6 +13,10 @@ pub(super) mod child_session_event_sink;
 mod interaction_turn_event_sink;
 #[path = "interaction_turn_generation_watch.rs"]
 mod interaction_turn_generation_watch;
+#[path = "interaction_turn_goal.rs"]
+mod interaction_turn_goal;
+#[path = "interaction_turn_publish.rs"]
+mod interaction_turn_publish;
 #[path = "interaction_turn_terminal.rs"]
 mod interaction_turn_terminal;
 use axon_crypto::sha256_hex;
@@ -34,16 +38,21 @@ use axon_session_runtime::{
 };
 use child_session_event_sink::ChildSessionSinkFactory;
 use interaction_turn_event_sink::RuntimeTurnEventSink;
+use interaction_turn_goal::{derived_goal_id, retry_base_execution_id};
+/// 目标收口的两条构造保持原路径对外可用：其他模块按模块名引用它们。
+pub(super) use interaction_turn_goal::{goal_conclusion_event, goal_execution_result};
+use interaction_turn_publish::publish_user_message;
+pub(super) use interaction_turn_publish::{effective_cwd, failure_warnings, terminal_batch};
 use interaction_turn_terminal::{FailedTurnTerminalInput, failed_turn_terminal_events};
 use interaction_turn_terminal::{TurnFailureKind, classify_turn_failure};
 use std::sync::Arc;
 const PRIMARY_ACTION_ID_PREFIX: &str = "interaction-action-";
-/// 用户消息事件的关联标识。
-const USER_CORRELATION_ID: &str = "user";
 /// 目标执行失败后的退避间隔。
-const GOAL_EXECUTION_RETRY_BACKOFF_MS: u64 = 30_000;
+pub(super) const GOAL_EXECUTION_RETRY_BACKOFF_MS: u64 = 30_000;
+/// 目标执行投出后的兜底重投期限：超过它仍未收口，就带新 attempt 再投一次。
+pub(super) const GOAL_EXECUTION_REDISPATCH_TIMEOUT_MS: u64 = 900_000;
 /// 目标执行的最大尝试轮数。
-const GOAL_EXECUTION_MAX_ATTEMPTS: u32 = 3;
+pub(super) const GOAL_EXECUTION_MAX_ATTEMPTS: u32 = 3;
 /// 目标更新轮次的来源前缀：与目标工具写入侧同源。
 const GOAL_UPDATE_SOURCE_PREFIX: &str = "goal-update:";
 /// 目标阶段推进轮次的来源前缀：与阶段续跑写入侧同源。
@@ -193,7 +202,11 @@ where
             self.continue_goal_execution(&interaction, &session_id, goal_execution.as_ref(), next)
         });
         if !continued {
-            self.complete_goal_execution(goal_execution.as_ref());
+            self.complete_goal_execution(goal_execution.as_ref(), summary.as_deref());
+        } else if let Some(execution) = goal_execution.as_ref() {
+            // 多阶段目标是同一条执行行贯穿到底：这一轮还要接着跑，必须把兜底重投推到
+            // 期限之后，否则中间阶段会被当成僵尸重投，和正在推进的阶段撞车。
+            self.defer_goal_execution(execution);
         }
         self.settle_completion_delivery(&interaction, summary.as_deref());
         Ok(())
@@ -294,33 +307,18 @@ where
     ///
     /// 完成通知由 supervisor 的补偿扫描按「已终结且未通知」派生，因此这里不直接发通知：
     /// 一条路径只写一次事实，崩溃窗口也由同一处扫描补齐。
-    fn complete_goal_execution(&self, execution: Option<&ExecutionRecord>) {
+    fn complete_goal_execution(&self, execution: Option<&ExecutionRecord>, summary: Option<&str>) {
         let Some(execution) = execution else {
             return;
         };
-        let now_ms = self.clock.now_ms();
-        self.settle_goal_execution(Some(execution), ExecutionStatus::Completed);
-        let Ok(Some(mut goal)) = self.store.get_goal(&execution.goal_id) else {
-            return;
-        };
-        if goal.status.is_terminal() {
-            return;
-        }
-        let expected_revision = goal.revision;
-        if goal.transition(GoalStatus::Completed, now_ms).is_err() {
-            return;
-        }
-        if let Err(error) = self.store.update_goal(&goal, expected_revision) {
-            axon_logger::warning(&format!(
-                "目标状态结算失败: goal={}, error={error}",
-                goal.goal_id.as_str()
-            ));
-        }
+        self.conclude_goal_execution(execution, ExecutionStatus::Completed, summary);
     }
 
     /// 把目标执行轮的终态写回账本。
     ///
-    /// 账本写失败只影响看板读数，不得改变本轮已经产生的正文与终态，因此这里只告警。
+    /// 只在目标已不存在时兜底：正常收口走 `conclude_goal_execution`，那条路径会把执行
+    /// 终态、结果、目标 revision 与流水账一次提交。写失败只影响看板读数，不改变本轮
+    /// 已经产生的正文与终态，因此只告警。
     fn settle_goal_execution(&self, execution: Option<&ExecutionRecord>, status: ExecutionStatus) {
         let Some(execution) = execution else {
             return;
@@ -331,6 +329,89 @@ where
         {
             axon_logger::warning(&format!(
                 "目标执行账本结算失败: execution={}, error={error}",
+                execution.execution_id.as_str()
+            ));
+        }
+    }
+
+    /// 把一条目标执行收口成结论：执行终态、Result、目标 revision 与流水账同事务提交。
+    ///
+    /// 目标执行轮由 Daemon 直接投递成 Interaction，不持有 `work_items` lease，因此走
+    /// `conclude_goal_execution` 这条免租约分支。收口失败只告警：本轮正文与终态已经产生，
+    /// 不能因为账本写失败把它改掉，下一次完成通知补偿扫描会按「已终结且未通知」重试。
+    fn conclude_goal_execution(
+        &self,
+        execution: &ExecutionRecord,
+        status: ExecutionStatus,
+        summary: Option<&str>,
+    ) {
+        let now_ms = self.clock.now_ms();
+        let Ok(Some(mut goal)) = self.store.get_goal(&execution.goal_id) else {
+            // 目标已不存在：至少把执行账本收敛掉，别让它永远挂在 queued/running。
+            self.settle_goal_execution(Some(execution), status);
+            return;
+        };
+        if goal.status.is_terminal() {
+            return;
+        }
+        let expected_revision = goal.revision;
+        let succeeded = status == ExecutionStatus::Completed;
+        let Some(result) = goal_execution_result(execution, &goal, succeeded, summary, now_ms)
+        else {
+            axon_logger::warning(&format!(
+                "目标结果标识构造失败: execution={}",
+                execution.execution_id.as_str()
+            ));
+            // 结果写不了也要把执行收敛掉：留在途会被重投，等于把同一轮再跑一遍。
+            self.settle_goal_execution(Some(execution), status);
+            return;
+        };
+        let goal_status = if succeeded {
+            GoalStatus::Completed
+        } else {
+            GoalStatus::Failed
+        };
+        if goal.transition(goal_status, now_ms).is_err() {
+            // 状态机拒绝推进：同样先收敛执行，避免同一轮被重复投递。
+            self.settle_goal_execution(Some(execution), status);
+            return;
+        }
+        let Some(event) = goal_conclusion_event(&goal, succeeded) else {
+            axon_logger::warning(&format!(
+                "目标收口事件构造失败: goal={}",
+                goal.goal_id.as_str()
+            ));
+            self.settle_goal_execution(Some(execution), status);
+            return;
+        };
+        let mut settled = execution.clone();
+        settled.status = status;
+        settled.updated_at_ms = now_ms;
+        if let Err(error) =
+            self.store
+                .conclude_goal_execution(&settled, &result, &goal, expected_revision, &event)
+        {
+            axon_logger::warning(&format!(
+                "目标结算失败: goal={}, execution={}, error={error}",
+                goal.goal_id.as_str(),
+                execution.execution_id.as_str()
+            ));
+            // 结算事务整体回滚，目标与结果都没动；这时必须只收敛执行，否则它仍是在途行，
+            // 下一拍会被重投，目标会被再跑一遍。
+            self.settle_goal_execution(Some(&settled), status);
+        }
+    }
+
+    /// 阶段推进时把兜底重投推后：这一轮还在继续，不该被当成僵尸重投。
+    fn defer_goal_execution(&self, execution: &ExecutionRecord) {
+        let now_ms = self.clock.now_ms();
+        if let Err(error) = self.store.defer_execution(
+            &execution.execution_id,
+            now_ms.saturating_add(GOAL_EXECUTION_REDISPATCH_TIMEOUT_MS),
+            now_ms,
+        ) {
+            axon_logger::warning(&format!(
+                "阶段推进后兜底重投推后失败: execution={}, error={error}",
                 execution.execution_id.as_str()
             ));
         }
@@ -353,7 +434,7 @@ where
             Ok(true) => {}
             Ok(false) => {
                 // 不再重试：目标也要如实收尾，否则看板会一直显示「进行中」而实际上没人会再跑。
-                self.mark_goal_failed(&execution.goal_id, now_ms);
+                self.mark_goal_failed(Some(execution));
             }
             Err(error) => axon_logger::warning(&format!(
                 "目标执行重试排期失败: execution={}, error={error}",
@@ -362,24 +443,12 @@ where
         }
     }
 
-    /// 目标执行最终失败：把目标推进到失败态。
-    fn mark_goal_failed(&self, goal_id: &axon_domain::GoalId, now_ms: u64) {
-        let Ok(Some(mut goal)) = self.store.get_goal(goal_id) else {
+    /// 目标执行最终失败：把失败结论写进账本，目标推进到失败态。
+    fn mark_goal_failed(&self, execution: Option<&ExecutionRecord>) {
+        let Some(execution) = execution else {
             return;
         };
-        if goal.status.is_terminal() {
-            return;
-        }
-        let expected_revision = goal.revision;
-        if goal.transition(GoalStatus::Failed, now_ms).is_err() {
-            return;
-        }
-        if let Err(error) = self.store.update_goal(&goal, expected_revision) {
-            axon_logger::warning(&format!(
-                "目标失败态写入失败: goal={}, error={error}",
-                goal.goal_id.as_str()
-            ));
-        }
+        self.conclude_goal_execution(execution, ExecutionStatus::Failed, None);
     }
 
     fn execution_request(
@@ -441,51 +510,6 @@ where
         runtime.cwd = effective_cwd(&runtime.cwd, &workspace.workspace_root);
         Ok(runtime)
     }
-}
-
-/// 本轮实际使用的工作目录：会话行有值就用它，留空回落到所属 Workspace 的根目录。
-fn effective_cwd(session_cwd: &str, workspace_root: &str) -> String {
-    if session_cwd.trim().is_empty() {
-        workspace_root.to_owned()
-    } else {
-        session_cwd.to_owned()
-    }
-}
-
-/// 把本轮的用户输入写成事件流的第一条事实。
-///
-/// 事件流此前只承载运行过程，用户气泡只能回查历史索引；这条事件让「用户说了什么、
-/// 带了哪些附件」与助手输出落在同一条时间线上，回放因此不再需要第二条数据源。
-fn publish_user_message(
-    sink: &RuntimeTurnEventSink<'_, impl RuntimeStore, impl EventPublisher, impl RuntimeClock>,
-    session_id: &DaemonSessionId,
-    interaction: &InteractionRecord,
-    now_ms: u64,
-) -> Result<(), PrimaryTurnRunnerError> {
-    let interaction_id = interaction.interaction_id.as_str();
-    let envelope = axon_protocol::wire::WireEventEnvelope {
-        schema_version: axon_protocol::wire::WireSchemaVersion::default(),
-        event_id: axon_protocol::wire::WireCorrelationId(format!("{interaction_id}:user")),
-        correlation_id: axon_protocol::wire::WireCorrelationId(USER_CORRELATION_ID.to_owned()),
-        session: axon_protocol::wire::WireSessionRef {
-            session_id: session_id.as_str().to_owned(),
-            run_id: None,
-            parent_session_id: None,
-        },
-        sequence: 0,
-        recorded_at_ms: i64::try_from(now_ms).unwrap_or(i64::MAX),
-        kind: axon_protocol::wire::WireEventKind::UserMessage(
-            axon_protocol::wire::WireUserMessage {
-                part_id: format!("user:{interaction_id}"),
-                message_id: format!("user-message:{interaction_id}"),
-                content: interaction.content.clone(),
-                local_files: interaction.attachments.clone(),
-            },
-        ),
-    };
-    let event = axon_session_runtime::wire_event_to_runtime_event(&envelope)
-        .map_err(PrimaryTurnRunnerError::Runtime)?;
-    TurnEventSink::publish(sink, &event).map_err(PrimaryTurnRunnerError::Runtime)
 }
 
 impl<S, E, P, C> InteractionTurnRunner<S, E, P, C>
@@ -611,32 +635,6 @@ pub(super) fn stable_interaction_id(prefix: &str, interaction_id: &str) -> Strin
     format!("{prefix}{}", sha256_hex(interaction_id.as_bytes()))
 }
 
-/// 从后继轮次的来源键解析目标标识：`goal-update:{goal_id}:{n}` 与 `goal-stage:{goal_id}:{stage}`。
-fn derived_goal_id(source_message_id: &str) -> Option<axon_domain::GoalId> {
-    for prefix in [GOAL_UPDATE_SOURCE_PREFIX, GOAL_STAGE_SOURCE_PREFIX] {
-        if let Some(rest) = source_message_id.strip_prefix(prefix) {
-            let goal_id = rest.split(':').next()?;
-            return axon_domain::GoalId::new(goal_id.to_owned()).ok();
-        }
-    }
-    None
-}
-
-/// 重试轮标识回落到账本标识：`{execution_id}-r{attempt}` 去掉重试后缀。
-///
-/// 后缀只在目标执行重投时写入，形状由本模块自己决定，因此解析它是安全的；
-/// 其余标识原样返回，交给精确查找判空。
-fn retry_base_execution_id(interaction_id: &str) -> String {
-    match interaction_id.rsplit_once("-r") {
-        Some((head, suffix))
-            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) =>
-        {
-            head.to_owned()
-        }
-        _ => interaction_id.to_owned(),
-    }
-}
-
 #[path = "interaction_turn_payloads.rs"]
 mod interaction_turn_payloads;
 
@@ -647,42 +645,6 @@ use interaction_turn_payloads::{
 #[cfg(test)]
 #[path = "interaction_turn_runner_performance_tests.rs"]
 mod performance_tests;
-
-/// 终态批次的载荷布局：事件按序在前，派生的 `turn_metrics` 追加在后。
-///
-/// 返回值第二项是「可投递前缀」长度：`turn_metrics` 只落库，不投递实时通道。
-fn terminal_batch(
-    payloads: Vec<(String, String)>,
-    metrics: Option<(String, String)>,
-) -> (Vec<(String, String)>, usize) {
-    let publishable = payloads.len();
-    let mut payloads = payloads;
-    if let Some(metrics) = metrics {
-        payloads.push(metrics);
-    }
-    (payloads, publishable)
-}
-
-/// 从失败回执里取出本轮告警；取不到就是空。
-fn failure_warnings(message: &str) -> Vec<String> {
-    let Some(start) = message.find("{") else {
-        return Vec::new();
-    };
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&message[start..]) else {
-        return Vec::new();
-    };
-    payload
-        .get("warnings")
-        .and_then(serde_json::Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 #[cfg(test)]
 #[path = "interaction_turn_runner_cwd_tests.rs"]

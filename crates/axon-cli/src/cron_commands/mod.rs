@@ -1,6 +1,6 @@
 mod agent_config;
 mod application;
-pub(crate) use agent_config::cron_agent_config;
+pub(crate) use agent_config::{cron_agent_config, default_agent_config};
 mod args;
 mod daemon_adapter;
 mod daemon_worker;
