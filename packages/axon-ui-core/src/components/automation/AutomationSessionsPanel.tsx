@@ -15,7 +15,7 @@ import {
 } from "../../icons";
 import { Button, IconButton, Input, SegmentedControl } from "../ui/controls";
 import { Dropdown, MenuItem } from "../ui/overlays";
-import { Pagination } from "../ui/pagination";
+import { Pagination, compactRange } from "../ui/pagination";
 import {
   Banner,
   Chip,
@@ -338,6 +338,7 @@ export const AutomationSessionsPanel: React.FC<AutomationSessionsPanelProps> = (
             pageCount={pageCount(result.total, PAGE_SIZE)}
             pageSize={PAGE_SIZE}
             summary={rangeSummary(page, PAGE_SIZE, result.total)}
+            compactSummary={compactRange(page, PAGE_SIZE, result.total)}
             onPageChange={setPage}
             label="自动化会话分页"
             busy={loading}

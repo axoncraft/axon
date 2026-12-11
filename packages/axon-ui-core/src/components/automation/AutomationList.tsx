@@ -17,7 +17,7 @@ import {
   Text,
 } from "../ui/surfaces";
 import { AutomationListShell } from "./AutomationListShell";
-import { Pagination } from "../ui/pagination";
+import { Pagination, compactRange } from "../ui/pagination";
 import { scheduleText } from "./schedule";
 import { taskSessionHint } from "./sessionList";
 import { jobState } from "./status";
@@ -134,6 +134,7 @@ export const AutomationList: React.FC<AutomationListProps> = ({
             pageSize={pageSize}
             busy={busy}
             summary={rangeSummary(page, pageSize, total)}
+            compactSummary={compactRange(page, pageSize, total)}
             onPageChange={onPageChange}
             label="任务分页"
           />

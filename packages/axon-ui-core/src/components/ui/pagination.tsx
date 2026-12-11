@@ -3,6 +3,13 @@ import { Button, SegmentedControl } from './controls';
 import { PAGE_GAP, pageNumbers } from './paginationMath';
 import { Text } from './surfaces';
 
+/** 窄屏紧凑读数，例如「1-20 / 29」。 */
+export const compactRange = (page: number, pageSize: number, total: number): string => {
+  const end = Math.min(page * pageSize, total);
+  const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  return `${start}-${end} / ${total}`;
+};
+
 /*
  * 传统分页条：左侧读数、右侧每页条数与页码。
  *
@@ -25,8 +32,10 @@ export interface PaginationProps {
   pageSizeOptions?: readonly number[];
   onPageChange: (page: number) => void;
   onPageSizeChange?: (size: number) => void;
-  /** 左侧读数，例如「第 1 至 20 条，共 71 条」。 */
-  summary: string;
+	/** 左侧读数，例如「第 1 至 20 条，共 71 条」。 */
+	summary: string;
+	/** 窄屏（容器 < 480px）使用的紧凑读数，例如「1-20 / 29」；缺省时退化为 summary。 */
+	compactSummary?: string;
   /** 取数中：所有页码与翻页按钮禁用，避免连点叠加请求。 */
   busy?: boolean;
   /** 无障碍名称。 */
@@ -40,46 +49,50 @@ export const Pagination: React.FC<PaginationProps> = ({
   pageSize,
   pageSizeOptions,
   onPageChange,
-  onPageSizeChange,
-  summary,
-  busy = false,
-  label,
+	onPageSizeChange,
+	summary,
+	compactSummary,
+	busy = false,
+	label,
 }) => {
-  const limit = reachable ?? pageCount;
-  return (
-    <div className="@container shrink-0 px-3.5 py-2.5 flex items-center gap-3 flex-wrap bg-surface-sunken hairline-t border-border-hairline">
-      <Text tone="tertiary" size="meta" className="min-w-0" mono>
-        {summary}
-      </Text>
-      <div className="flex-1 min-w-0" />
-      {pageSizeOptions !== undefined && onPageSizeChange !== undefined && (
-        <span className="inline-flex items-center gap-1.5">
-          <Text tone="tertiary" size="meta">
-            每页
-          </Text>
-          <SegmentedControl
-            label="每页条数"
-            value={String(pageSize)}
-            onChange={(value) => onPageSizeChange(Number(value))}
-            options={pageSizeOptions.map((size) => ({
-              value: String(size),
-              label: String(size),
-            }))}
-          />
-        </span>
-      )}
-      <nav className="flex items-center gap-1 [[data-pointer='coarse']_&]:gap-4" aria-label={label}>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page <= 1 || busy}
-          onClick={() => onPageChange(page - 1)}
-        >
-          上一页
-        </Button>
-        <span className="px-2 text-meta tabular-nums text-text-secondary @[480px]:hidden">
-          {page} / {Math.max(1, pageCount)}
-        </span>
+	const limit = reachable ?? pageCount;
+	return (
+		<div className="@container shrink-0 px-3.5 py-2.5 flex items-center gap-3 flex-wrap bg-surface-sunken hairline-t border-border-hairline">
+			<Text tone="tertiary" size="meta" className="min-w-0 truncate @[480px]:hidden" mono>
+				{compactSummary ?? summary}
+			</Text>
+			<Text tone="tertiary" size="meta" className="hidden min-w-0 @[480px]:inline" mono>
+				{summary}
+			</Text>
+			<div className="hidden flex-1 min-w-0 @[480px]:block" />
+			{pageSizeOptions !== undefined && onPageSizeChange !== undefined && (
+				<span className="inline-flex items-center gap-1.5">
+					<Text tone="tertiary" size="meta">
+						每页
+					</Text>
+					<SegmentedControl
+						label="每页条数"
+						value={String(pageSize)}
+						onChange={(value) => onPageSizeChange(Number(value))}
+						options={pageSizeOptions.map((size) => ({
+							value: String(size),
+							label: String(size),
+						}))}
+					/>
+				</span>
+			)}
+			<nav className="ml-auto flex shrink-0 items-center gap-1.5 @[480px]:ml-0" aria-label={label}>
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={page <= 1 || busy}
+					onClick={() => onPageChange(page - 1)}
+				>
+					上一页
+				</Button>
+				<span className="px-2 text-meta tabular-nums text-text-secondary @[480px]:hidden">
+					{page} / {Math.max(1, pageCount)}
+				</span>
         {pageNumbers(page, pageCount).map((item, index) =>
           item === PAGE_GAP ? (
             <span key={`gap-${index}`} className="hidden @[480px]:inline-flex px-1">

@@ -10,7 +10,7 @@ import {
   StateDot,
   Text,
 } from "../ui/surfaces";
-import { Pagination } from "../ui/pagination";
+import { Pagination, compactRange } from "../ui/pagination";
 import { formatDateTime, formatDuration } from "../pageFormat";
 import { cronRunDotState, cronRunLabel, cronRunOutcome, cronRunSummaryIsFailure } from "./runOutcome";
 
@@ -82,6 +82,7 @@ export const AutomationHistory: React.FC<AutomationHistoryProps> = ({
           pageCount={pageCount(history.total, pageSize)}
           pageSize={pageSize}
           summary={rangeSummary(page, pageSize, history.total)}
+          compactSummary={compactRange(page, pageSize, history.total)}
           onPageChange={onLoad}
           label="执行历史分页"
         />
