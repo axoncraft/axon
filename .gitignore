@@ -24,6 +24,12 @@ crates/axon-mobile/gen/android/.gradle/
 crates/axon-mobile/gen/android/build/
 crates/axon-mobile/gen/android/app/build/
 crates/axon-mobile/gen/android/app/src/main/jniLibs/
+
+# 签名密钥与口令：只存在本机与 CI secret，永不入库
+*.jks
+*.keystore
+**/keystore.properties
+**/key.properties
 crates/axon-mobile/gen/android/local.properties
 crates/axon-mobile/gen/android/app/tauri.properties
 crates/axon-mobile/gen/schemas/

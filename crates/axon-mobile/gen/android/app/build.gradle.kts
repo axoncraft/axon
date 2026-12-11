@@ -43,6 +43,31 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// ── 发布签名 ──
+// 密钥与口令一律不入库，只读不写。来源按优先级探测：
+//   1) 环境变量（CI）：ANDROID_KEYSTORE_PATH + ANDROID_KEYSTORE_PASSWORD + ANDROID_KEY_ALIAS + ANDROID_KEY_PASSWORD
+//   2) ~/.android/axon-release.properties（容器内即 /root/.android/axon-release.properties，随 keystore 卷走）
+//   3) app/keystore.properties 或 android 根 keystore.properties（开发机本地）
+// 文件字段与 Android Studio 一致：storeFile / storePassword / keyAlias / keyPassword。
+val signingProps = Properties()
+listOf(
+    file("keystore.properties"),
+    rootProject.file("keystore.properties"),
+    File(System.getProperty("user.home"), ".android/axon-release.properties"),
+).firstOrNull { it.isFile }?.inputStream()?.use { signingProps.load(it) }
+
+fun signingValue(envName: String, propKey: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseKeyStore: File? = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+    ?.let { file(it).takeIf(File::isFile) }
+val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(releaseKeyStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    .all { it != null }
+
 android {
     compileSdk = 36
     namespace = "com.axon.mobile"
@@ -53,6 +78,20 @@ android {
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeyStore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                // minSdk 26 不再需要 v1；v2 + v3 覆盖现行 Android 安装器。
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -68,6 +107,9 @@ android {
             }
         }
         getByName("release") {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }
@@ -130,3 +172,17 @@ dependencies {
 }
 
 apply(from = file("tauri.build.gradle.kts"))
+
+// 缺签名就跑 release：直接失败。装不上的 unsigned 包比没有包更糟（0.0.9 的教训），
+// 这条与 CI 的密钥门禁口径一致：绝不静默降级。
+gradle.taskGraph.whenReady {
+    if (!hasReleaseSigning && allTasks.any { it.name.contains("Release") }) {
+        throw GradleException(
+            "release 构建缺少签名材料，拒绝产出 unsigned APK。请提供以下任一来源后重试：\n" +
+                "  1) 环境变量 ANDROID_KEYSTORE_PATH / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD\n" +
+                "  2) ~/.android/axon-release.properties（容器内 /root/.android/axon-release.properties）\n" +
+                "  3) app/keystore.properties 或 android 根 keystore.properties\n" +
+                "字段：storeFile / storePassword / keyAlias / keyPassword。",
+        )
+    }
+}

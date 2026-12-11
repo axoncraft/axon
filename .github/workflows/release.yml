@@ -524,14 +524,6 @@ jobs:
           npm --prefix crates/axon-mobile/ui ci
           npm --prefix crates/axon-mobile/ui run build
 
-      - name: 构建 release APK（aarch64）
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd crates/axon-mobile
-          cargo tauri android build --apk --target aarch64 \
-            --config '{"build":{"beforeBuildCommand":""}}'
-
       # 签名是发布硬门禁：缺任何一项密钥都直接失败。
       # 一个装不上的 APK 比没有 APK 更糟——0.0.9 就是因为缺密钥静默发布了 unsigned 包。
       - name: 恢复签名密钥
@@ -555,12 +547,23 @@ jobs:
           fi
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
 
-      - name: 签名并规范命名 APK
+      # 构建前密钥必须就位：app/build.gradle.kts 的 signingConfig 直接读这四个环境变量，
+      # gradle 产出即是 signed 包，不再需要事后 apksigner 补签。
+      - name: 构建 release APK（aarch64）
         shell: bash
         env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/axon-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd crates/axon-mobile
+          cargo tauri android build --apk --target aarch64 \
+            --config '{"build":{"beforeBuildCommand":""}}'
+
+      - name: 校验签名并规范命名 APK
+        shell: bash
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
@@ -574,13 +577,8 @@ jobs:
           fi
           TARGET="dist/axon-${VERSION}-aarch64.apk"
           APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
-          "${APKSIGNER}" sign \
-            --ks "${RUNNER_TEMP}/axon-release.jks" \
-            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
-            --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
-            --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
-            --out "${TARGET}" "${SOURCE}"
-          # 签名后必须自证：v2/v3 任一缺失就中止发布。
+          cp "${SOURCE}" "${TARGET}"
+          # 只做自证：签名由 gradle 完成，v2/v3 任一缺失就中止发布。
           "${APKSIGNER}" verify --verbose "${TARGET}"
           sha256sum "${TARGET}" | awk '{print $1}' > "${TARGET}.sha256"
           ls -l dist
