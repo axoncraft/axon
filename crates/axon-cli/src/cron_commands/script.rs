@@ -476,7 +476,12 @@ fn reap_child_bounded(child: &mut Child, grace: Duration) -> Option<ExitStatus> 
 /// Unix 侧围栏为空，必须按进程组显式发信号；即使组长已退出，进程组信号仍能覆盖
 /// 占着管道的后代。
 fn reclaim_after_shell_exit(tree: Option<axon_process::ManagedProcessTree>, pid: u32) {
+    // Windows：关闭 Job 句柄即命中 `KILL_ON_JOB_CLOSE`，作业内残留进程由内核回收。
+    // Unix 侧围栏为空（ManagedProcessTree 无可析构字段），只能按进程组显式发信号。
+    #[cfg(windows)]
     drop(tree);
+    #[cfg(not(windows))]
+    let _ = tree;
     #[cfg(unix)]
     {
         let _ = axon_process::terminate_managed_process_tree_by_pid(pid);
