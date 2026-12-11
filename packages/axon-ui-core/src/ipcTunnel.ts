@@ -40,3 +40,9 @@ export const connectionPairFromQr = (
     deviceTag: deviceTag ?? null,
     deviceModel: deviceModel ?? null,
   });
+
+/** 写入设备名/设备标签覆盖值；`null` 表示保持现状，空串表示清除覆盖。 */
+export const mobileSetDeviceFacts = (
+  name: string | null,
+  tag: string | null,
+): Promise<MobileDeviceFacts> => call('mobile_set_device_facts', { name, tag });

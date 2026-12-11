@@ -207,6 +207,6 @@ export function useConnectionFact(): ConnectionFact {
   return React.useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** 读取本机设备三事实；与配对上报共用同一份事实，界面只读不改。 */
-export { mobileDeviceFacts } from './ipcTunnel';
+/** 读取或写入本机设备三事实；与配对上报共用同一份事实。 */
+export { mobileDeviceFacts, mobileSetDeviceFacts } from './ipcTunnel';
 export type { MobileDeviceFacts } from './ipcTunnel';

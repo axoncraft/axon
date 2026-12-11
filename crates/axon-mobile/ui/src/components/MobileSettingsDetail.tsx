@@ -41,6 +41,7 @@ import { useEnterToSendMode, type EnterToSendMode } from '../layout/enterToSendP
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import type { MobileWindowClass } from '../layout/windowClass';
 import { MobileProfileList } from './MobileProfileList';
+import { MobileDeviceFactsPanel } from './MobileDeviceFactsPanel';
 import { checkForUpdate, openUpdatePrompt, useMobileUpdate } from './mobileUpdate';
 
 const MobileAboutPanel: React.FC<{ sysInfo: SystemInfo | null }> = ({ sysInfo }) => {
@@ -401,6 +402,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                       />
                     </Panel>
                   )}
+                  <MobileDeviceFactsPanel hostOnline={snapshot?.health.dot === 'done'} />
                 </div>
               )}
 

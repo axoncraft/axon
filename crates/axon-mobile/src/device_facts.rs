@@ -70,12 +70,23 @@ fn persist_seq() -> &'static AtomicU64 {
 fn facts_file(root: &Path) -> PathBuf {
     root.join(DEVICE_FACTS_FILE)
 }
+/// 硬件设备名在进程内不变：首次读取后缓存，避免每次命令都阻塞 JNI（最长 3 秒）。
+fn hardware_name_cached() -> Option<String> {
+    static CACHE: OnceLock<Option<String>> = OnceLock::new();
+    CACHE.get_or_init(hardware_name).clone()
+}
+
+/// 硬件型号同样进程内不变；缓存口径与设备名一致。
+fn hardware_model_cached() -> Option<String> {
+    static CACHE: OnceLock<Option<String>> = OnceLock::new();
+    CACHE.get_or_init(hardware_model).clone()
+}
 
 /// 读取当前生效的设备三事实。
 #[must_use]
 pub fn facts() -> MobileDeviceFacts {
     let stored = read_stored(&client_root());
-    resolve(&stored, hardware_name(), hardware_model())
+    resolve(&stored, hardware_name_cached(), hardware_model_cached())
 }
 
 /// 更新用户覆盖的设备名与设备标签，并返回更新后的设备事实。
@@ -99,7 +110,11 @@ pub fn set(name: Option<String>, tag: Option<String>) -> Result<MobileDeviceFact
         stored.tag = normalize_fact(Some(&tag), "设备标签")?;
     }
     write_stored(&root, &stored)?;
-    Ok(resolve(&stored, hardware_name(), hardware_model()))
+    Ok(resolve(
+        &stored,
+        hardware_name_cached(),
+        hardware_model_cached(),
+    ))
 }
 
 /// 解析本次配对要上报的设备三事实。
@@ -116,7 +131,7 @@ pub fn pairing_facts(
     explicit_model: Option<&str>,
 ) -> Result<PairFacts, String> {
     let stored = read_stored(&client_root());
-    let resolved = resolve(&stored, hardware_name(), hardware_model());
+    let resolved = resolve(&stored, hardware_name_cached(), hardware_model_cached());
     Ok(PairFacts {
         name: normalize_fact(explicit_name, "设备名称")?.or(resolved.name),
         tag: normalize_fact(explicit_tag, "设备标签")?.or(resolved.tag),

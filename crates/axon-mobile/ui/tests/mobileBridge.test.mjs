@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTauriHostBridge, getHostBridge, registerHostBridge } from '@axon/ui-core/hostBridge';
 import { isDesktopHost, isNativeHost } from '@axon/ui-core/backend';
-import { connectionPairFromQr } from '@axon/ui-core/ipcTunnel';
+import { connectionPairFromQr, mobileSetDeviceFacts } from '@axon/ui-core/ipcTunnel';
 
 const HAD_WINDOW = 'window' in globalThis;
 const REAL_WINDOW = globalThis.window;
@@ -69,6 +69,36 @@ test('移动端桥接调用配对兑换命令时注入 app 身份并透传参数
       deviceTag: null,
       deviceModel: null,
     });
+  } finally {
+    if (previousBridge !== null) registerHostBridge(previousBridge);
+    restoreWindow();
+  }
+});
+
+test('移动端桥接调用设备事实写入命令时透传三态参数', async () => {
+  const previousBridge = getHostBridge();
+  const recorded = [];
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd, args) => {
+        recorded.push({ cmd, args });
+        return { name: null, tag: null, model: null };
+      },
+    },
+  };
+
+  try {
+    const bridge = createTauriHostBridge('app');
+    assert.ok(bridge !== null);
+    registerHostBridge(bridge);
+
+    await mobileSetDeviceFacts('书房平板', '');
+    await mobileSetDeviceFacts(null, null);
+
+    assert.equal(recorded.length, 2);
+    assert.equal(recorded[0].cmd, 'mobile_set_device_facts');
+    assert.deepEqual(recorded[0].args, { name: '书房平板', tag: '' });
+    assert.deepEqual(recorded[1].args, { name: null, tag: null });
   } finally {
     if (previousBridge !== null) registerHostBridge(previousBridge);
     restoreWindow();
