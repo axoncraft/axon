@@ -110,6 +110,21 @@ export function executionUnavailableText(reason: string | null | undefined): str
   return '这次执行没有可回看的逐字稿';
 }
 
+/**
+ * 移动端「进入会话」不可用时给用户的轻提示；可进入时返回 null。
+ *
+ * 卡片上不打开详情抽屉，也不静默失败：点了必须有回音。三种不可用原因分开说，
+ * 因为用户的下一步动作不同：没执行过、执行没留正文、有正文但列表拿不到工作区。
+ */
+export function mobileSessionBlockedHint(goal: GoalCardView): string | null {
+  if (hasSessionBinding(goal)) return null;
+  if (goal.latestExecution === null) return '这个目标还没有执行记录，暂时没有可进入的目标会话';
+  if (goal.latestExecution.hasTranscript !== true) {
+    return executionUnavailableText(goal.latestExecution.unavailableReason);
+  }
+  return '这条执行会话需要在详情里打开';
+}
+
 /** 目标摘要去重：当预览与标题完全一致时不再重复展示第二遍。 */
 export function distinctObjectivePreview(
   goal: Pick<GoalCardView, 'title' | 'objectivePreview'>,

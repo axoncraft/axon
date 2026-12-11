@@ -7,16 +7,17 @@ import {
   goalStatusMeta,
   hasSessionBinding,
   mobileGoalCue,
+  mobileSessionBlockedHint,
 } from '../../goals/model';
+
 import { formatDateTime } from '../pageFormat';
 import { Chip, StateDot } from '../ui/surfaces';
 
 /*
  * 移动端目标卡：脱离桌面四栏 172px 定高约束，按内容自适应舒展。
  *
- * 交互分两条独立动线（严禁 button 内嵌套 button）：
- * 1. 点卡片主体（含底栏左侧信息）打开目标契约详情抽屉；
- * 2. 若已绑定可回看逐字稿的执行会话，底栏右下提供独立「进入会话」直达胶囊（44px 触控热区）。
+ * 卡片主体是静态内容，不承担点击；动作只有底栏两枚按钮（严禁 button 内嵌套 button）：
+ * 「详情」打开契约抽屉；「进入会话」交给页面判断，能进就直达执行会话，进不去就原地轻提示。
  */
 
 export interface MobileGoalCardProps {
@@ -62,11 +63,7 @@ export const MobileGoalCard: React.FC<MobileGoalCardProps> = ({
       data-goal-id={goal.goalId}
       className="goal-card-in flex flex-col rounded-md bg-surface hairline border-border shadow-card overflow-hidden"
     >
-      <button
-        type="button"
-        onClick={onInspect}
-        className="w-full text-left px-3.5 pt-3 pb-2.5 flex flex-col gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:opacity-80 transition-opacity duration-100"
-      >
+      <div className="w-full text-left px-3.5 pt-3 pb-2.5 flex flex-col gap-2">
         <div className="flex items-start gap-2 min-w-0">
           <span className="shrink-0 inline-flex items-center h-[22px]">
             <StateDot
@@ -100,14 +97,12 @@ export const MobileGoalCard: React.FC<MobileGoalCardProps> = ({
             </span>
           </div>
         )}
-      </button>
+      </div>
 
-      <div className="hairline-t border-border-hairline flex items-center gap-2 pr-2.5">
-        <button
-          type="button"
-          onClick={onInspect}
-          aria-label={`查看目标 ${goal.title} 详情`}
-          className="flex-1 min-w-0 min-h-[44px] text-left px-3.5 py-2 flex items-center gap-1.5 text-micro text-text-tertiary tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:opacity-75 transition-opacity duration-100"
+      <div className="hairline-t border-border-hairline px-3.5 py-1.5 flex flex-col gap-1">
+        <div
+          title={`${workspace} · ${activity}`}
+          className="flex items-center gap-1.5 min-w-0 text-micro text-text-tertiary tabular-nums"
         >
           <FolderIcon size={12} className="shrink-0 text-text-caption" />
           <span className="truncate">{workspace}</span>
@@ -123,28 +118,35 @@ export const MobileGoalCard: React.FC<MobileGoalCardProps> = ({
             ·
           </span>
           <span className="shrink-0 font-mono text-text-caption">{activity}</span>
-        </button>
-
-        {canEnterSession ? (
-          <button
-            type="button"
-            onClick={onOpenSession}
-            className="axon-hit-y relative shrink-0 inline-flex items-center gap-0.5 h-8 px-2.5 rounded-full bg-surface-sunken text-xs font-medium text-text-link hover:bg-hover active:scale-[0.98] transition-transform duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
-          >
-            <span>进入会话</span>
-            <ChevronRightIcon size={12} />
-          </button>
-        ) : (
+        </div>
+        <div className="flex items-center justify-end gap-1">
           <button
             type="button"
             onClick={onInspect}
-            aria-label={`查看 ${goal.title} 详情`}
-            className="axon-hit-y relative shrink-0 inline-flex items-center gap-1 h-8 px-2 rounded-sm text-xs font-medium text-text-secondary hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+            aria-label={`查看目标 ${goal.title} 详情`}
+            className="axon-hit-y relative inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-xs font-medium text-text-secondary hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
           >
             <ChecklistIcon size={12} />
             <span>详情</span>
           </button>
-        )}
+          <button
+            type="button"
+            onClick={onOpenSession}
+            aria-label={
+              canEnterSession
+                ? `进入目标 ${goal.title} 的执行会话`
+                : (mobileSessionBlockedHint(goal) ?? '这个目标暂时没有可进入的执行会话')
+            }
+            className={`axon-hit-y relative inline-flex items-center gap-0.5 h-8 px-2.5 rounded-full text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
+              canEnterSession
+                ? 'bg-surface-sunken text-text-link hover:bg-hover active:scale-[0.98] transition-transform duration-100'
+                : 'text-text-caption'
+            }`}
+          >
+            <span>进入会话</span>
+            <ChevronRightIcon size={12} />
+          </button>
+        </div>
       </div>
     </article>
   );

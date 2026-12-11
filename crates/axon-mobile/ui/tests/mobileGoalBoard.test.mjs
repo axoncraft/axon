@@ -6,6 +6,7 @@ import {
   countMobileTabs,
   mobileGoalCue,
   mobileGoalGroups,
+  mobileSessionBlockedHint,
   mobileTabEmptyCopy,
   mobileTabSlice,
   sortMobileGoals,
@@ -192,4 +193,31 @@ test('页签空态文案全为中文且不含破折号或英文枚举', () => {
       assert.ok(!/[a-z]/i.test(copy.title));
     }
   }
+});
+
+test('进入会话不可用时给出可执行的原因，且四类情况互不混淆', () => {
+  assert.equal(mobileSessionBlockedHint(card()), null);
+
+  const neverRan = card({ status: 'cancelled', latestExecution: null });
+  assert.equal(
+    mobileSessionBlockedHint(neverRan),
+    '这个目标还没有执行记录，暂时没有可进入的目标会话',
+  );
+
+  const notStarted = card({
+    latestExecution: {
+      executionId: 'exec-2',
+      status: 'queued',
+      attempt: 1,
+      sessionId: 'goal-session-2',
+      hasTranscript: false,
+      unavailableReason: 'execution-not-started',
+      createdAtMs: 1_000,
+      updatedAtMs: 2_000,
+    },
+  });
+  assert.equal(mobileSessionBlockedHint(notStarted), '这次执行还没开始，没有可回看的逐字稿');
+
+  const globalWithTranscript = card({ workspaceId: null, workspaceName: null, workspacePath: null });
+  assert.equal(mobileSessionBlockedHint(globalWithTranscript), '这条执行会话需要在详情里打开');
 });

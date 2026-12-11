@@ -121,6 +121,12 @@ export const GoalDetailContent: React.FC<GoalDetailContentProps> = ({
         </div>
       )}
 
+      {latestExecution === null && (
+        <Text tone="tertiary" size="xs" className="block">
+          这个目标还没有执行记录，暂时没有可进入的目标会话。
+        </Text>
+      )}
+
       {latestExecution !== null && latestExecution.unavailableReason != null && (
         <Text tone="tertiary" size="xs" className="block">
           {executionUnavailableText(latestExecution.unavailableReason)}

@@ -6,6 +6,7 @@ import {
   countGoals,
   countSummary,
   hasSessionBinding,
+  mobileSessionBlockedHint,
   selectGoals,
   type GoalColumnId,
   type GoalFilter,
@@ -80,6 +81,20 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({
   const [filter, setFilter] = React.useState<GoalFilter>('all');
   const [expanded, setExpanded] = React.useState<GoalColumnId[]>([]);
   const [detailGoal, setDetailGoal] = React.useState<GoalCardView | null>(null);
+  // 移动端「进入会话」不可用时的原地提示：不打开详情，也不静默失败。
+  const [sessionHint, setSessionHint] = React.useState<string | null>(null);
+  const sessionHintTimer = React.useRef<number | null>(null);
+  const showSessionHint = React.useCallback((text: string) => {
+    setSessionHint(text);
+    if (sessionHintTimer.current !== null) window.clearTimeout(sessionHintTimer.current);
+    sessionHintTimer.current = window.setTimeout(() => setSessionHint(null), 2600);
+  }, []);
+  React.useEffect(
+    () => () => {
+      if (sessionHintTimer.current !== null) window.clearTimeout(sessionHintTimer.current);
+    },
+    [],
+  );
   // 看板始终是这一页的唯一视图，进入会话交给上层，因此看板不必为执行页暂停轮询。
   const feed = useGoalBoard();
   const detailFeed = useGoalDetail(detailGoal?.goalId ?? null, detailGoal !== null);
@@ -152,6 +167,24 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({
     [enterSession],
   );
 
+  /**
+   * 移动端「进入会话」的唯一入口。
+   *
+   * 能进就直达执行会话；进不去就原地给一条轻提示，绝不偷偷打开详情抽屉。
+   * 两个按钮必须给出两种不同的回音，否则用户只会觉得点错了。
+   */
+  const openMobileSession = React.useCallback(
+    (goal: GoalCardView) => {
+      const hint = mobileSessionBlockedHint(goal);
+      if (hint !== null) {
+        showSessionHint(hint);
+        return;
+      }
+      enterSession(goal);
+    },
+    [enterSession, showSessionHint],
+  );
+
   const clearFilters = React.useCallback(() => {
     setQuery('');
     setFilter('all');
@@ -202,8 +235,19 @@ export const GoalsPage: React.FC<GoalsPageProps> = ({
           onRefresh={feed.refresh}
           hostRefreshHandled={onRegisterRefresh !== undefined}
           onInspectGoal={setDetailGoal}
-          onOpenSession={openGoal}
+          onOpenSession={openMobileSession}
         />
+        {sessionHint !== null && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-6"
+          >
+            <span className="rounded-full bg-surface hairline border-border-hairline shadow-card px-4 py-2 text-xs text-text-primary">
+              {sessionHint}
+            </span>
+          </div>
+        )}
         {detailNode}
       </>
     );
