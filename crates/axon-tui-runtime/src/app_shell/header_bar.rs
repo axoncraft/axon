@@ -417,9 +417,10 @@ fn format_tokens_per_second_x10(value: u64) -> String {
     }
 }
 
+/// 头部计划段：只在还有步骤没收口时出现；全部完成后整段退场。
 fn plan_progress_value(progress: Option<AgentTuiPlanProgress>) -> Option<String> {
     let progress = progress?;
-    (progress.total > 0)
+    (progress.completed < progress.total)
         .then(|| short_metric("计划", format!("{}/{}", progress.completed, progress.total)))
 }
 

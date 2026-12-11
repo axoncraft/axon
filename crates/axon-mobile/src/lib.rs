@@ -13,6 +13,8 @@ pub mod android_tls;
 pub mod background_push;
 /// 移动端 IPC 命令模块。
 pub mod commands;
+/// 设备三事实（设备名、设备标签、设备型号）的采集与覆盖持久化。
+pub mod device_facts;
 /// 移动端在线系统通知与前后台分流。
 pub mod notifications;
 
@@ -47,6 +49,7 @@ use commands::conversation::{
     conversation_unsubscribe, conversation_watch, conversation_watch_notifications,
     conversation_watch_turns,
 };
+use commands::device::{mobile_device_facts, mobile_set_device_facts};
 use commands::gateway_extra::{
     attachment_pick, config_read, cron_get, input_history_append, input_history_list,
     mcp_runtime_refresh, mcp_runtime_status, memory_archive, memory_forget, memory_get,
@@ -169,6 +172,8 @@ pub fn run() {
             connection_pair_from_qr,
             connection_tunnel_status,
             gateway_health,
+            mobile_device_facts,
+            mobile_set_device_facts,
             mobile_host_info,
             open_external_url,
             desktop_preferences,

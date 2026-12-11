@@ -12,6 +12,7 @@ import { MobileQrScannerSheet } from './MobileQrScannerSheet';
 import type { ConnectionTestResult } from '@axon/ui-core/connectionTypes';
 import {
   completeOnboarding,
+  mobileDeviceFacts,
   pairFromQr,
   saveProfile,
   skipOnboarding,
@@ -109,10 +110,16 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
     setNotice(null);
     setPairing(true);
     try {
+      // 设备三事实与配对上报共用一份来源：名称取系统设备名（可覆盖），标签缺省时由型号
+      // 派生可读小标签，型号是硬件事实；三者互不回填。读取失败不阻断配对，主机端按
+      // 「未上报」处理，事后可从密钥列表的设备字段定位缺口。
+      const facts = await mobileDeviceFacts().catch(() => null);
       await pairFromQr(
         payload,
-        'axon-mobile',
+        facts?.name ?? undefined,
         pairLabel.trim().length > 0 ? pairLabel.trim() : undefined,
+        facts?.tag ?? undefined,
+        facts?.model ?? undefined,
       );
       if (onboardingMode) {
         await completeOnboarding();

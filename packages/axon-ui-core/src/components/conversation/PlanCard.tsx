@@ -1,5 +1,6 @@
 import React from 'react';
 import { PLAN_LABEL, planHeading } from '../../conversation/transcript';
+import { planStepKind, type PlanStepKind } from '../../conversation/planStatus';
 import { ChecklistIcon } from '../../icons';
 import { StateDot, Text, type StateDotState } from '../ui/surfaces';
 import { DisclosureRow, DISCLOSURE_BODY_INDENT } from './DisclosureRow';
@@ -13,28 +14,6 @@ import { DisclosureRow, DISCLOSURE_BODY_INDENT } from './DisclosureRow';
  * 步骤状态点的语义与参考实现的任务清单同表：完成、进行中、失败各一色，
  * 待处理与已跳过都是静息态，共用灰点。
  */
-
-/** 步骤状态归类，取值与后端 planUpdate 的状态字符串一致。 */
-export type PlanStepKind = 'completed' | 'running' | 'failed' | 'skipped' | 'pending';
-
-function planStepKind(status: string): PlanStepKind {
-  switch (status) {
-    case 'completed':
-    case 'complete':
-      return 'completed';
-    case 'running':
-    case 'in_progress':
-    case 'active':
-      return 'running';
-    case 'failed':
-    case 'error':
-      return 'failed';
-    case 'skipped':
-      return 'skipped';
-    default:
-      return 'pending';
-  }
-}
 
 const PLAN_STEP_LABEL: Record<PlanStepKind, string> = {
   completed: '已完成',

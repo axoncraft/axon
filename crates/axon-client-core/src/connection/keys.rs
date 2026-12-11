@@ -1,4 +1,4 @@
-//! 密钥管理卡片的数据面：经网关 `/api/v1/keys` 列出、签发与吊销 Gateway 多 Key。
+//! 密钥管理卡片的数据面：经网关 `/api/v1/keys` 列出、签发、改名与吊销 Gateway 多 Key。
 //!
 //! 三条边界：
 //!
@@ -23,6 +23,11 @@ const KEYS_PATH: &str = "/keys";
 /// 普通 Key 的凭据本身有效，缺的是权限级别，因此不能沿用网关那套「凭据缺失或不匹配」
 /// 的说法：那句话会让人去改凭据，而真正要做的是换成全局 token。
 const FORBIDDEN_MESSAGE: &str = "需要超管凭据：密钥管理只接受全局 token，当前档案用的是普通 Key";
+/// 单 Key 操作命中 404 `key_not_found` 时的中文说明。
+///
+/// 这里必须排在网关的通用 404 之前：通用分支把 404 解释成「后台不含该路由、版本过旧」，
+/// 而改名与吊销的 404 是「这把 Key 已经不在了」，照那句提示去升级后台只会白费力气。
+const KEY_NOT_FOUND_MESSAGE: &str = "Key 不存在或已吊销：列表只显示未吊销的 Key，请刷新后重试";
 
 /// 一把 Key 的展示形态；不含明文与摘要。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +46,12 @@ pub struct KeyView {
     /// 客户端信息；CLI 签发或客户端未上报时为 `None`。
     #[serde(default)]
     pub client: Option<KeyClientView>,
+    /// 配对签发时记录的设备小标签；未上报或 CLI 签发时为 `None`。
+    #[serde(default)]
+    pub device_tag: Option<String>,
+    /// 配对签发时记录的硬件型号；未上报或 CLI 签发时为 `None`。
+    #[serde(default)]
+    pub device_model: Option<String>,
 }
 
 /// 配对签发时客户端上报的设备信息；三个字段都可能缺省。
@@ -270,6 +281,29 @@ pub fn create_pairing_session(input: CreatePairingInput) -> Result<PairingSessio
     Ok(parsed)
 }
 
+/// 修改一把 Key 的用途标签：只改 `label`，身份与鉴权摘要原样保留。
+///
+/// 改名是在用设备无需重新配对的唯一途径：`id`、指纹、创建时间与鉴权摘要都不动，
+/// 因此这里既不走「吊销重建」，也不把标签拼进任何鉴权载荷。
+///
+/// # Errors
+///
+/// 标识为空或含非法字符、标签为空白、网关不可达、非 2xx 回执（403 归为「需要超管
+/// 凭据」），或回执没有确认改名。
+pub fn connection_keys_rename(id: String, label: String) -> Result<(), String> {
+    let id = normalize_key_id(&id)?;
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("请填写新的用途标签：标签用于在审计里认出这把 Key".to_owned());
+    }
+    let (status, body) = gateway::patch_raw(
+        &format!("{KEYS_PATH}/{id}"),
+        &serde_json::json!({ "label": label }),
+    )?;
+    let value = decode(status, &body)?;
+    confirm_flag(&value, "renamed", "网关未确认改名结果")
+}
+
 /// 吊销一把 Key：对下一次鉴权立即生效。
 ///
 /// # Errors
@@ -277,20 +311,32 @@ pub fn create_pairing_session(input: CreatePairingInput) -> Result<PairingSessio
 /// 标识为空或含非法字符、网关不可达、非 2xx 回执（403 归为「需要超管凭据」），
 /// 或回执没有确认吊销。
 pub fn connection_keys_revoke(id: String) -> Result<(), String> {
+    let id = normalize_key_id(&id)?;
+    let (status, body) = gateway::delete_raw(&format!("{KEYS_PATH}/{id}"))?;
+    let value = decode(status, &body)?;
+    confirm_flag(&value, "revoked", "网关未确认吊销结果")
+}
+
+/// 归一化并校验路径参数里的 Key 标识。
+///
+/// 路径参数只放行最保守的字符集：标识由后端生成，形如 UUID，只含字母、数字与连字符。
+/// 放行其它字符等于让调用方往路径里塞 `..`、斜杠或查询串。
+fn normalize_key_id(id: &str) -> Result<&str, String> {
     let id = id.trim();
     if id.is_empty() {
         return Err("Key 标识不能为空".to_owned());
     }
-    // 路径参数只放行最保守的字符集：标识由后端生成，形如 UUID，只含字母、数字与连字符。
-    // 放行其它字符等于让调用方往路径里塞 `..` 或查询串。
     if !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-') {
         return Err(format!("Key 标识非法：{id}"));
     }
-    let (status, body) = gateway::delete_raw(&format!("{KEYS_PATH}/{id}"))?;
-    let value = decode(status, &body)?;
-    match value.get("revoked").and_then(serde_json::Value::as_bool) {
+    Ok(id)
+}
+
+/// 只认网关回执里明确为 `true` 的确认位；缺字段、类型不符与 `false` 同档视为未确认。
+fn confirm_flag(value: &serde_json::Value, flag: &str, message: &str) -> Result<(), String> {
+    match value.get(flag).and_then(serde_json::Value::as_bool) {
         Some(true) => Ok(()),
-        _ => Err("网关未确认吊销结果".to_owned()),
+        _ => Err(message.to_owned()),
     }
 }
 
@@ -299,12 +345,30 @@ fn decode(status: u16, body: &str) -> Result<serde_json::Value, String> {
     if status == 403 {
         return Err(FORBIDDEN_MESSAGE.to_owned());
     }
+    if status == 404 && is_key_not_found(body) {
+        return Err(KEY_NOT_FOUND_MESSAGE.to_owned());
+    }
     gateway::decode_json(status, body)
+}
+
+/// 回执是否是单 Key 操作的 `key_not_found`。
+fn is_key_not_found(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .map(|code| code == "key_not_found")
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FORBIDDEN_MESSAGE, decode};
+    use serde_json::json;
+
+    use super::{FORBIDDEN_MESSAGE, KEY_NOT_FOUND_MESSAGE, confirm_flag, decode, normalize_key_id};
 
     #[test]
     fn forbidden_is_reported_as_missing_super_admin_not_as_a_bad_credential() {
@@ -319,6 +383,68 @@ mod tests {
         let message = decode(401, r#"{"error":"unauthorized"}"#).expect_err("401 必须失败");
         assert!(message.contains("凭据"), "{message}");
         assert!(!message.contains("超管"), "{message}");
+    }
+
+    #[test]
+    fn missing_key_is_not_reported_as_an_old_gateway() {
+        let message = decode(404, r#"{"error":"key_not_found"}"#).expect_err("404 必须失败");
+        assert_eq!(message, KEY_NOT_FOUND_MESSAGE);
+        assert!(message.contains("不存在或已吊销"), "{message}");
+        assert!(!message.contains("版本"), "{message}");
+    }
+
+    #[test]
+    fn key_id_validation_trims_and_rejects_path_injection() {
+        assert_eq!(
+            normalize_key_id("  0f8c2a7e-1b34-4c55-9d06-2a7e1b34c556  ").expect("合法标识"),
+            "0f8c2a7e-1b34-4c55-9d06-2a7e1b34c556"
+        );
+        for invalid in ["", "   ", "../keys", "abc?x=1", "abc/def", "abc def"] {
+            assert!(
+                normalize_key_id(invalid).is_err(),
+                "非法标识必须拒绝：{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rename_and_revoke_require_an_explicit_true_flag() {
+        assert!(confirm_flag(&json!({ "renamed": true }), "renamed", "未确认").is_ok());
+        for value in [
+            json!({}),
+            json!({ "renamed": false }),
+            json!({ "renamed": "true" }),
+        ] {
+            assert_eq!(
+                confirm_flag(&value, "renamed", "未确认"),
+                Err("未确认".to_owned()),
+                "只有布尔 true 才算确认：{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_list_payload_keeps_device_fields_from_gateway_summary() {
+        // 网关列表投影带 deviceTag/deviceModel：客户端模型必须原样保留，界面才有字段可渲染。
+        let payload: super::KeyListPayload = serde_json::from_str(
+            r#"{"keys":[{"id":"k1","label":"平板","createdAtMs":1,"lastUsedAtMs":null,
+                "fingerprint":"abc123","client":null,"deviceTag":"phone-pgt-an00",
+                "deviceModel":"PGT-AN00"}]}"#,
+        )
+        .expect("列表载荷可反序列化");
+        let key = payload.keys.into_iter().next().expect("一条记录");
+        assert_eq!(key.device_tag.as_deref(), Some("phone-pgt-an00"));
+        assert_eq!(key.device_model.as_deref(), Some("PGT-AN00"));
+
+        // 旧版网关不带这两个键时按未上报处理，不影响列表解析。
+        let legacy: super::KeyListPayload = serde_json::from_str(
+            r#"{"keys":[{"id":"k2","label":"旧版","createdAtMs":1,"lastUsedAtMs":null,
+                "fingerprint":"def456","client":null}]}"#,
+        )
+        .expect("旧版载荷可反序列化");
+        let key = legacy.keys.into_iter().next().expect("一条记录");
+        assert_eq!(key.device_tag, None);
+        assert_eq!(key.device_model, None);
     }
 
     #[test]

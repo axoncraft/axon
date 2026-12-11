@@ -108,6 +108,23 @@ object AxonNativeUi {
     }.toString()
   }
 
+  /**
+   * 系统「设备名称」（设置 › 关于手机 › 设备名称）。
+   *
+   * 只读系统设置本身的取值，读不到时就返回 null，不拿 Build.MODEL 顶替：
+   * 型号是独立的一项设备事实，由 Rust 侧单独采集。
+   */
+  @JvmStatic
+  fun deviceName(context: Context): String? {
+    return try {
+      Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   @JvmStatic
   fun setSystemBarsDark(context: Context?, dark: Boolean): Boolean {
     val activity = context as? Activity ?: return false

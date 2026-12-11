@@ -458,7 +458,9 @@ fn validate_conclusion_inputs(
         )));
     }
     if event.event_type.trim().is_empty() || event.idempotency_key.trim().is_empty() {
-        return Err(LedgerCommitError::Conflict("Event envelope 无效".to_owned()));
+        return Err(LedgerCommitError::Conflict(
+            "Event envelope 无效".to_owned(),
+        ));
     }
     Ok(())
 }

@@ -149,6 +149,22 @@ impl KeyVerifyCache {
         entries.retain(|key, _| key.key_id != key_id);
     }
 
+    /// 改名后同步缓存里的身份标签：缓存键（id/摘要/密文指纹）全不变，只换展示标签。
+    ///
+    /// 相比整体失效，这里不触发下一次请求重算 PBKDF2：改名是低频管理动作，但并发请求
+    /// 在同一把 Key 上都命中同一批条目，失效会让整批请求同时撞进 20 万次派生。
+    pub(super) fn relabel_key(&self, key_id: &str, label: &str) {
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, cached) in entries.iter_mut() {
+            if key.key_id == key_id {
+                cached.identity.label = label.to_owned();
+            }
+        }
+    }
+
     /// 磁盘重载后整体清空缓存，避免外部替换/吊销残留旧状态。
     pub(super) fn clear(&self) {
         let mut entries = self
@@ -205,6 +221,26 @@ mod tests {
         store.revoke(&issued.id).expect("吊销");
         assert_eq!(store.verify_cache.len(), 0);
         assert!(store.verify(&issued.plaintext).is_none());
+    }
+
+    #[test]
+    fn rename_relabels_cached_identity_without_dropping_it() {
+        let root = tempfile::tempdir().expect("临时运行时根");
+        let store = GatewayKeyStore::open(root.path()).expect("打开存储");
+        let issued = store.create("改名前").expect("签发");
+
+        assert_eq!(
+            store.verify(&issued.plaintext).expect("首次验签").label,
+            "改名前"
+        );
+        assert_eq!(store.verify_cache.len(), 1, "首次验签后应写入缓存");
+
+        store.rename(&issued.id, "改名后").expect("改名");
+        // 改名只换缓存里的标签，不清条目：下一次鉴权直接命中，不必重算 PBKDF2。
+        assert_eq!(store.verify_cache.len(), 1, "改名不得清空验签缓存");
+        let relabeled = store.verify(&issued.plaintext).expect("改名后仍应通过");
+        assert_eq!(relabeled.id, issued.id, "身份标识不变");
+        assert_eq!(relabeled.label, "改名后", "缓存里的标签跟随改名");
     }
 
     #[test]

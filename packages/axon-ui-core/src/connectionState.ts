@@ -115,15 +115,23 @@ export function saveProfile(label: string, address: string): Promise<void> {
   });
 }
 
-/** 扫描或粘贴配对码兑换设备 Key 并自动建档，随后刷新连接快照。 */
+/**
+ * 扫描或粘贴配对码兑换设备 Key 并自动建档，随后刷新连接快照。
+ *
+ * `deviceName` / `deviceTag` / `deviceModel` 三项互不回填：缺省时由原生侧回落到本机采集值。
+ */
 export function pairFromQr(
   qrRaw: string,
   deviceName?: string,
   profileLabel?: string,
+  deviceTag?: string,
+  deviceModel?: string,
 ): Promise<void> {
-  return ipc.connectionPairFromQr(qrRaw, deviceName, profileLabel).then((next) => {
-    publish({ ...state, snapshot: next, error: null });
-  });
+  return ipc
+    .connectionPairFromQr(qrRaw, deviceName, profileLabel, deviceTag, deviceModel)
+    .then((next) => {
+      publish({ ...state, snapshot: next, error: null });
+    });
 }
 
 /** 删除档案并刷新快照。 */
@@ -198,3 +206,7 @@ export function ensureConnectionLoaded(): void {
 export function useConnectionFact(): ConnectionFact {
   return React.useSyncExternalStore(subscribe, snapshot, snapshot);
 }
+
+/** 读取本机设备三事实；与配对上报共用同一份事实，界面只读不改。 */
+export { mobileDeviceFacts } from './ipcTunnel';
+export type { MobileDeviceFacts } from './ipcTunnel';

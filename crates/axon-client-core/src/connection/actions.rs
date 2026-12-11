@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::endpoint;
+use super::pairing::PairDeviceInfo;
 use super::probe;
 use super::profile::CredentialSource;
 use super::runtime;
@@ -342,6 +343,9 @@ pub fn connection_activate_profile_in_process(id: String) -> Result<ConnectionSn
 
 /// 移动端/跨端二维码解析、一次性兑换并完成自动建档。
 ///
+/// 只上报设备名；需要同时上报设备标签与型号时改用
+/// [`connection_pair_from_qr_with_device`]。
+///
 /// # Errors
 ///
 /// 二维码解析失败、兑换失败或状态/凭据写入失败时返回中文原因。
@@ -350,11 +354,29 @@ pub fn connection_pair_from_qr(
     device_name: Option<String>,
     profile_label: Option<String>,
 ) -> Result<ConnectionSnapshot, String> {
-    super::pairing::connection_pair_from_qr(
-        &qr_raw,
-        device_name.as_deref(),
-        profile_label.as_deref(),
+    connection_pair_from_qr_with_device(
+        qr_raw,
+        PairDeviceInfo {
+            name: device_name.as_deref(),
+            ..PairDeviceInfo::default()
+        },
+        profile_label,
     )
+}
+
+/// 移动端/跨端二维码解析、一次性兑换并完成自动建档，兑换时上报设备三字段。
+///
+/// 设备标签与型号只进兑换请求体，不参与本地建档与凭据存储。
+///
+/// # Errors
+///
+/// 与 [`connection_pair_from_qr`] 一致。
+pub fn connection_pair_from_qr_with_device(
+    qr_raw: String,
+    device: PairDeviceInfo<'_>,
+    profile_label: Option<String>,
+) -> Result<ConnectionSnapshot, String> {
+    super::pairing::connection_pair_from_qr_with_device(&qr_raw, device, profile_label.as_deref())
 }
 
 /// 状态文件路径，供排查使用。

@@ -1,4 +1,4 @@
-//! `/api/v1/keys` 管理面：超管列出、签发与吊销 Gateway 多 Key。
+//! `/api/v1/keys` 管理面：超管列出、签发、改名与吊销 Gateway 多 Key。
 //!
 //! 三条口径不可退让：
 //!
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 const KEYS_PATH: &str = "/api/v1/keys";
 /// 超管生成一次性配对二维码载荷路由。
 const KEYS_PAIR_PATH: &str = "/api/v1/keys/pair";
-/// 吊销路由前缀；其后一段是 Key 的 `id`。
+/// 单 Key 路由前缀；其后一段是 Key 的 `id`。
 const KEYS_ID_PREFIX: &str = "/api/v1/keys/";
 /// 方法不匹配的错误码，与网关自身的 405 口径同名。
 const METHOD_NOT_ALLOWED: &str = "method_not_allowed";
@@ -124,6 +124,7 @@ impl KeysHttpAdapter {
         );
         Some(match id {
             Some(id) => match method {
+                "PATCH" => self.rename(id, body, &origin),
                 "DELETE" => self.revoke(id, &origin),
                 _ => method_not_allowed(),
             },
@@ -244,6 +245,34 @@ impl KeysHttpAdapter {
                         "createdAtMs": created_at_ms,
                     }),
                 )
+            }
+            Err(error) => store_failure(&error),
+        }
+    }
+
+    /// `PATCH /api/v1/keys/{id}`：体为 `{"label":"..."}`，原地改名。
+    ///
+    /// 只改 `label`：`id`、指纹、创建时间与鉴权摘要由存储层原样保留，因此在用设备不需要
+    /// 重新配对。已吊销与不存在的 `id` 同档回 404，列表里都看不到它们。
+    fn rename(&self, id: &str, body: &[u8], origin: &KeyOrigin) -> GatewayHttpResponse {
+        let id = id.trim();
+        if id.is_empty() {
+            return error(404, KEY_NOT_FOUND);
+        }
+        let Ok(request) = serde_json::from_slice::<Value>(body) else {
+            return error(400, INVALID_JSON);
+        };
+        let Some(label) = request.get("label").and_then(Value::as_str) else {
+            return error_with_message(400, MISSING_LABEL, "缺少 label：改名必须给出新的用途标签");
+        };
+        let label = label.trim();
+        match self.store.rename_as(id, label, origin) {
+            Ok(()) => GatewayHttpResponse::json(
+                200,
+                &json!({ "id": id, "label": label, "renamed": true }),
+            ),
+            Err(GatewayKeyError::UnknownKey(_) | GatewayKeyError::AlreadyRevoked(_)) => {
+                error(404, KEY_NOT_FOUND)
             }
             Err(error) => store_failure(&error),
         }

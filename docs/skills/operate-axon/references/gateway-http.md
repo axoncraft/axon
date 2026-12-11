@@ -39,7 +39,7 @@ Authorization: Bearer <token>
 | `GET /gateway/v1/notifications?sessionId=<id>&limit=<n>` | 按会话列出未撤回、未过期的通知，按到达时间倒序；`limit` 缺省 50、上限 200 |
 | `DELETE /gateway/v1/notifications/<notificationId>?sessionId=<id>` | 撤回一条通知；幂等，重复撤回不报错 |
 | `GET /gateway/v1/interactions/<interactionId>` | 查询指定交互的处理结果 |
-| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`label` 直接取 `deviceName`（不再加前缀），客户端信息随 Key 落盘 |
+| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`deviceTag`、`deviceModel`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`label` 取 `deviceName`（未上报时回落会话预设标签，不加前缀），`deviceTag` 与 `deviceModel` 分别作为设备标签与型号随 Key 落盘（`deviceTag` 独立上报，不取 `deviceName` 的值；超过 64 字符或含控制字符时按未上报处理），客户端信息随 Key 落盘 |
 | `/api/v1/...` | 扩展路由族，见下节 |
 
 `POST` 的硬性要求：
@@ -174,8 +174,9 @@ Authorization: Bearer <token>
 
 | 方法与路径 | 用途 |
 |---|---|
-| `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位）、`client`（配对签发时含 `platform`/`osVersion`/`appVersion`），不含明文与哈希 |
+| `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位）、`client`（配对签发时含 `platform`/`osVersion`/`appVersion`）、`deviceTag` 与 `deviceModel`（配对签发时记录设备标签与型号，未上报时不出现），不含明文与哈希 |
 | `POST /api/v1/keys` | 体 `{"label":"..."}`，回执 `id`、`label`、`plaintext`、`createdAtMs`；明文只出现一次 |
+| `PATCH /api/v1/keys/{id}` | 原地改名，体 `{"label":"..."}`，回执 `id`、`label`、`renamed:true`；`id`、指纹、创建时间与鉴权摘要原样保留，在用设备不必重新配对；已吊销或不存在 404 `key_not_found` |
 | `POST /api/v1/keys/pair` | 创建一次性扫码配对会话（可选 `label`、`ttlSecs`、`endpoints`、`hostName`），返回 `pairId`、`pairToken`、`expiresAtMs`、`endpoints`、`qrUri`；启用穿透时另含 `tunnel` |
 | `DELETE /api/v1/keys/{id}` | 吊销该 Key；不存在 404 `key_not_found` |
 

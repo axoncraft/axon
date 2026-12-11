@@ -34,6 +34,7 @@ import { FailureCard } from './FailureCard';
 import { ImageLightbox } from './ImageLightbox';
 import { turnChannelLabel } from '../../conversation/channelLabel';
 import { MessageActionButton, MessageFooter } from './MessageFooter';
+import { planSettled } from '../../conversation/planStatus';
 import { PlanCard } from './PlanCard';
 import { QuestionCellBlock } from './QuestionCellBlock';
 import { SummaryBlock } from './SummaryBlock';
@@ -633,9 +634,13 @@ export const TranscriptCellView: React.FC<{
        * 时间线上的计划单元是「某一次 update_plan 的原子记录」，由该次事件本身立起：
        * 默认收起成一行计数摘要，展开才看步骤明细。它与输入坞上方的固定计划坞读的
        * 是同一份计划卡实现，只是默认展开态不同（那边也是收起）。
-       * 此前这里整块返回 null，于是过程里「更新过计划」这件事在正文中彻底不可见。
+       *
+       * 计划全部完成后整块不渲染：此时它已不是「当前进度」，与计划坞、指标条同一判据，
+       * 三端不再把一句已经做完的旧结论钉在屏幕上。
        */
-      return <PlanCard title={cell.title} steps={cell.steps} defaultOpen={false} />;
+      return planSettled(cell.steps) ? null : (
+        <PlanCard title={cell.title} steps={cell.steps} defaultOpen={false} />
+      );
     case 'folded':
       return <FoldedBlock cell={cell} />;
     case 'question':

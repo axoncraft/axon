@@ -531,13 +531,9 @@ fn wire_tool_result_status_code(status: WireLifecycleStatus) -> &'static str {
 }
 
 fn plan_status_from_wire(status: &str) -> AgentRenderPlanStatus {
-    match status {
-        "completed" | "complete" => AgentRenderPlanStatus::Completed,
-        "running" | "in_progress" => AgentRenderPlanStatus::Running,
-        "failed" | "error" => AgentRenderPlanStatus::Failed,
-        "skipped" => AgentRenderPlanStatus::Skipped,
-        _ => AgentRenderPlanStatus::Pending,
-    }
+    // 与实时路径共用同一张归一表：同一份状态字符串在实时与回放里必须得到同一个结论，
+    // 否则重启后计划卡片会按另一套映射重新长出来。
+    AgentRenderPlanStatus::from_tui_status(crate::AgentTuiPlanStatus::from_raw(status))
 }
 
 fn review_status_from_wire(status: WireLifecycleStatus) -> AgentRenderReviewStatus {

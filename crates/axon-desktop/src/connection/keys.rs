@@ -25,6 +25,17 @@ pub fn connection_keys_create(label: String) -> Result<IssuedKeyView, String> {
     axon_client_core::connection::keys::connection_keys_create(label)
 }
 
+/// 原地修改一把 Key 的用途标签：身份、指纹与鉴权摘要原样保留。
+///
+/// # Errors
+///
+/// 标识为空或含非法字符、标签为空白、网关不可达、非 2xx 回执（403 归为「需要超管
+/// 凭据」），或回执没有确认改名。
+#[tauri::command]
+pub fn connection_keys_rename(id: String, label: String) -> Result<(), String> {
+    axon_client_core::connection::keys::connection_keys_rename(id, label)
+}
+
 /// 吊销一把 Key：对下一次鉴权立即生效。
 ///
 /// # Errors

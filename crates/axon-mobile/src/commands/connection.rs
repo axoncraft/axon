@@ -6,6 +6,7 @@ use axon_client_core::connection::actions::{
     ConnectionSaveInput, ConnectionTestInput, SwitchOutcome,
 };
 use axon_client_core::connection::keys::TunnelStatusView;
+use axon_client_core::connection::pairing::PairDeviceInfo;
 use axon_client_core::connection::views::{ConnectionSnapshot, ConnectionTestResult};
 use axon_client_core::connection::{actions, endpoint, keys, runtime, secret_store, store};
 use axon_client_core::gateway;
@@ -167,17 +168,36 @@ pub fn connection_skip_onboarding() -> Result<ConnectionSnapshot, String> {
 
 /// 解析并兑换一次性配对二维码（支持直连候选与零配置内网穿透）。
 ///
+/// 除档案名 `profile_label` 外，本命令接收可覆盖的设备名、设备标签与设备型号三项设备事实：
+/// 传 `null` 时回落到本机已采集值（设备名优先系统设备名、型号取硬件机型），
+/// 因此界面通常只需透传用户显式填写的那一项。三者互不回填，设备标签不会取设备名的值。
+///
 /// # Errors
 ///
-/// 配对载荷非法、已过期、兑换被拒或所有通道不可达时返回中文原因。
+/// 配对载荷非法、设备事实含控制字符或超长、兑换被拒或所有通道不可达时返回中文原因。
 #[tauri::command(async)]
 pub fn connection_pair_from_qr(
     qr_raw: String,
     device_name: Option<String>,
     profile_label: Option<String>,
+    device_tag: Option<String>,
+    device_model: Option<String>,
 ) -> Result<ConnectionSnapshot, String> {
     android_tls::wait_ready();
-    let snapshot = actions::connection_pair_from_qr(qr_raw, device_name, profile_label)?;
+    let facts = crate::device_facts::pairing_facts(
+        device_name.as_deref(),
+        device_tag.as_deref(),
+        device_model.as_deref(),
+    )?;
+    let snapshot = actions::connection_pair_from_qr_with_device(
+        qr_raw,
+        PairDeviceInfo {
+            name: facts.name.as_deref(),
+            tag: facts.tag.as_deref(),
+            model: facts.model.as_deref(),
+        },
+        profile_label,
+    )?;
     crate::commands::location::invalidate_status_cache();
     crate::background_push::sync_android_policy("profile_paired");
     Ok(snapshot)

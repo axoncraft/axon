@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, KeyIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
+import { AlertCircleIcon, CheckIcon, EditIcon, KeyIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
 import type { KeyIssueReceipt, KeyView } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
 import { Button, Input } from '@axon/ui-core/components/ui/controls';
@@ -73,6 +73,11 @@ export const KeyManagementCard: React.FC = () => {
   /** 正在二次确认吊销的那一把。 */
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  /** 正在重命名的那一把与草稿；改名只动 label，不轮换凭据。 */
+  const [renamingKey, setRenamingKey] = useState<KeyView | null>(null);
+  const [renameLabel, setRenameLabel] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -137,6 +142,45 @@ export const KeyManagementCard: React.FC = () => {
       setActionError(messageOf(caught, '吊销 Key 失败'));
     } finally {
       setRevokingId(null);
+    }
+  };
+
+  const openRename = (key: KeyView) => {
+    setRenamingKey(key);
+    setRenameLabel(key.label);
+    setRenameError(null);
+    setConfirmingId(null);
+  };
+
+  const closeRename = () => {
+    if (renaming) return;
+    setRenamingKey(null);
+    setRenameLabel('');
+    setRenameError(null);
+  };
+
+  const submitRename = async () => {
+    if (renamingKey === null) return;
+    const trimmed = renameLabel.trim();
+    if (trimmed.length === 0) {
+      setRenameError('名称不能为空');
+      return;
+    }
+    if (trimmed === renamingKey.label) {
+      closeRename();
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await ipc.connectionKeysRename(renamingKey.id, trimmed);
+      setRenamingKey(null);
+      setRenameLabel('');
+      await load();
+    } catch (caught: unknown) {
+      setRenameError(messageOf(caught, '重命名 Key 失败'));
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -222,6 +266,13 @@ export const KeyManagementCard: React.FC = () => {
                     {`来自 ${describeClient(key.client)}`}
                   </Text>
                 )}
+                {key.deviceTag ? (
+                  <Text tone="tertiary" size="xs" className="block" mono>
+                    {key.deviceModel && key.deviceModel !== key.deviceTag
+                      ? `${key.deviceTag} · ${key.deviceModel}`
+                      : key.deviceTag}
+                  </Text>
+                ) : null}
               </div>
               <Text tone="tertiary" size="micro" mono title="指纹前 6 位">
                 {key.fingerprint}
@@ -237,6 +288,15 @@ export const KeyManagementCard: React.FC = () => {
                     取消
                   </Button>
                 )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={revokingId !== null || renaming}
+                  onClick={() => openRename(key)}
+                >
+                  <EditIcon size={13} />
+                  重命名
+                </Button>
                 <Button
                   variant="danger"
                   size="sm"
@@ -266,6 +326,39 @@ export const KeyManagementCard: React.FC = () => {
           吊销后那台设备会立刻 401，需要重新签发一把新 Key 才能继续连接。
         </Text>
       )}
+
+      {/* ------------------------------------------------------------ 重命名 */}
+      <Dialog
+        open={renamingKey !== null}
+        onClose={closeRename}
+        title="重命名 Key"
+        size="sm"
+        hint="只改显示名称，凭据与指纹不变"
+        primary={{
+          label: '保存',
+          busyLabel: '正在保存',
+          icon: <EditIcon size={13} />,
+          busy: renaming,
+          onClick: () => void submitRename(),
+        }}
+        secondary={{ label: '取消', onClick: closeRename }}
+      >
+        <FormField label="新名称">
+          <Input
+            value={renameLabel}
+            placeholder="例如：Honor-Magic5-Pro"
+            autoComplete="off"
+            maxLength={64}
+            onChange={(event) => {
+              setRenameLabel(event.target.value);
+              setRenameError(null);
+            }}
+          />
+        </FormField>
+        {renameError !== null && (
+          <Banner tone="danger" icon={<AlertCircleIcon size={13} />} title={renameError} />
+        )}
+      </Dialog>
 
       {/* ------------------------------------------------------------ 签发 */}
       <Dialog

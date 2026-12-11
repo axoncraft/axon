@@ -1,11 +1,12 @@
 //! Gateway 多 Key 存储：只存哈希、可热更新、逐次审计。
 //!
-//! 三条不可退让的口径：
+//! 四条不可退让的口径：
 //!
 //! 1. 明文只在 [`GatewayKeyStore::create`] 的回执里出现一次。落盘内容只有每把 Key 独立的盐
 //!    与 PBKDF2-HMAC-SHA256 摘要，日志、错误文案与 `Debug` 输出里都不出现明文与摘要。
 //! 2. 明文自带 Key 的 `id`。`id` 与 `label` 不是秘密，却能把一次校验收敛为一次派生；否则
-//!    每来一个请求都要对整表做 PBKDF2。
+//!    每来一个请求都要对整表做 PBKDF2。改名只动 `label`（见 `gateway_keys_rename`），
+//!    `id`、指纹、时间与摘要一律不动。
 //! 3. 校验命中后的 `last_used_at` 不在请求路径上落盘：命中时只改内存并置脏标记，之后最多
 //!    每 [`LAST_USED_FLUSH_INTERVAL_MS`] 毫秒批量写回一次，拿不到写锁就直接跳过本次落盘。
 //!    取舍：进程在两次落盘之间被杀会丢掉最后若干次使用时间，换来鉴权路径不被磁盘 IO
@@ -28,6 +29,18 @@ mod gateway_keys_audit;
 #[path = "gateway_keys_cache.rs"]
 mod gateway_keys_cache;
 
+#[path = "gateway_keys_issue.rs"]
+mod gateway_keys_issue;
+
+#[path = "gateway_keys_rename.rs"]
+mod gateway_keys_rename;
+
+#[path = "gateway_keys_lock.rs"]
+mod gateway_keys_lock;
+
+#[path = "gateway_keys_revoke.rs"]
+mod gateway_keys_revoke;
+
 use gateway_keys_cache::KeyVerifyCache;
 
 use std::fs::{self, File};
@@ -37,8 +50,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use gateway_keys_primitives::{
-    FileStamp, base64_decode, base64_encode, base64_encode_url, enforce_private_permissions,
-    file_stamp, fingerprint, now_ms, pbkdf2_hmac_sha256, write_private_file,
+    FileStamp, base64_decode, enforce_private_permissions, file_stamp, fingerprint, now_ms,
+    pbkdf2_hmac_sha256, write_private_file,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,7 +162,7 @@ pub struct IssuedKey {
     pub plaintext: String,
 }
 
-/// 列表项：只回标签、时间与指纹前 6 位，不回摘要。
+/// 列表项：只回标签、时间、指纹前 6 位与来源设备信息，不回摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeySummary {
@@ -165,6 +178,12 @@ pub struct KeySummary {
     pub fingerprint: String,
     /// 客户端信息；CLI 签发或客户端未上报时为 `None`。
     pub client: Option<KeyClientInfo>,
+    /// 配对签发时客户端上报的设备标签；CLI 签发或客户端未上报时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_tag: Option<String>,
+    /// 配对签发时客户端上报的设备型号；CLI 签发或客户端未上报时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
 }
 
 /// 校验命中的 Key 身份；不含明文与摘要。
@@ -226,6 +245,12 @@ struct KeyRecord {
     /// 客户端信息（配对签发时记录）。
     #[serde(default)]
     client: Option<KeyClientInfo>,
+    /// 设备标签；旧记录缺这一项，读作 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_tag: Option<String>,
+    /// 设备型号；旧记录缺这一项，读作 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_model: Option<String>,
 }
 
 /// 存储文件。
@@ -400,79 +425,12 @@ impl GatewayKeyStore {
         origin: &KeyOrigin,
         client: Option<&KeyClientInfo>,
     ) -> Result<IssuedKey, GatewayKeyError> {
-        let label = label.trim();
-        if label.is_empty() {
-            return Err(GatewayKeyError::EmptyLabel);
-        }
-        // 存储文件跨进程共享：先与磁盘对齐，否则本次落盘会用旧快照覆盖别进程刚追加的记录。
-        self.reload_if_changed();
-        let id = uuid::Uuid::new_v4().to_string();
-        let salt = axon_crypto::random_bytes::<SALT_BYTES>()
-            .map_err(|_error| GatewayKeyError::Derivation)?;
-        let secret = axon_crypto::random_bytes::<SECRET_BYTES>()
-            .map_err(|_error| GatewayKeyError::Derivation)?;
-        let mut hash = [0_u8; HASH_BYTES];
-        pbkdf2_hmac_sha256(&secret, &salt, KEY_HASH_ITERATIONS, &mut hash)?;
-        let plaintext = format!(
-            "{PLAINTEXT_PREFIX}{id}_{}",
-            base64_encode_url(secret.as_slice())
-        );
-        let record = KeyRecord {
-            id: id.clone(),
-            label: label.to_owned(),
-            salt: base64_encode(salt.as_slice()),
-            hash: base64_encode(hash.as_slice()),
-            hash_algo: KEY_HASH_ALGO.to_owned(),
-            iterations: KEY_HASH_ITERATIONS,
-            created_at_ms: now_ms(),
-            last_used_at_ms: None,
-            revoked_at_ms: None,
-            client: client.cloned(),
-        };
-        self.append_audit("create", &id, label, origin)?;
-        let mut store = self.write_store();
-        store.records.push(record);
-        self.persist(&store)?;
-        Ok(IssuedKey {
-            id,
-            label: label.to_owned(),
-            plaintext,
-        })
+        self.create_as_with_device(label, origin, client, None, None)
     }
 
     /// 吊销一把 Key；吊销后立即对下一次鉴权生效，不需要重启。
     pub fn revoke(&self, id: &str) -> Result<(), GatewayKeyError> {
         self.revoke_as(id, &KeyOrigin::cli())
-    }
-
-    /// 吊销一把 Key，并把来源与发起方写进审计。
-    pub fn revoke_as(&self, id: &str, origin: &KeyOrigin) -> Result<(), GatewayKeyError> {
-        let id = id.trim();
-        self.reload_if_changed();
-        let label = {
-            let store = self.read_store();
-            let record = store
-                .records
-                .iter()
-                .find(|record| record.id == id)
-                .ok_or_else(|| GatewayKeyError::UnknownKey(id.to_owned()))?;
-            if record.revoked_at_ms.is_some() {
-                return Err(GatewayKeyError::AlreadyRevoked(id.to_owned()));
-            }
-            record.label.clone()
-        };
-        self.append_audit("revoke", id, &label, origin)?;
-        let mut store = self.write_store();
-        let revoked_at = now_ms();
-        if let Some(record) = store
-            .records
-            .iter_mut()
-            .find(|record| record.id == id && record.revoked_at_ms.is_none())
-        {
-            record.revoked_at_ms = Some(revoked_at);
-        }
-        self.verify_cache.invalidate_key(id);
-        self.persist(&store)
     }
 
     /// 列出未吊销的 Key；已吊销记录只保留在文件里，供审计追溯。
@@ -491,6 +449,8 @@ impl GatewayKeyStore {
                 last_used_at_ms: record.last_used_at_ms,
                 fingerprint: fingerprint(&record.id, &record.hash),
                 client: record.client.clone(),
+                device_tag: record.device_tag.clone(),
+                device_model: record.device_model.clone(),
             })
             .collect()
     }
@@ -604,6 +564,10 @@ impl GatewayKeyStore {
         {
             return;
         }
+        // 跨进程互斥：拿不到锁说明另一进程正在改写存储，本次直接放弃，脏标记留到下一窗口。
+        let Some(_lock) = gateway_keys_lock::try_acquire(&self.path) else {
+            return;
+        };
         // 磁盘可能已被别的进程改写：先对齐再写，绝不用旧快照覆盖刚被追加的记录。
         if self.reload_if_changed() {
             return;
@@ -633,7 +597,12 @@ impl GatewayKeyStore {
                 GatewayKeyError::Storage(format!("{}：{error}", parent.display()))
             })?;
         }
-        let temp = self.path.with_extension("json.tmp");
+        // 临时文件名带 pid 与随机后缀：daemon 与 CLI 两个进程同时落盘时不撞同一个 `.tmp`。
+        let temp = self.path.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
         write_private_file(&temp, &json)?;
         fs::rename(&temp, &self.path).map_err(|error| {
             GatewayKeyError::Storage(format!("{}：{error}", self.path.display()))

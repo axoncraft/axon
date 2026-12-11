@@ -53,6 +53,15 @@ impl AgentRenderPlanCell {
         })
     }
 
+    /// 计划是否已全部收口：所有步骤都是完成态。完成后的计划不再作为 cell 渲染。
+    pub(crate) fn settled(&self) -> bool {
+        !self.steps.is_empty()
+            && self
+                .steps
+                .iter()
+                .all(|step| step.status == AgentRenderPlanStatus::Completed)
+    }
+
     pub(crate) fn from_tui_line(line: &crate::AgentTuiPlanLine) -> Self {
         Self::from_tui_line_with_source_kind(line, AgentRenderPlanSourceKind::Markdown)
     }
@@ -102,7 +111,7 @@ impl AgentRenderPlanStep {
 }
 
 impl AgentRenderPlanStatus {
-    fn from_tui_status(status: crate::AgentTuiPlanStatus) -> Self {
+    pub(crate) fn from_tui_status(status: crate::AgentTuiPlanStatus) -> Self {
         match status {
             crate::AgentTuiPlanStatus::Pending => Self::Pending,
             crate::AgentTuiPlanStatus::Running => Self::Running,

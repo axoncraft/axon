@@ -132,8 +132,10 @@ export const connectionKeysCreate = (label: string): Promise<KeyIssueReceipt> =>
   call('connection_keys_create', { label });
 
 /** 吊销一把 Gateway Key；对下一次鉴权立即生效。 */
-export const connectionKeysRevoke = (id: string): Promise<void> =>
-  call('connection_keys_revoke', { id });
+export const connectionKeysRevoke = (id: string): Promise<void> => call('connection_keys_revoke', { id });
+
+/** 原地修改 Gateway Key 的标签；id、指纹、摘要与凭据全部不变。 */
+export const connectionKeysRename = (id: string, label: string): Promise<void> => call('connection_keys_rename', { id, label });
 
 // ---------------------------------------------------------------- 配置读写
 

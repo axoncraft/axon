@@ -185,6 +185,10 @@ struct PairRedeemBody {
     #[serde(default)]
     device_name: Option<String>,
     #[serde(default)]
+    device_tag: Option<String>,
+    #[serde(default)]
+    device_model: Option<String>,
+    #[serde(default)]
     platform: Option<String>,
     #[serde(default)]
     os_version: Option<String>,
@@ -283,7 +287,11 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
         match pairing_store.redeem(
             &token,
             &key_store,
-            parsed.device_name.as_deref(),
+            super::PairingDevice {
+                name: parsed.device_name.as_deref(),
+                tag: parsed.device_tag.as_deref(),
+                model: parsed.device_model.as_deref(),
+            },
             client_info,
             peer.as_deref(),
         ) {

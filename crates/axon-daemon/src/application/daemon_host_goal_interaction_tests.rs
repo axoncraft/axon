@@ -12,8 +12,8 @@ use axon_domain::{
 };
 use axon_protocol::{GoalToolCommand, GoalToolRequest};
 use axon_session::{
-    CheckpointTelemetry, EventLogStore, ExecutionStore, GoalStore, ResultStore,
-    SessionEventRecord, SqliteRuntimeStore, WorkspaceResolver, WorkspaceStore,
+    CheckpointTelemetry, EventLogStore, ExecutionStore, GoalStore, ResultStore, SessionEventRecord,
+    SqliteRuntimeStore, WorkspaceResolver, WorkspaceStore,
 };
 use axon_session_runtime::{
     ActionExecutionRequest, RuntimeClock, TurnExecutionError, TurnExecutionOutcome, TurnExecutor,
@@ -482,8 +482,5 @@ fn exhausted_redispatch_fails_the_goal_with_a_failure_result() {
         .expect("读取执行结果")
         .expect("失败的执行必须落下结论");
     assert!(!result.succeeded, "失败的执行必须落失败结论：{result:?}");
-    assert!(
-        !result.summary.trim().is_empty(),
-        "失败结论也要有可读说明"
-    );
+    assert!(!result.summary.trim().is_empty(), "失败结论也要有可读说明");
 }

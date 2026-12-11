@@ -1,7 +1,7 @@
 //! `/api/v1/*` 的每路由请求体上限表与准入判定。
 //!
 //! 网关的 router 级上限只服务事件路由与兜底路径，扩展路由族的正文上限是逐路由契约
-//! 的一部分：配置写入允许 4 MiB，密钥写入只允许 64 KiB，附件上传是 64 MiB 加固定开销。
+//! 的一部分：配置写入允许 4 MiB，密钥写入只允许 4 KiB，附件上传是 64 MiB 加固定开销。
 //! 若整族共用一条全局取值，内存占用就由对端声明的体积决定而不是由路由决定。
 //!
 //! 表外路径统一回落 [`FALLBACK_BODY_LIMIT`]，绝不回落到 router 级取值：未登记的路由
@@ -72,6 +72,8 @@ const ROUTE_LIMITS: &[RouteLimit] = &[
     route("POST", "/api/v1/keys", KEY_BODY_LIMIT),
     route("POST", "/api/v1/keys/pair", KEY_BODY_LIMIT),
     route("GET", "/api/v1/keys", NO_BODY_LIMIT),
+    // 改名只带一个新标签，与签发的请求体同档。
+    route("PATCH", "/api/v1/keys/{id}", KEY_BODY_LIMIT),
     route("DELETE", "/api/v1/keys/{id}", NO_BODY_LIMIT),
     route("GET", "/api/v1/mobile/push/devices", NO_BODY_LIMIT),
     route("GET", "/api/v1/mobile/push/inbox", NO_BODY_LIMIT),

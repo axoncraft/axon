@@ -16,9 +16,10 @@ fn declared_routes_report_their_own_limits() {
     assert_eq!(body_limit("PUT", "/api/v1/secrets"), 64 * 1024);
     assert_eq!(body_limit("POST", "/api/v1/attachments"), ATTACHMENT_TOTAL);
     assert_eq!(body_limit("GET", "/api/v1/meta"), 0);
-    // 管理面：签发的请求体只留 4 KiB，列表与吊销不声明正文。
+    // 管理面：签发与改名的请求体只留 4 KiB，列表与吊销不声明正文。
     assert_eq!(body_limit("POST", "/api/v1/keys"), 4 * 1024);
     assert_eq!(body_limit("GET", "/api/v1/keys"), 0);
+    assert_eq!(body_limit("PATCH", "/api/v1/keys/abc123"), 4 * 1024);
     assert_eq!(body_limit("DELETE", "/api/v1/keys/abc123"), 0);
     // 技能移除：标识走路径段，请求体不承载任何内容，因此同样不声明正文。
     assert_eq!(body_limit("DELETE", "/api/v1/skills/alpha-skill"), 0);

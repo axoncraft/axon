@@ -8,6 +8,8 @@ pub mod clipboard;
 pub mod connection;
 /// 会话提交、流式订阅、历史翻页与交互式问答命令。
 pub mod conversation;
+/// 设备三事实（设备名、设备标签、设备型号）的读取与覆盖维护命令。
+pub mod device;
 /// 移动端对话渲染、只读看板扩展与深链网关转发命令。
 pub mod gateway_extra;
 /// 移动端地理位置采集与状态查询命令。

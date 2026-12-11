@@ -12,6 +12,7 @@
 use std::io::Write;
 
 use super::super::{GatewayAuth, GatewayIdentity};
+use super::gateway_keys_primitives::{base64_encode, base64_encode_url};
 use super::*;
 use crate::application::ExternalEventEnvelope;
 use crate::infrastructure::event_scripts::EventProviderRegistry;
@@ -532,6 +533,36 @@ fn management_surface_rejects_query_string_token_but_accepts_header() {
     let (status, body) = server.get("/api/v1/keys", Some(&issued.plaintext));
     assert_eq!(status, 403, "普通 Key 调用管理面必须 403：{body}");
     assert!(body.contains("FORBIDDEN"), "403 用统一错误模型：{body}");
+
+    // PATCH 走同一管理面前缀：查询串同样禁止，普通 Key 同样 403，超管同样放行。
+    let patch_with_query = format!(
+        "PATCH /api/v1/keys/{}?api_token={TEST_GLOBAL_TOKEN} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        issued.id
+    );
+    assert_eq!(
+        send_raw(server.address, &patch_with_query).0,
+        401,
+        "PATCH 同样禁止查询串通道"
+    );
+    let patch_body = r#"{"label":"新名"}"#;
+    let patch_with_plain_key = format!(
+        "PATCH /api/v1/keys/{} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        issued.id,
+        issued.plaintext,
+        patch_body.len(),
+        patch_body
+    );
+    let (status, body) = send_raw(server.address, &patch_with_plain_key);
+    assert_eq!(status, 403, "普通 Key 的 PATCH 必须 403：{body}");
+    let patch_with_super_admin = format!(
+        "PATCH /api/v1/keys/{} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TEST_GLOBAL_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        issued.id,
+        patch_body.len(),
+        patch_body
+    );
+    let (status, body) = send_raw(server.address, &patch_with_super_admin);
+    assert_eq!(status, 200, "超管的 PATCH 应通过鉴权：{body}");
+    assert!(body.contains("superAdmin"), "适配器应拿到超管身份：{body}");
 
     // DELETE 与带 id 的子路径同属管理面。
     let raw = format!(

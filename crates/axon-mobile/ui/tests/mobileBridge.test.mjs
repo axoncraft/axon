@@ -61,10 +61,13 @@ test('移动端桥接调用配对兑换命令时注入 app 身份并透传参数
     assert.equal(snap.activeId, 'p1');
     assert.equal(recorded.length, 1);
     assert.equal(recorded[0].cmd, 'connection_pair_from_qr');
+    // 设备三事实随配对一起上报：未提供时显式传 null，主机端按「未上报」处理。
     assert.deepEqual(recorded[0].args, {
       qrRaw: 'axon://pair/v1?payload=abc',
       deviceName: 'pixel_7',
       profileLabel: '测试主机',
+      deviceTag: null,
+      deviceModel: null,
     });
   } finally {
     if (previousBridge !== null) registerHostBridge(previousBridge);

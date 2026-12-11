@@ -183,11 +183,16 @@ fn pairing_e2e_issues_single_use_pair_redeems_ordinary_key_and_supports_revocati
     );
 
     // 3. 兑换普通 Key，并验证重放第二次必须 401。
+    //    deviceName 只决定 Key 标签，deviceTag 才是设备标签，两者互不回填。
     let (status, redeemed) = post_json(
         &client,
         &format!("{base}/gateway/v1/pair/redeem"),
         None,
-        &json!({ "pairToken": pair_token, "deviceName": "iPad Pro" }),
+        &json!({
+            "pairToken": pair_token,
+            "deviceName": "iPad Pro",
+            "deviceTag": "书房平板",
+        }),
     );
     assert_eq!(status, 200, "{redeemed}");
     let key_id = redeemed["id"].as_str().expect("key id").to_owned();
@@ -196,6 +201,21 @@ fn pairing_e2e_issues_single_use_pair_redeems_ordinary_key_and_supports_revocati
         .expect("普通 Key 明文")
         .to_owned();
     assert_eq!(redeemed["label"], "iPad Pro");
+
+    // 落盘语义：标签来自 deviceName，设备标签来自 deviceTag。
+    let (keys_status, keys_body) = get_json(
+        &client,
+        &format!("{base}/api/v1/keys"),
+        Some(SUPER_ADMIN_TOKEN),
+    );
+    assert_eq!(keys_status, 200, "{keys_body}");
+    let listed = keys_body["keys"].as_array().expect("keys 数组");
+    let issued_key = listed
+        .iter()
+        .find(|key| key["id"] == key_id)
+        .expect("列表含本次兑换的 Key");
+    assert_eq!(issued_key["deviceTag"], "书房平板");
+    assert_eq!(issued_key["label"], "iPad Pro");
 
     let (replay_status, replay_body) = post_json(
         &client,

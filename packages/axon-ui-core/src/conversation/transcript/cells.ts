@@ -7,6 +7,7 @@
  */
 
 import { formatDecimalCount } from '../format';
+import { planStepKind } from '../planStatus';
 import type {
   WireAssistantMessage,
   WireContextRollover,
@@ -481,7 +482,8 @@ export function planHeading(title: string): string | undefined {
  * 计划投影：标题、步骤与计数同源。
  *
  * 指标条的「计划 N/M」与输入坞上方的计划坞都只读这一份，因此计数规则只有一处：
- * 状态恰好是 `completed` 的步骤计入已完成，其余（含来源未识别的状态）都算未完成。
+ * 归一到完成态的步骤（`completed` / `complete`）计入已完成，其余都算未完成：
+ * 与状态点、计划收口判定共用同一份映射，指标条读数不会和卡片打架。
  */
 export function planProjectionOf(
   title: string,
@@ -489,7 +491,7 @@ export function planProjectionOf(
 ): PlanProjection {
   return {
     title,
-    completed: steps.filter((step) => step.status === 'completed').length,
+    completed: steps.filter((step) => planStepKind(step.status) === 'completed').length,
     total: steps.length,
     steps,
   };

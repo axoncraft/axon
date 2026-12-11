@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axon_daemon::GatewayHttpRouteHandler;
-use axon_daemon::infrastructure::gateway_auth::GatewayIdentity;
+use axon_daemon::infrastructure::gateway_auth::{GatewayIdentity, KeyIdentity};
 use serde_json::{Value, json};
 
 use super::*;
@@ -128,6 +128,11 @@ fn plain_key_is_forbidden_on_every_management_route() {
         ("GET", KEYS_PATH.to_owned(), Vec::new()),
         ("POST", KEYS_PATH.to_owned(), label_body.into_bytes()),
         (
+            "PATCH",
+            format!("{KEYS_ID_PREFIX}{}", issued.id),
+            json!({ "label": "不该改名成功" }).to_string().into_bytes(),
+        ),
+        (
             "DELETE",
             format!("{KEYS_ID_PREFIX}{}", issued.id),
             Vec::new(),
@@ -143,8 +148,13 @@ fn plain_key_is_forbidden_on_every_management_route() {
         );
     }
 
-    // 被拒的签发与吊销都不能产生副作用。
+    // 被拒的签发、改名与吊销都不能产生副作用。
     assert_eq!(store.list().len(), 1);
+    assert_eq!(
+        store.list()[0].label,
+        "已存在的 Key",
+        "被拒的改名不得改动标签"
+    );
     assert!(
         store.verify(&issued.plaintext).is_some(),
         "被拒的吊销不得真的吊销"
@@ -319,4 +329,108 @@ fn identity_less_calls_never_pass_the_management_surface() {
         .expect("命中管理面路径");
     assert_eq!(response.status, 403);
     assert_eq!(body_of(&response)["error"], "forbidden");
+}
+
+#[test]
+fn rename_keeps_id_fingerprint_and_credentials() {
+    let (_root, store) = test_store();
+    let adapter = KeysHttpAdapter::new(Arc::clone(&store));
+
+    let created = issue(&adapter, "旧名字");
+    let id = created["id"].as_str().expect("回执带 id");
+    let plaintext = created["plaintext"].as_str().expect("回执带明文");
+    let before = body_of(&call(&adapter, "GET", KEYS_PATH, b"", &super_admin()))["keys"][0].clone();
+
+    let payload = json!({ "label": "  新名字  " }).to_string();
+    let renamed = call(
+        &adapter,
+        "PATCH",
+        &format!("{KEYS_ID_PREFIX}{id}"),
+        payload.as_bytes(),
+        &super_admin(),
+    );
+    assert_eq!(renamed.status, 200);
+    let receipt = body_of(&renamed);
+    assert_eq!(receipt["id"], id);
+    assert_eq!(receipt["label"], "新名字", "标签两端空白应被裁剪");
+    assert_eq!(receipt["renamed"], true);
+
+    // 原地改名：id、指纹与创建时间都不动，列表里只有标签变了。
+    let after = body_of(&call(&adapter, "GET", KEYS_PATH, b"", &super_admin()))["keys"][0].clone();
+    assert_eq!(after["id"], id, "id 必须原样保留");
+    assert_eq!(after["label"], "新名字");
+    assert_eq!(
+        after["fingerprint"], before["fingerprint"],
+        "指纹由 id 与摘要派生，改名后不得变化"
+    );
+    assert_eq!(
+        after["createdAtMs"], before["createdAtMs"],
+        "创建时间不得变化"
+    );
+    assert_eq!(
+        store.verify(plaintext),
+        Some(KeyIdentity {
+            id: id.to_owned(),
+            label: "新名字".to_owned(),
+        }),
+        "鉴权摘要没动：原明文仍然命中，只是标签换成新值"
+    );
+}
+
+#[test]
+fn rename_rejects_bad_label_and_unknown_or_revoked_key() {
+    let (_root, store) = test_store();
+    let adapter = KeysHttpAdapter::new(Arc::clone(&store));
+    let created = issue(&adapter, "待改名");
+    let id = created["id"].as_str().expect("回执带 id");
+    let path = format!("{KEYS_ID_PREFIX}{id}");
+
+    let broken = call(&adapter, "PATCH", &path, b"not-json", &super_admin());
+    assert_eq!(broken.status, 400);
+    assert_eq!(body_of(&broken)["error"], "invalid_json");
+
+    for payload in [json!({}), json!({ "label": "   " }), json!({ "label": 7 })] {
+        let response = call(
+            &adapter,
+            "PATCH",
+            &path,
+            payload.to_string().as_bytes(),
+            &super_admin(),
+        );
+        assert_eq!(response.status, 400, "{payload} 必须 400");
+        assert_eq!(body_of(&response)["error"], "missing_label");
+    }
+
+    // 被拒的改名不得改动已有记录。
+    let listed = body_of(&call(&adapter, "GET", KEYS_PATH, b"", &super_admin()));
+    assert_eq!(listed["keys"][0]["label"], "待改名");
+
+    // 不存在的 id 与已吊销的 Key 同一档：列表里都看不到它们。
+    let unknown_body = json!({ "label": "随便" }).to_string();
+    for bogus in [
+        format!("{KEYS_ID_PREFIX}不存在的标识"),
+        format!("{KEYS_ID_PREFIX}不存在的标识 "),
+    ] {
+        let response = call(
+            &adapter,
+            "PATCH",
+            &bogus,
+            unknown_body.as_bytes(),
+            &super_admin(),
+        );
+        assert_eq!(response.status, 404, "{bogus} 必须 404");
+        assert_eq!(body_of(&response)["error"], "key_not_found");
+    }
+
+    store.revoke(id).expect("吊销");
+    let revoked = call(
+        &adapter,
+        "PATCH",
+        &path,
+        unknown_body.as_bytes(),
+        &super_admin(),
+    );
+    assert_eq!(revoked.status, 404);
+    assert_eq!(body_of(&revoked)["error"], "key_not_found");
+    assert!(store.list().is_empty(), "已吊销记录仍不出现在列表里");
 }

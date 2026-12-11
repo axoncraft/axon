@@ -113,6 +113,10 @@ export interface KeyView {
   fingerprint: string;
   /** 配对签发时客户端上报的设备信息；CLI 签发时为 null。 */
   client?: KeyClientView | null;
+  /** 配对签发时记录的设备小标签（如 phone-pgt-an00）；未上报或 CLI 签发时为 null。 */
+  deviceTag?: string | null;
+  /** 配对签发时记录的硬件型号（如 PGT-AN00）；未上报或 CLI 签发时为 null。 */
+  deviceModel?: string | null;
 }
 
 /** 配对签发时客户端上报的设备信息；字段都可能缺省。 */

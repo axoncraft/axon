@@ -164,7 +164,23 @@ fn validate_tunnel_pairing_info(info: TunnelPairingInfo) -> Result<TunnelPairing
     })
 }
 
+/// 配对兑换时客户端可上报的设备事实。
+///
+/// 三项各自独立、都属「尽力提供」：设备名决定 Key 标签，设备标签与设备型号分别写进
+/// 兑换请求体。缺省或空白即视为未上报，请求体里不出现对应键，绝不互相回填。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PairDeviceInfo<'a> {
+    /// 设备名：界面可覆盖，缺省时回落到宿主注入的真实机型。
+    pub name: Option<&'a str>,
+    /// 设备标签：独立上报，不取设备名的值。
+    pub tag: Option<&'a str>,
+    /// 设备型号：独立上报。
+    pub model: Option<&'a str>,
+}
+
 /// 按多候选回退策略向主机兑换受限普通 Key，直连失败或未提供直连地址时自动回落零配置穿透。
+///
+/// 只上报设备名；需要同时上报设备标签与型号时改用 [`redeem_pairing_qr_with_device`]。
 ///
 /// # Errors
 ///
@@ -172,6 +188,28 @@ fn validate_tunnel_pairing_info(info: TunnelPairingInfo) -> Result<TunnelPairing
 pub fn redeem_pairing_qr(
     payload: &PairingQrPayload,
     device_name: Option<&str>,
+    budget: Duration,
+) -> Result<RedeemedPairing, String> {
+    redeem_pairing_qr_with_device(
+        payload,
+        PairDeviceInfo {
+            name: device_name,
+            ..PairDeviceInfo::default()
+        },
+        budget,
+    )
+}
+
+/// 按多候选回退策略兑换受限普通 Key，并随兑换请求体上报设备名、设备标签与设备型号。
+///
+/// 设备标签与型号只写进请求体，不参与本地建档与凭据存储。
+///
+/// # Errors
+///
+/// 与 [`redeem_pairing_qr`] 一致。
+pub fn redeem_pairing_qr_with_device(
+    payload: &PairingQrPayload,
+    device: PairDeviceInfo<'_>,
     budget: Duration,
 ) -> Result<RedeemedPairing, String> {
     let candidates = dedup_normalized(&payload.endpoints);
@@ -196,7 +234,7 @@ pub fn redeem_pairing_qr(
             &candidate_http_bases,
             payload.tunnel.as_ref(),
             &payload.pair_token,
-            device_name,
+            device,
             &profile_label,
             deadline,
         ) {
@@ -207,7 +245,7 @@ pub fn redeem_pairing_qr(
                     return redeem_via_tunnel(
                         tunnel,
                         &payload.pair_token,
-                        device_name,
+                        device,
                         &profile_label,
                         candidate_http_bases,
                         deadline.remaining().unwrap_or(budget),
@@ -222,7 +260,7 @@ pub fn redeem_pairing_qr(
         return redeem_via_tunnel(
             tunnel,
             &payload.pair_token,
-            device_name,
+            device,
             &profile_label,
             candidate_http_bases,
             budget,
@@ -241,11 +279,11 @@ fn redeem_and_probe_direct(
     candidate_http_bases: &[String],
     tunnel: Option<&TunnelPairingInfo>,
     pair_token: &str,
-    device_name: Option<&str>,
+    device: PairDeviceInfo<'_>,
     profile_label: &str,
     deadline: Deadline,
 ) -> Result<RedeemedPairing, DirectRedeemError> {
-    let redeemed = redeem_across_candidates(candidates, pair_token, device_name, deadline)?;
+    let redeemed = redeem_across_candidates(candidates, pair_token, device, deadline)?;
     // 兑换已成功的候选优先探测，不再重打排在前面但已证实不可达的候选地址。
     let mut probe_order = Vec::with_capacity(candidate_http_bases.len());
     probe_order.push(redeemed.0.http_base.clone());
@@ -277,7 +315,15 @@ fn redeem_and_probe_direct(
 ///
 /// 设备名优先取调用方显式值（界面可覆盖），否则回落到宿主注入的真实机型；
 /// 平台固定取宿主操作系统标识，供密钥列表展示来源。
-fn attach_client_fields(body: &mut serde_json::Value, device_name: Option<&str>) {
+///
+/// 设备标签与设备型号各自独立上报：只写非空值，未上报时请求体里不出现该键，
+/// 不写 `null`、也不写空串，更不拿设备名回填。
+fn attach_client_fields(
+    body: &mut serde_json::Value,
+    device_name: Option<&str>,
+    device_tag: Option<&str>,
+    device_model: Option<&str>,
+) {
     let identity = crate::identity::client_identity();
     let device = device_name
         .map(str::trim)
@@ -286,6 +332,12 @@ fn attach_client_fields(body: &mut serde_json::Value, device_name: Option<&str>)
         .or(identity.device_model);
     if let Some(device) = device {
         body["deviceName"] = serde_json::Value::String(device);
+    }
+    if let Some(tag) = trim_non_empty(device_tag) {
+        body["deviceTag"] = serde_json::Value::String(tag.to_owned());
+    }
+    if let Some(model) = trim_non_empty(device_model) {
+        body["deviceModel"] = serde_json::Value::String(model.to_owned());
     }
     body["platform"] = serde_json::Value::String(std::env::consts::OS.to_owned());
     if let Some(version) = identity.os_version {
@@ -296,17 +348,22 @@ fn attach_client_fields(body: &mut serde_json::Value, device_name: Option<&str>)
     }
 }
 
+/// 裁掉两端空白；空白串按「未上报」处理，返回 `None`。
+fn trim_non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
 fn redeem_via_tunnel(
     tunnel: &TunnelPairingInfo,
     pair_token: &str,
-    device_name: Option<&str>,
+    device: PairDeviceInfo<'_>,
     profile_label: &str,
     lan_candidates: Vec<String>,
     budget: Duration,
 ) -> Result<RedeemedPairing, String> {
     let validated = validate_tunnel_pairing_info(tunnel.clone())?;
     let mut body = serde_json::json!({ "pairToken": pair_token });
-    attach_client_fields(&mut body, device_name);
+    attach_client_fields(&mut body, device.name, device.tag, device.model);
     let body_json = body.to_string();
     let client = TunnelTransport::new(TunnelClientConfig {
         host_public_key: validated.host_public_key.clone(),
@@ -365,11 +422,11 @@ fn redeem_via_tunnel(
 fn redeem_across_candidates(
     candidates: &[CloudAddress],
     pair_token: &str,
-    device_name: Option<&str>,
+    device: PairDeviceInfo<'_>,
     deadline: Deadline,
 ) -> Result<(CloudAddress, PendingCredential), DirectRedeemError> {
     let mut body = serde_json::json!({ "pairToken": pair_token });
-    attach_client_fields(&mut body, device_name);
+    attach_client_fields(&mut body, device.name, device.tag, device.model);
     let body_bytes = serde_json::to_vec(&body)
         .map_err(|error| DirectRedeemError::Terminal(format!("构造配对请求失败：{error}")))?;
 
@@ -440,6 +497,9 @@ fn redeem_across_candidates(
 
 /// 扫描二维码并完成兑换、凭据库安全落盘与多候选云端建档。
 ///
+/// 只上报设备名；需要同时上报设备标签与型号时改用
+/// [`connection_pair_from_qr_with_device`]。
+///
 /// # Errors
 ///
 /// 二维码解析失败、兑换失败或凭据库/状态文件写入失败时返回中文原因。
@@ -448,8 +508,30 @@ pub fn connection_pair_from_qr(
     device_name: Option<&str>,
     profile_label: Option<&str>,
 ) -> Result<ConnectionSnapshot, String> {
+    connection_pair_from_qr_with_device(
+        qr_raw,
+        PairDeviceInfo {
+            name: device_name,
+            ..PairDeviceInfo::default()
+        },
+        profile_label,
+    )
+}
+
+/// 扫描二维码并完成兑换、凭据库安全落盘与多候选云端建档，兑换时上报设备三字段。
+///
+/// 设备标签与型号只进兑换请求体，不参与本地建档与凭据存储。
+///
+/// # Errors
+///
+/// 与 [`connection_pair_from_qr`] 一致。
+pub fn connection_pair_from_qr_with_device(
+    qr_raw: &str,
+    device: PairDeviceInfo<'_>,
+    profile_label: Option<&str>,
+) -> Result<ConnectionSnapshot, String> {
     let payload = parse_pairing_qr(qr_raw)?;
-    let redeemed = redeem_pairing_qr(&payload, device_name, PAIRING_BUDGET)?;
+    let redeemed = redeem_pairing_qr_with_device(&payload, device, PAIRING_BUDGET)?;
 
     let label = profile_label
         .map(str::trim)

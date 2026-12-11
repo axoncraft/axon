@@ -82,6 +82,20 @@ pub struct IssuedPairingSession {
     pub label: String,
 }
 
+/// 配对兑换时客户端上报的设备事实。
+///
+/// 三项各自独立、都是「尽力提供」的可选项：缺省即按未上报处理，不互相回填。
+/// 设备名只用于派生 Key 标签，设备标签与设备型号分别落进 Key 记录的同名字段。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PairingDevice<'a> {
+    /// 设备名：仅参与 Key 标签派生，不写入设备标签字段。
+    pub name: Option<&'a str>,
+    /// 设备标签：只写 Key 记录的 `deviceTag`。
+    pub tag: Option<&'a str>,
+    /// 设备型号：只写 Key 记录的 `deviceModel`。
+    pub model: Option<&'a str>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairingRecord {
@@ -188,15 +202,18 @@ impl GatewayPairingStore {
     }
 
     /// 核销一次性配对明文并经共享 Key 存储签发一把受限普通 Key。
+    ///
+    /// `device` 承载客户端上报的设备名、设备标签与设备型号：三者互不回填，
+    /// 设备名只决定 Key 标签，设备标签与型号独立落盘。
     pub fn redeem(
         &self,
         pair_token: &str,
         key_store: &GatewayKeyStore,
-        device_name: Option<&str>,
+        device: PairingDevice<'_>,
         client: Option<&KeyClientInfo>,
         peer: Option<&str>,
     ) -> Result<IssuedKey, GatewayPairingError> {
-        self.redeem_at(pair_token, key_store, device_name, client, peer, now_ms())
+        self.redeem_at(pair_token, key_store, device, client, peer, now_ms())
     }
 
     /// 按显式当前时间执行一次性配对核销，供精确边界测试与生产入口共用。
@@ -204,7 +221,7 @@ impl GatewayPairingStore {
         &self,
         pair_token: &str,
         key_store: &GatewayKeyStore,
-        device_name: Option<&str>,
+        device: PairingDevice<'_>,
         client: Option<&KeyClientInfo>,
         peer: Option<&str>,
         now: u64,
@@ -247,7 +264,7 @@ impl GatewayPairingStore {
             return Err(GatewayPairingError::InvalidOrExpired);
         }
 
-        let key_label = resolve_issued_key_label(&record.label, device_name);
+        let key_label = resolve_issued_key_label(&record.label, device.name);
         // 先将一次性配对码标记为已消费并落盘，再签发普通 Key：防止签发成功后落盘失败导致配对码可被重放。
         if let Some(slot) = guard.get_mut(index) {
             slot.consumed_at_ms = Some(now);
@@ -256,7 +273,16 @@ impl GatewayPairingStore {
         write_pairing_file(&self.path, &guard)?;
 
         let origin = KeyOrigin::http(&format!("pairing:{id}"), peer);
-        let issued = key_store.create_as_with_client(&key_label, &origin, client)?;
+        // 设备标签只记客户端独立上报的 deviceTag，不拿 deviceName 顶替：设备名是 Key 标签的
+        // 来源，把它复制成设备标签等于伪造一个客户端没上报过的字段。
+        // 设备型号单独成字段，密钥列表据此识别机型，不必从标签里猜。
+        let issued = key_store.create_as_with_device(
+            &key_label,
+            &origin,
+            client,
+            device.tag,
+            device.model,
+        )?;
         if let Some(slot) = guard.iter_mut().find(|slot| slot.id == id) {
             slot.issued_key_id = Some(issued.id.clone());
             let _ = write_pairing_file(&self.path, &guard);

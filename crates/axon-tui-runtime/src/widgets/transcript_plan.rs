@@ -1,4 +1,4 @@
-//! Plan transcript cell 渲染。
+//! Plan transcript cell 渲染。计划全部完成后不再出屏：完成态的计划只是过程记录，不是当前进度。
 
 use crate::{
     app_shell::style_tokens::{TranscriptColorRole, transcript_palette},
@@ -43,6 +43,9 @@ fn render_plan_cell(
     let Some(cell) = plan_cell_data(data) else {
         return Vec::new();
     };
+    if cell.settled() {
+        return Vec::new();
+    }
     let mut lines = render_plan_explanation(visual, cell, width);
     let original_count = cell.steps.len();
     lines.extend(
@@ -437,6 +440,34 @@ mod tests {
                 .collect::<String>();
             crate::widgets::transcript_cells::display_width(&rendered_line) <= 24
         }));
+    }
+
+    #[test]
+    fn plan_cell_disappears_once_every_step_is_completed() {
+        let cell = RenderCellData::Plan(AgentRenderPlanCell {
+            id: "test:plan:settled".to_owned(),
+            title: "计划".to_owned(),
+            explanation: None,
+            source: "# 计划".to_owned(),
+            source_kind: AgentRenderPlanSourceKind::Markdown,
+            steps: vec![
+                AgentRenderPlanStep {
+                    id: None,
+                    status: AgentRenderPlanStatus::Completed,
+                    summary: "完成分析".to_owned(),
+                },
+                AgentRenderPlanStep {
+                    id: None,
+                    status: AgentRenderPlanStatus::Completed,
+                    summary: "完成验证".to_owned(),
+                },
+            ],
+        });
+
+        assert!(
+            render_standalone(test_visual(), false, Some(&cell), 80).is_empty(),
+            "计划全部完成后不再出屏"
+        );
     }
 
     fn test_visual() -> CellVisual {

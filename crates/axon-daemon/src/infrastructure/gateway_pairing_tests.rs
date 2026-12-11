@@ -25,21 +25,126 @@ fn pairing_create_and_redeem_is_strictly_one_time_and_hides_plaintext_on_disk() 
         .redeem(
             &session.pair_token,
             &key_store,
-            Some("iPhone 16 Pro"),
+            PairingDevice {
+                name: Some("iPhone 16 Pro"),
+                tag: Some("客厅平板"),
+                model: Some("iPhone17,1"),
+            },
             None,
             Some("192.168.1.25"),
         )
         .expect("首次兑换必须成功");
     assert_eq!(issued.label, "iPhone 16 Pro");
     assert!(key_store.verify(&issued.plaintext).is_some());
+    // 设备标签与型号随 Key 落进列表摘要。
+    let listed = key_store.list();
+    assert_eq!(listed[0].device_tag.as_deref(), Some("客厅平板"));
+    assert_eq!(listed[0].device_model.as_deref(), Some("iPhone17,1"));
 
     // 同一配对码第二次兑换或从原句柄重放必须立即拒绝。
     assert_eq!(
         pairing_store
-            .redeem(&session.pair_token, &key_store, Some("other"), None, None)
+            .redeem(
+                &session.pair_token,
+                &key_store,
+                PairingDevice::default(),
+                None,
+                None,
+            )
             .err(),
         Some(GatewayPairingError::InvalidOrExpired)
     );
+}
+
+#[test]
+fn preset_label_fallback_does_not_fabricate_device_tag() {
+    let dir = axon_test_support::test_temp_path("gateway-pairing-preset-label");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
+    let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
+
+    let session = pairing_store
+        .create(Some(300), Some("预设用途标签"))
+        .expect("生成配对码");
+    // 客户端未上报 deviceName：Key 标签回落预设标签，但设备标签必须留空。
+    let issued = pairing_store
+        .redeem(
+            &session.pair_token,
+            &key_store,
+            PairingDevice {
+                name: None,
+                tag: None,
+                model: Some("Pixel 9"),
+            },
+            None,
+            None,
+        )
+        .expect("兑换");
+    assert_eq!(issued.label, "预设用途标签");
+
+    let listed = key_store.list();
+    assert_eq!(listed[0].label, "预设用途标签");
+    assert_eq!(
+        listed[0].device_tag, None,
+        "未上报设备名时不得拿预设标签冒充设备标签"
+    );
+    assert_eq!(listed[0].device_model.as_deref(), Some("Pixel 9"));
+}
+
+#[test]
+fn device_tag_is_independent_from_device_name() {
+    let dir = axon_test_support::test_temp_path("gateway-pairing-device-tag");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
+    let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
+
+    // 只上报 deviceName：Key 标签跟设备名走，但设备标签必须保持未上报。
+    let name_only = pairing_store
+        .create(Some(300), Some("预设标签"))
+        .expect("生成配对码");
+    let issued = pairing_store
+        .redeem(
+            &name_only.pair_token,
+            &key_store,
+            PairingDevice {
+                name: Some("小明的手机"),
+                tag: None,
+                model: None,
+            },
+            None,
+            None,
+        )
+        .expect("兑换");
+    assert_eq!(issued.label, "小明的手机");
+    let listed = key_store.list();
+    let record = listed
+        .iter()
+        .find(|key| key.id == issued.id)
+        .expect("列表含本次 Key");
+    assert_eq!(record.device_tag, None, "设备名不得冒充设备标签");
+
+    // 只上报 deviceTag：Key 标签回落预设标签，设备标签独立落盘。
+    let tag_only = pairing_store
+        .create(Some(300), Some("书房用途标签"))
+        .expect("生成配对码");
+    let tagged = pairing_store
+        .redeem(
+            &tag_only.pair_token,
+            &key_store,
+            PairingDevice {
+                name: None,
+                tag: Some("  书房平板  "),
+                model: None,
+            },
+            None,
+            None,
+        )
+        .expect("兑换");
+    assert_eq!(tagged.label, "书房用途标签");
+    let listed = key_store.list();
+    let record = listed
+        .iter()
+        .find(|key| key.id == tagged.id)
+        .expect("列表含本次 Key");
+    assert_eq!(record.device_tag.as_deref(), Some("书房平板"));
 }
 
 #[test]
@@ -56,7 +161,7 @@ fn expired_or_forged_pairing_token_is_rejected() {
             .redeem_at(
                 &session.pair_token,
                 &key_store,
-                None,
+                PairingDevice::default(),
                 None,
                 None,
                 session.expires_at_ms + 1,
@@ -66,7 +171,13 @@ fn expired_or_forged_pairing_token_is_rejected() {
     );
     assert_eq!(
         pairing_store
-            .redeem("axon_pair_forged_secret", &key_store, None, None, None)
+            .redeem(
+                "axon_pair_forged_secret",
+                &key_store,
+                PairingDevice::default(),
+                None,
+                None,
+            )
             .err(),
         Some(GatewayPairingError::InvalidOrExpired)
     );

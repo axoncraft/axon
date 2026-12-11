@@ -580,7 +580,7 @@ impl AgentTuiPlanStatus {
     #[must_use]
     pub fn from_raw(status: &str) -> Self {
         match status {
-            "completed" | "success" | "passed" => Self::Completed,
+            "completed" | "complete" | "success" | "passed" => Self::Completed,
             "running" | "in_progress" | "active" => Self::Running,
             "failed" | "error" | "blocked" => Self::Failed,
             "skipped" | "cancelled" | "canceled" => Self::Skipped,

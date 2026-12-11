@@ -104,6 +104,8 @@ fn rendered_lines_height(lines: &[Line<'_>]) -> u16 {
 fn raw_lines_for_agent_line(line: &RenderCellRecord) -> Vec<Line<'static>> {
     match (&line.mode, &line.data) {
         (_, Some(RenderCellData::Message(_))) => plain_text_lines(&line.text),
+        // 富渲染在计划收口后退场（见 transcript_plan）；raw/导出路径保留计划文本，
+        // 「退场」只发生在显示层，原子记录本身不删。
         (_, Some(RenderCellData::Plan(cell))) => plan_raw_lines(cell),
         (_, Some(RenderCellData::Exec(cell))) => exec_raw_lines(cell),
         (_, Some(RenderCellData::Diff(cell))) => diff_raw_lines(cell),

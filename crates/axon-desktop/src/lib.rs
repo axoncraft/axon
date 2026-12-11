@@ -107,7 +107,7 @@ use connection::commands::{
 };
 use connection::keys::{
     connection_keys_create, connection_keys_create_pair, connection_keys_list,
-    connection_keys_revoke, connection_tunnel_status,
+    connection_keys_rename, connection_keys_revoke, connection_tunnel_status,
 };
 use conversation::{
     attachment_pick, attachment_preview, attachment_stage, conversation_answer_question,
@@ -308,6 +308,7 @@ pub fn run() {
             connection_keys_create,
             connection_keys_create_pair,
             connection_keys_list,
+            connection_keys_rename,
             connection_keys_revoke,
             connection_tunnel_status,
             open_external_url,

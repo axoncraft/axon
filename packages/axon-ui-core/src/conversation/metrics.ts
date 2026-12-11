@@ -197,8 +197,8 @@ export function headerSegments(input: HeaderMetricsInput): HeaderSegment[] {
       }
     }
   }
-  // 5 计划：有步骤时才出现。
-  if (input.plan !== null && input.plan.total > 0) {
+  // 5 计划：有进度且还有步骤没收口时才出现；全部完成即退场，不把旧结论钉在指标条上。
+  if (input.plan !== null && input.plan.total > 0 && input.plan.completed < input.plan.total) {
     segments.push({
       kind: 'plan',
       text: shortMetric('计划', `${input.plan.completed}/${input.plan.total}`),

@@ -15,14 +15,28 @@ export const connectionKeysCreatePair = (
   input?: CreatePairingInput,
 ): Promise<PairingSessionView> => call('connection_keys_create_pair', { input: input ?? null });
 
+/** 本机设备三事实；`null` 表示本机没有这项事实，互不回填。 */
+export interface MobileDeviceFacts {
+  name: string | null;
+  tag: string | null;
+  model: string | null;
+}
+
+/** 读取本机设备名、设备标签与设备型号（与配对上报使用同一份事实）。 */
+export const mobileDeviceFacts = (): Promise<MobileDeviceFacts> => call('mobile_device_facts');
+
 /** 移动端解析并兑换一次性配对二维码，完成建档并返回最新连接快照。 */
 export const connectionPairFromQr = (
   qrRaw: string,
   deviceName?: string,
   profileLabel?: string,
+  deviceTag?: string,
+  deviceModel?: string,
 ): Promise<ConnectionSnapshot> =>
   call('connection_pair_from_qr', {
     qrRaw,
     deviceName: deviceName ?? null,
     profileLabel: profileLabel ?? null,
+    deviceTag: deviceTag ?? null,
+    deviceModel: deviceModel ?? null,
   });

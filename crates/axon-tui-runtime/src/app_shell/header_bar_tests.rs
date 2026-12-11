@@ -388,3 +388,26 @@ fn header_bar_view_model_renders_generation_performance_after_context() {
         ]
     );
 }
+
+#[test]
+fn header_bar_hides_plan_segment_once_every_step_is_completed() {
+    let config = AgentTuiConfigStatus::new("openai", "gpt-5", "已认证");
+    let metrics = HeaderBarMetrics {
+        plan_progress: Some(AgentTuiPlanProgress {
+            completed: 2,
+            total: 2,
+        }),
+        ..HeaderBarMetrics::default()
+    };
+
+    let model =
+        HeaderBarViewModel::from_sources(&config, &AgentTuiRunOverrides::default(), &metrics, &[]);
+
+    assert!(
+        !model
+            .primary
+            .iter()
+            .any(|segment| segment.kind == HeaderBarSegmentKind::Plan),
+        "计划全部完成后指标条不再保留计划段"
+    );
+}

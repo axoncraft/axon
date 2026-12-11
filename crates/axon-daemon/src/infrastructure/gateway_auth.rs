@@ -30,7 +30,7 @@ pub use gateway_keys::{
 pub use gateway_pairing::{
     DEFAULT_PAIRING_STORE_RELATIVE_PATH, DEFAULT_PAIRING_TTL_SECS, GatewayPairingError,
     GatewayPairingStore, IssuedPairingSession, PAIRING_URI_PREFIX, PLAINTEXT_PAIR_PREFIX,
-    detect_pairing_endpoints, detect_primary_lan_ipv4, encode_pairing_qr_uri,
+    PairingDevice, detect_pairing_endpoints, detect_primary_lan_ipv4, encode_pairing_qr_uri,
     encode_pairing_qr_uri_with_tunnel,
 };
 

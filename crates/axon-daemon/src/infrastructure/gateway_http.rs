@@ -98,7 +98,7 @@ pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;
 
 use super::event_scripts::EventProviderRegistry;
-use super::gateway_auth::{GatewayPairingError, GatewayPairingStore};
+use super::gateway_auth::{GatewayPairingError, GatewayPairingStore, PairingDevice};
 use super::gateway_kernel::{GatewayAdapter, GatewayContext};
 use super::log_sink::LogSink;
 use std::collections::{HashMap, HashSet};

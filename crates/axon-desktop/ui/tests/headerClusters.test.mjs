@@ -193,3 +193,16 @@ test('快照为 null 时上下文整段不占位，不显示旧值也不显示 0
         '不得出现任何以 0 开头的占用读数',
     );
 });
+
+test('计划全部完成后指标条不再保留计划段', () => {
+    assert.deepEqual(
+        auxKinds(baseInput({ plan: { completed: 3, total: 3 } })),
+        ['lsp'],
+        '计划 3/3 已收口，辅助簇只留 LSP',
+    );
+    assert.deepEqual(
+        auxKinds(baseInput({ plan: { completed: 0, total: 0 } })),
+        ['lsp'],
+        '没有步骤的空计划不占位',
+    );
+});
