@@ -11,7 +11,10 @@ use axon_session::{InteractionCursor, InteractionQueryStore as _};
 
 use super::runtime_store;
 use super::session_readings;
-use super::{InteractionView, MAX_SESSION_INTERACTION_LIMIT, TurnMetricsView, interactions_cache};
+use super::{
+    HistoryCursorView, InteractionView, MAX_SESSION_INTERACTION_LIMIT, TurnMetricsView,
+    interactions_cache,
+};
 
 /// 只在别人回合里出现过的入站行：已收口，却没有自己的逐字稿。
 ///
@@ -182,19 +185,17 @@ pub(super) fn session_interactions_json_bytes(
 
 /// 首页随响应内联最新一轮尾页的字节预算上限（256 KiB）；超出时省略由客户端按需拉取。
 const INLINE_LATEST_TAIL_MAX_BYTES: usize = 256 * 1024;
+/// 过度扫描过滤注入记录时的最大批次轮数，防止病态连续注入长流无限循环。
+const MAX_OVERFETCH_ROUNDS: usize = 16;
+/// 仅在首页或当前页命中注入过滤、需继续向上补齐时才使用的最小补扫批大小，常规无注入时首轮精确只多查 1 条判别 `hasMore`。
+const MIN_OVERFETCH_RETRY_BATCH: usize = 8;
 
-/// 组装一页索引载荷；缓存层只负责决定要不要调用它。
-fn build_page(
+/// 过滤掉注入到父回合的记录后，组装本批可见历史轮次与原始读出事实。
+fn collect_batch_views(
     axon_root: &Path,
     session_id: &str,
-    limit: u32,
-    before: Option<&InteractionCursor>,
-    brief: bool,
-    include_latest_tail: bool,
-) -> Result<serde_json::Value, String> {
-    let records = runtime_store(axon_root)
-        .interactions_for_session(session_id, limit, before)
-        .map_err(|error| format!("读取车道 Interaction 失败：{error:?}"))?;
+    records: &[InteractionRecord],
+) -> (Vec<InteractionView>, session_readings::PageFacts) {
     let interaction_ids: Vec<&str> = records
         .iter()
         .map(|record| record.interaction_id.as_str())
@@ -210,7 +211,7 @@ fn build_page(
         .collect();
     // 逐轮事实（读数、最终正文、动作摘要）来自同一次有界的尾部读取：代价与会话总长度无关。
     let facts = session_readings::page_facts(axon_root, session_id, &interaction_ids, &settled);
-    let interactions: Vec<InteractionView> = records
+    let views = records
         .iter()
         .filter_map(|record| {
             let interaction_id = record.interaction_id.as_str().to_owned();
@@ -266,6 +267,105 @@ fn build_page(
             })
         })
         .collect();
+    (views, facts)
+}
+
+/// 过度扫描收集一页可见历史，同时给出权威的是否还有更早记录标记与下一次游标。
+fn collect_visible_page(
+    axon_root: &Path,
+    session_id: &str,
+    limit: u32,
+    before: Option<&InteractionCursor>,
+) -> Result<
+    (
+        Vec<InteractionView>,
+        bool,
+        Option<HistoryCursorView>,
+        session_readings::PageFacts,
+    ),
+    String,
+> {
+    let limit_usize = limit.clamp(1, MAX_SESSION_INTERACTION_LIMIT) as usize;
+    let target_plus_one = limit_usize.saturating_add(1);
+    let mut scan_cursor = before.cloned();
+    let mut collected: Vec<InteractionView> = Vec::new();
+    let mut session_facts: Option<session_readings::PageFacts> = None;
+    let mut db_exhausted = false;
+    for round in 0..MAX_OVERFETCH_ROUNDS {
+        let remaining_needed = target_plus_one.saturating_sub(collected.len());
+        let batch_limit_usize = if round == 0 {
+            remaining_needed.min(MAX_SESSION_INTERACTION_LIMIT as usize)
+        } else {
+            remaining_needed
+                .max(MIN_OVERFETCH_RETRY_BATCH)
+                .min(MAX_SESSION_INTERACTION_LIMIT as usize)
+        };
+        let batch_limit = u32::try_from(batch_limit_usize).unwrap_or(MAX_SESSION_INTERACTION_LIMIT);
+        let records = runtime_store(axon_root)
+            .interactions_for_session(session_id, batch_limit, scan_cursor.as_ref())
+            .map_err(|error| format!("读取车道 Interaction 失败：{error:?}"))?;
+        if records.is_empty() {
+            db_exhausted = true;
+            break;
+        }
+        let (batch_views, facts) = collect_batch_views(axon_root, session_id, &records);
+        if session_facts.is_none() {
+            session_facts = Some(facts);
+        }
+        if !batch_views.is_empty() {
+            // 本批比之前收集的更早，拼在前面以维持整页按时间升序。
+            let mut merged = batch_views;
+            merged.append(&mut collected);
+            collected = merged;
+        }
+        if records.len() < batch_limit_usize {
+            db_exhausted = true;
+            break;
+        }
+        let oldest = &records[0];
+        scan_cursor = Some(InteractionCursor {
+            received_at_ms: oldest.received_at_ms,
+            interaction_id: oldest.interaction_id.as_str().to_owned(),
+        });
+        if collected.len() >= target_plus_one {
+            break;
+        }
+    }
+    let (interactions, has_more, next_cursor) = if collected.len() > limit_usize {
+        let kept = collected.split_off(collected.len() - limit_usize);
+        let cursor = kept.first().map(|item| HistoryCursorView {
+            received_at_ms: item.received_at_ms,
+            interaction_id: item.interaction_id.clone(),
+        });
+        (kept, true, cursor)
+    } else if !db_exhausted {
+        let cursor = scan_cursor.map(|cursor| HistoryCursorView {
+            received_at_ms: cursor.received_at_ms,
+            interaction_id: cursor.interaction_id,
+        });
+        (collected, cursor.is_some(), cursor)
+    } else {
+        (collected, false, None)
+    };
+    Ok((
+        interactions,
+        has_more,
+        next_cursor,
+        session_facts.unwrap_or_default(),
+    ))
+}
+
+/// 组装一页索引载荷；缓存层只负责决定要不要调用它。
+fn build_page(
+    axon_root: &Path,
+    session_id: &str,
+    limit: u32,
+    before: Option<&InteractionCursor>,
+    brief: bool,
+    include_latest_tail: bool,
+) -> Result<serde_json::Value, String> {
+    let (interactions, has_more, next_cursor, facts) =
+        collect_visible_page(axon_root, session_id, limit, before)?;
     // 翻页档到此为止：历史轮次已经足够，剩下的键都要再读一遍车道级投影。
     if brief {
         let total = interactions.len();
@@ -273,9 +373,10 @@ fn build_page(
             "sessionId": session_id,
             "interactions": interactions,
             "totalRecords": total,
+            "hasMore": has_more,
+            "nextCursor": next_cursor,
         }));
     }
-    // 两个累计读数合并为单次读取：用量与累计墙钟耗时同源，避免重复触发回源。
     let (session_usage, session_elapsed_ms) =
         session_readings::session_metrics_payloads(axon_root, session_id);
     /*
@@ -325,7 +426,8 @@ fn build_page(
         "session": row_facts.as_ref().map(|facts| facts.capability.clone()),
         "interactions": interactions,
         "totalRecords": interactions.len(),
-        // 会话级后台作业清单：与打开哪一轮无关，按事件类型从日志尾部定向取，
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
         // 重开会话时据此还原标题栏的作业读数。
         "jobs": facts.jobs,
         "sessionUsage": session_usage,

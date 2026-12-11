@@ -583,6 +583,10 @@ export interface SessionInteractions {
   reflectionNotice?: string | null;
   /** 首页可选内联的最新一轮尾页；命中且标识一致时首屏免去二次 `/events?tail=1` 往返。 */
   latestTailPage?: import('./ipc').HistoryPage | null;
+  /** 服务端判定的「是否还有更早的可见轮次」；老网关缺省时由前端回退判定。 */
+  hasMore?: boolean | null;
+  /** 服务端给出的下一批更早分页游标；老网关缺省时由前端回退取页首记录。 */
+  nextCursor?: { receivedAtMs: number; interactionId: string } | null;
 }
 
 /** 中断回执。 */

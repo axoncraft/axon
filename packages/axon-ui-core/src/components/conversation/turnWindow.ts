@@ -19,6 +19,21 @@ import type { TurnState } from '../../conversation/transcript/state';
  */
 const HISTORY_TURN_LIMIT = 120;
 
+/** 与正文渲染一致的过程单元集合：最新一轮默认仅直接展开尾部 10 行，其余收成一行占位。 */
+const WINDOW_PROCESS_ROLES = new Set(['reasoning', 'tool', 'fileChange', 'history']);
+
+/** 估算一轮在当前视口窗口里的实际渲染单元代价。 */
+function effectiveTurnCost(turn: TurnState, isLatest: boolean): number {
+  if (!isLatest) return turn.cells.length;
+  let processCount = 0;
+  for (const cell of turn.cells) {
+    if (WINDOW_PROCESS_ROLES.has(cell.role)) processCount += 1;
+  }
+  if (processCount <= LATEST_PROCESS_ROW_LIMIT) return turn.cells.length;
+  // 最新一轮默认把早于末尾 10 行的过程收成 1 根替身行，不该虚占整轮预算把更早的对话挤出屏幕。
+  return turn.cells.length - processCount + LATEST_PROCESS_ROW_LIMIT + 1;
+}
+
 /** 一轮在窗口里的形态。 */
 export interface WindowedTurn {
   /** 轮次在完整列表里的下标，用于展示轮次序号。 */
@@ -73,23 +88,31 @@ export interface TurnWindow {
  * 预算只数单元，不数轮次：一轮可能有一格，也可能有上百格，按轮数限制挡不住大轮次。
  * 预算之内的一轮整块保留；跨在边界上的一轮只折掉它的前导单元，正文的最新部分始终可见。
  */
-export function turnWindow(turns: readonly TurnState[], budget: number): TurnWindow {
+export function turnWindow(
+  turns: readonly TurnState[],
+  budget: number,
+  turnLimit: number = HISTORY_TURN_LIMIT,
+): TurnWindow {
   const kept: WindowedTurn[] = [];
   let remaining = Math.max(0, budget);
   let hiddenCells = 0;
   let historyKept = 0;
+  let stopped = false;
+  const maxHistoryTurns = Math.max(0, turnLimit);
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const turn = turns[index];
+    if (stopped) {
+      hiddenCells += turn.cells.length;
+      continue;
+    }
     /*
-     * 折叠轮不吃单元预算。
-     *
-     * 它只有气泡、控件与结论三段，却是这一轮唯一的内容入口：按预算折掉之后只剩一句
-     * 「更早的 N 条内容已折叠」，连点开的地方都没有。条数上限另行约束，因此这里
-     * 只数轮数。
+     * 折叠轮不吃单元预算，但一旦遇到截断点就停止（连续后缀窗口），绝不在时间线中间跳过一轮
+     * 又去保留更早的折叠轮。
      */
     if (turn.folded) {
-      if (historyKept >= HISTORY_TURN_LIMIT) {
+      if (historyKept >= maxHistoryTurns) {
         hiddenCells += turn.cells.length;
+        stopped = true;
         continue;
       }
       historyKept += 1;
@@ -99,11 +122,19 @@ export function turnWindow(turns: readonly TurnState[], budget: number): TurnWin
     const count = turn.cells.length;
     if (remaining <= 0) {
       hiddenCells += count;
+      stopped = true;
+      continue;
+    }
+    const cost = effectiveTurnCost(turn, index === turns.length - 1);
+    if (cost <= remaining) {
+      remaining -= cost;
+      kept.push({ index, turn, hiddenCells: 0 });
       continue;
     }
     const hidden = count > remaining ? count - remaining : 0;
     hiddenCells += hidden;
-    remaining -= count - hidden;
+    remaining = 0;
+    stopped = true;
     kept.push({ index, turn, hiddenCells: hidden });
   }
   kept.reverse();

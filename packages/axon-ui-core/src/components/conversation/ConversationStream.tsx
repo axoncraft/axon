@@ -27,6 +27,11 @@ import { failureBanner } from '../../conversation/failureBanner';
  * 差别，而单帧的渲染面小了四成。更早的内容仍在时间线里，展开即回放。
  */
 const RENDER_WINDOW = 240;
+/** 初始同时挂载的历史折叠轮上限；向上加载更早时按步长递增。 */
+const INITIAL_TURN_LIMIT = 120;
+/** 每次向上展开或预留给新加载页的步长：与一次分页加载的 20 轮匹配。 */
+const EXPAND_TURNS_STEP = 40;
+const EXPAND_CELLS_STEP = 240;
 /** 解除贴底锁定的距底阈值。 */
 const UNLOCK_DISTANCE_PX = 80;
 /**
@@ -187,11 +192,29 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
     anchors.current.set(turnId, node);
   }, []);
 
-  const { turns: windowedTurns, hiddenCells } = React.useMemo(
-    () => turnWindow(turns, RENDER_WINDOW),
-    [turns],
-  );
+  const [windowExpansion, setWindowExpansion] = React.useState<{
+    key: string | null;
+    extraTurns: number;
+    extraCells: number;
+  }>({ key: sessionKey, extraTurns: 0, extraCells: 0 });
+  const activeExtra =
+    windowExpansion.key === sessionKey
+      ? windowExpansion
+      : { key: sessionKey, extraTurns: 0, extraCells: 0 };
 
+  const { turns: windowedTurns, hiddenCells } = React.useMemo(
+    () =>
+      turnWindow(
+        turns,
+        RENDER_WINDOW + activeExtra.extraCells,
+        INITIAL_TURN_LIMIT + activeExtra.extraTurns,
+      ),
+    [activeExtra.extraCells, activeExtra.extraTurns, turns],
+  );
+  const railTurns = React.useMemo(
+    () => windowedTurns.map((entry) => entry.turn),
+    [windowedTurns],
+  );
   const openChange = React.useCallback(
     (turnId: string, turnNumber: number, index: number) => {
       actions?.openChanges(turnId, turnNumber, index);
@@ -296,10 +319,12 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
     });
   }, [sessionKey]);
 
-  /** 上一次绘制后的内容高度；前置一页时用它算出位移量。 */
   const lastScrollHeightRef = React.useRef(0);
-  /** 上一次已经补偿过的前置计数。 */
-  const compensatedPrependRef = React.useRef(prependToken);
+  /** 本地窗口扩容计数：与 `prependToken` 共用同一套高度差滚动补偿。 */
+  const [localExpandToken, setLocalExpandToken] = React.useState(0);
+  /** 上一次已经补偿过的前置与本地扩容联合键。 */
+  const prevPrependTokenRef = React.useRef(prependToken);
+  const compensatedKeyRef = React.useRef(`${prependToken}:${localExpandToken}`);
 
   /*
    * 记录内容高度。
@@ -313,21 +338,65 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
     lastScrollHeightRef.current = root.scrollHeight;
   });
 
+  const expandWindow = React.useCallback(
+    (addTurns: number, addCells: number) => {
+      setWindowExpansion((previous) => {
+        const base =
+          previous.key === sessionKey
+            ? previous
+            : { key: sessionKey, extraTurns: 0, extraCells: 0 };
+        return {
+          key: sessionKey,
+          extraTurns: base.extraTurns + addTurns,
+          extraCells: base.extraCells + addCells,
+        };
+      });
+      setLocalExpandToken((value) => value + 1);
+    },
+    [sessionKey],
+  );
+
+  const handleLoadEarlier = React.useCallback(() => {
+    if (hidden > 0) {
+      expandWindow(EXPAND_TURNS_STEP, EXPAND_CELLS_STEP);
+      return;
+    }
+    if (hasOlder && !loadingOlder) {
+      // 提前放开预算，确保新前置进来的整页轮次在首帧即落入可见窗口而不被再次吞掉。
+      expandWindow(EXPAND_TURNS_STEP, EXPAND_CELLS_STEP);
+      onLoadOlder?.();
+    }
+  }, [expandWindow, hasOlder, hidden, loadingOlder, onLoadOlder]);
+
   /*
-   * 前置更早的一页后补偿滚动位置。
+   * 前置更早的一页或向上扩容后补偿滚动位置。
    *
-   * 内容接在头部会让整体下移；把 scrollTop 增加同样的高度差，读者眼前的这一段
-   * 就停在原处。只在计数变化时做，因此正常渲染不会多付一次重排。
+   * 若刚从服务端前置进来的一页依然被窗口截掉了一部分，先同步扩容窗口并等待下一次
+   * 提交再补偿高度，确保新加载的内容必在屏幕上可见且视口不跳位。
    */
+  const windowMetricsRef = React.useRef({ hidden: 0, hiddenTurns: 0 });
+  windowMetricsRef.current = {
+    hidden,
+    hiddenTurns: windowedTurns.length > 0 ? windowedTurns[0].index : turns.length,
+  };
+  const compensateKey = `${prependToken}:${localExpandToken}`;
   React.useLayoutEffect(() => {
     const root = scrollRef.current;
     if (root === null) return;
-    if (compensatedPrependRef.current === prependToken) return;
-    compensatedPrependRef.current = prependToken;
+    if (compensatedKeyRef.current === compensateKey) return;
+    const prependChanged = prevPrependTokenRef.current !== prependToken;
+    if (prependChanged) {
+      prevPrependTokenRef.current = prependToken;
+      const { hidden: currentHidden, hiddenTurns } = windowMetricsRef.current;
+      if (currentHidden > 0) {
+        expandWindow(Math.max(0, hiddenTurns), currentHidden);
+        return;
+      }
+    }
+    compensatedKeyRef.current = compensateKey;
     const delta = root.scrollHeight - lastScrollHeightRef.current;
     if (delta > 0) root.scrollTop += delta;
-  }, [prependToken]);
-
+  }, [compensateKey, expandWindow, prependToken]);
   return (
     <div className="relative flex-1 min-h-0">
       {/*
@@ -348,49 +417,38 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
         style={{ overflowAnchor: 'auto' }}
       >
         <div ref={contentRef} className="w-full max-w-chat mx-auto flex flex-col gap-2.5">
-          {hasOlder && (
+          {(hasOlder || hidden > 0) && (
             /*
-             * 加载更早：与下面「更早的 N 条内容已折叠」同一套语言。
-             *
-             * 原先是一枚独立的描边胶囊，浮在正文顶部像一张贴纸；改成两侧发丝线夹住的
-             * 无边框文字按钮之后，它是这条时间线的一部分，而不是压在上面的控件。
-             * 文字取三级色、悬浮才转主色，因此静止时不会与正文抢注意力。
+             * 统一向上加载入口：本地视口折叠与服务端更早分页共用这一个动作。
+             * 先展开本地窗口内被收起的轮次，再向服务端请求更早一页，避免出现
+             * 「提示已折叠却点不开」以及「点加载更早却被窗口重新吞掉」的双重死锁。
              */
             <div className="flex items-center gap-2 pt-1">
               <span aria-hidden="true" className="flex-1 h-hairline bg-border-hairline" />
               <button
                 type="button"
-                onClick={onLoadOlder}
+                onClick={handleLoadEarlier}
                 disabled={loadingOlder}
-                /*
-                 * 定宽而不是随文案伸缩：加载中的文案与静止时不同，按钮在时间线中央
-                 * 忽宽忽窄会把上下两段内容一起推走，读起来是一次没必要的抖动。
-                 */
-                className="axon-touch-target btn-tactile h-7 min-w-32 px-3 inline-flex items-center justify-center gap-1.5 rounded-full text-meta text-text-tertiary hover:text-text-primary hover:bg-hover disabled:cursor-wait disabled:opacity-60"
+                className="axon-touch-target btn-tactile h-7 min-w-32 px-3 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-meta text-text-tertiary hover:text-text-primary hover:bg-hover disabled:cursor-wait disabled:opacity-60"
               >
                 {loadingOlder ? <SpinnerIcon size={13} /> : <ArrowUpIcon size={13} />}
-                {loadingOlder ? '正在加载更早' : '加载更早'}
+                {loadingOlder
+                  ? '正在加载更早'
+                  : hidden > 0
+                    ? `加载更早（已折叠 ${hidden} 条）`
+                    : '加载更早'}
               </button>
               <span aria-hidden="true" className="flex-1 h-hairline bg-border-hairline" />
             </div>
           )}
-          {hidden > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="flex-1 h-hairline bg-border-hairline" />
-              <Text tone="tertiary" size="meta">
-                更早的 {hidden} 条内容已折叠
-              </Text>
-              <span className="flex-1 h-hairline bg-border-hairline" />
-            </div>
-          )}
-          {windowedTurns.map(({ turn, index, hiddenCells: turnHidden }) => (
+          {windowedTurns.map(({ turn, index, hiddenCells: turnHidden }, windowPos) => (
             /*
              * 只有链尾这一块带入场类：新轮次追加时它会重新挂载，因此只浮一次；
              * 已有的轮次不会重播动画，滚动位置也不受影响。
              */
             <div
               key={turn.id}
-              className={index === windowedTurns.length - 1 ? 'turn-enter' : undefined}
+              className={turn.id === lastTurn?.id ? 'turn-enter' : undefined}
             >
               <TurnBlock
                 turn={turn}
@@ -400,7 +458,7 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
                 onOpenChange={openChange}
                 retryEnabled={turn.id === lastTurn?.id}
                 live={turn.id === lastTurn?.id}
-                memoized={index < windowedTurns.length - MEMOIZED_TURNS}
+                memoized={windowPos < windowedTurns.length - MEMOIZED_TURNS}
                 mobile={mobile}
               />
             </div>
@@ -457,7 +515,7 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
       {/* 导航条的两个回调都要引用稳定：移动端省略右侧桌面刻度条，正文保留全宽阅读空间。 */}
       {!mobile && (
         <MessageRail
-          turns={turns}
+          turns={railTurns}
           scrollRef={scrollRef}
           anchors={anchors}
           atBottom={atBottom}

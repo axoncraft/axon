@@ -156,6 +156,16 @@ pub struct TurnMetricsReading {
     pub reasoning_tokens: u64,
 }
 
+/// 反向分页游标载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursorPayload {
+    /// 排序主键：接收时间（毫秒）。
+    pub received_at_ms: u64,
+    /// 同一毫秒内的次序键。
+    pub interaction_id: String,
+}
+
 /// 网关载荷。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +200,12 @@ struct SessionInteractionsPayload {
     /// 首页随响应内联的最新一轮尾页；旧网关或超过字节预算时缺省为空。
     #[serde(default)]
     latest_tail_page: Option<InteractionHistoryPage>,
+    /// 服务端判定的「是否还有更早的可见轮次」；老网关缺失时为空。
+    #[serde(default)]
+    has_more: Option<bool>,
+    /// 服务端给出的下一批更早游标；老网关缺失时为空。
+    #[serde(default)]
+    next_cursor: Option<HistoryCursorPayload>,
 }
 
 /// 车道当前模型的权威事实。
@@ -293,6 +309,12 @@ pub struct SessionInteractions {
     /// 首页可选内联的最新一轮尾页；命中时客户端免去二次 `/events?tail=1` 往返。
     #[serde(default)]
     pub latest_tail_page: Option<InteractionHistoryPage>,
+    /// 服务端判定的「是否还有更早的可见轮次」；老网关缺失时为空。
+    #[serde(default)]
+    pub has_more: Option<bool>,
+    /// 服务端给出的下一批更早游标；老网关缺失时为空。
+    #[serde(default)]
+    pub next_cursor: Option<HistoryCursorPayload>,
 }
 
 /// 反向分页游标：按「已加载窗口里最早那一条」的排序键向前翻。
@@ -348,6 +370,8 @@ pub fn session_interactions(
             session: parsed.session,
             jobs: parsed.jobs,
             latest_tail_page: parsed.latest_tail_page,
+            has_more: parsed.has_more,
+            next_cursor: parsed.next_cursor,
         })
         .map_err(|error| format!("解析车道历史失败：{error}"))
 }

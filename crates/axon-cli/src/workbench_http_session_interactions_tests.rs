@@ -347,6 +347,52 @@ fn injected_steer_interaction_does_not_take_a_history_slot() {
 }
 
 #[test]
+fn pagination_overfetches_past_injected_steers_and_reports_authoritative_cursor() {
+    let fixture = Fixture::new("primary", "desktop", None);
+    fixture.seed_turn_answer("第 1 轮结论");
+    let injected_mid = fixture.append_steered_away("中间注入 1", 10);
+    let injected_mid_2 = fixture.append_steered_away("中间注入 2", 11);
+    let newest_id = fixture.append_visible_turn("最新一问", "最新结论", 12);
+
+    // 请求 limit=1：跳过中间两条注入记录后仍必须报告 hasMore=true 并指向可见记录或游标
+    let page1 = session_interactions_payload(&fixture.root, &fixture.session_id, 1, None, false)
+        .expect("首页分页");
+    assert_eq!(page1["hasMore"], true);
+    let p1_items = page1["interactions"].as_array().expect("首页数组");
+    assert_eq!(p1_items.len(), 1);
+    assert_eq!(p1_items[0]["interactionId"], newest_id);
+
+    let cursor_ms = page1["nextCursor"]["receivedAtMs"]
+        .as_u64()
+        .expect("游标时间");
+    let cursor_id = page1["nextCursor"]["interactionId"]
+        .as_str()
+        .expect("游标标识");
+    let cursor = axon_session::InteractionCursor {
+        received_at_ms: cursor_ms,
+        interaction_id: cursor_id.to_owned(),
+    };
+    let page2 =
+        session_interactions_payload(&fixture.root, &fixture.session_id, 1, Some(&cursor), true)
+            .expect("第二页分页");
+    assert_eq!(page2["hasMore"], false);
+    assert!(page2["nextCursor"].is_null());
+    let p2_items = page2["interactions"].as_array().expect("第二页数组");
+    assert_eq!(p2_items.len(), 1);
+    assert_eq!(p2_items[0]["interactionId"], fixture.interaction_id);
+    assert!(
+        !p2_items
+            .iter()
+            .any(|item| item["interactionId"] == injected_mid)
+    );
+    assert!(
+        !p2_items
+            .iter()
+            .any(|item| item["interactionId"] == injected_mid_2)
+    );
+}
+
+#[test]
 fn include_latest_tail_inlines_newest_turn_tail_page_on_first_page() {
     use axon_session::ports::EventLogStore as _;
 
@@ -469,6 +515,45 @@ impl Fixture {
                 )
             })
             .expect("写入注入成功终态");
+        interaction_id
+    }
+
+    /// 落一条带回复正文的真实可见历史轮，返回它的标识。
+    fn append_visible_turn(&self, content: &str, answer: &str, received_at_ms: u64) -> String {
+        let interaction_id = format!("visible-{}", uuid::Uuid::new_v4());
+        let record = InteractionRecord::new(
+            DaemonSessionId::new(self.session_id.clone()).expect("合法会话标识"),
+            InteractionId::new(interaction_id.clone()).expect("合法交互标识"),
+            InteractionSource::new("desktop", format!("msg-{}", uuid::Uuid::new_v4()))
+                .expect("来源"),
+            ScopeRef::workspace(format!("ws-{}", uuid::Uuid::new_v4())).expect("作用域"),
+            AudienceContext::new(AudienceKind::Private, DisclosurePolicy::PrivateOnly),
+            ReplyRoute::new("desktop", "terminal-fixture").expect("回复路由"),
+            content,
+            received_at_ms,
+        )
+        .expect("交互记录");
+        self.store.append(&record).expect("交互入库");
+        self.store
+            .with_read_connection(|connection| {
+                connection.execute(
+                    "UPDATE inbox SET terminal_kind='understood' WHERE interaction_id=?1",
+                    [&interaction_id],
+                )?;
+                connection.execute(
+                    "INSERT INTO turn_activity (
+                         session_id, interaction_id, received_at_ms, answer_text, tool_names_json,
+                         metrics_json, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, 1)",
+                    rusqlite::params![
+                        self.session_id,
+                        interaction_id,
+                        i64::try_from(received_at_ms).expect("毫秒时间戳"),
+                        answer,
+                    ],
+                )
+            })
+            .expect("写入可见轮次");
         interaction_id
     }
 

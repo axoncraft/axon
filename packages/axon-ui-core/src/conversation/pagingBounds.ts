@@ -99,3 +99,58 @@ export function sessionOpenFailure(
   const stale = generation !== currentGeneration;
   return { resetProjection: !stale, markFactsPending: !stale };
 }
+
+/** 反向分页游标。 */
+export interface HistoryPageCursor {
+  receivedAtMs: number;
+  interactionId: string;
+}
+
+/** 服务端返回的可选权威分页字段。 */
+export interface PageCursorSource {
+  hasMore?: boolean | null;
+  nextCursor?: HistoryPageCursor | null;
+}
+
+/**
+ * 结算本页之后的翻页游标与「是否还有更早」状态。
+ *
+ * 服务端已过度扫描并给出 `hasMore` / `nextCursor` 时直接以服务端为准，不再因中间过滤掉
+ * 注入轮而把 `entries.length < limit` 误判成没有更早历史；老网关缺失这些字段时按
+ * `fallbackMore` 与页首记录兜底。
+ */
+export function resolveHistoryPageCursor<T extends HistoryPageCursor>(
+  page: PageCursorSource,
+  entries: readonly T[],
+  fallbackMore: boolean,
+): { hasMore: boolean; nextCursor: HistoryPageCursor | null } {
+  if (typeof page.hasMore === 'boolean') {
+    if (!page.hasMore) {
+      return { hasMore: false, nextCursor: null };
+    }
+    if (page.nextCursor !== undefined && page.nextCursor !== null) {
+      return { hasMore: true, nextCursor: page.nextCursor };
+    }
+    const oldest = entries[0];
+    return oldest === undefined
+      ? { hasMore: false, nextCursor: null }
+      : {
+          hasMore: true,
+          nextCursor: {
+            receivedAtMs: oldest.receivedAtMs,
+            interactionId: oldest.interactionId,
+          },
+        };
+  }
+  const oldest = entries[0];
+  if (!fallbackMore || oldest === undefined) {
+    return { hasMore: false, nextCursor: null };
+  }
+  return {
+    hasMore: true,
+    nextCursor: {
+      receivedAtMs: oldest.receivedAtMs,
+      interactionId: oldest.interactionId,
+    },
+  };
+}

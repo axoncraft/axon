@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     newestReceivedAtMs,
+    resolveHistoryPageCursor,
     sessionOpenFailure,
     turnsNewerThanFloor,
 } from '../src/conversation/pagingBounds.ts';
@@ -64,5 +65,42 @@ test('代次已变时旧目标的失败什么都不能做，包括不许标记�
     assert.deepEqual(sessionOpenFailure(3, 4), {
         resetProjection: false,
         markFactsPending: false,
+    });
+});
+
+test('服务端明确返回 hasMore 与 nextCursor 时，即使返回条数少于页大小也继续翻页', () => {
+    const entries = [turn('t-1', 100), turn('t-2', 200)];
+    const resolved = resolveHistoryPageCursor(
+        {
+            hasMore: true,
+            nextCursor: { receivedAtMs: 50, interactionId: 'scan-anchor' },
+        },
+        entries,
+        false,
+    );
+    assert.equal(resolved.hasMore, true);
+    assert.deepEqual(resolved.nextCursor, { receivedAtMs: 50, interactionId: 'scan-anchor' });
+});
+
+test('服务端返回 hasMore=false 时立即收起翻页入口，哪怕页内仍有条目', () => {
+    const entries = [turn('t-1', 100)];
+    const resolved = resolveHistoryPageCursor(
+        { hasMore: false, nextCursor: null },
+        entries,
+        true,
+    );
+    assert.equal(resolved.hasMore, false);
+    assert.equal(resolved.nextCursor, null);
+});
+
+test('兼容老网关：缺失 hasMore 时沿用页满与非空回退判据', () => {
+    const entries = [turn('t-1', 100), turn('t-2', 200)];
+    assert.deepEqual(resolveHistoryPageCursor({}, entries, true), {
+        hasMore: true,
+        nextCursor: { receivedAtMs: 100, interactionId: 't-1' },
+    });
+    assert.deepEqual(resolveHistoryPageCursor({}, entries, false), {
+        hasMore: false,
+        nextCursor: null,
     });
 });

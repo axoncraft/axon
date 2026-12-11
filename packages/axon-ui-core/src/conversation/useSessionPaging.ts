@@ -6,7 +6,7 @@
  *
  * - **打开**：一次索引页（默认 20 条）立刻立起三形态（用户气泡 + 过程抬头 + 最终回复），
  *   随后只把**最新一轮**读整轮换成展开形态。首屏不等历史帧，打开成本不随轮数增长。
- * - **加载更早**：一次一轮（`OLDER_STEP`），取回来立起三形态。滚到顶部才发一次，
+ * - **加载更早**：每次取一页（`OLDER_STEP` = 20 轮），取回来立起三形态，
  *   不整批读正文。
  * - **展开**：点开过程抬头才读整轮；收起即释放（`collapse-turn` 丢掉过程单元）。
  *
@@ -24,7 +24,15 @@ import {
   type HistoryFacts,
 } from './historyProjection';
 import { readInteractionFrames, readInteractionFramesTailFirst } from './interactionReplay';
-import { newestReceivedAtMs, newestExpandable, isAuditTurn, sessionOpenFailure, turnsNewerThanFloor } from './pagingBounds';
+import {
+  isAuditTurn,
+  newestExpandable,
+  newestReceivedAtMs,
+  resolveHistoryPageCursor,
+  sessionOpenFailure,
+  turnsNewerThanFloor,
+  type HistoryPageCursor,
+} from './pagingBounds';
 import { withOpeningInput, type HistoryEntry } from './pagingSkeleton';
 import {
   attachmentsFromPaths,
@@ -38,8 +46,10 @@ import type { SessionEffectiveModel } from './viewConfig';
 
 /** 首屏索引页大小：一次拿到最近一页的轮次清单，不参与正文回放。 */
 const HISTORY_PAGE_SIZE = 20;
-/** 「加载更早」每次取的轮数：按轮翻页，不是把更早的一页整批取回来。 */
-const OLDER_STEP = 1;
+/** 「加载更早」每次取的轮数：按整页向前翻，不让用户在长会话里一轮一轮点。 */
+const OLDER_STEP = 20;
+/** 连续遇到纯审计页时单次触发允许自动跳过的最大页数。 */
+const MAX_AUDIT_SKIP_PAGES = 4;
 /** 增量接管一条新轮时的并发上限：避免一页多条新轮同时压满网关。 */
 const TAKEOVER_CONCURRENCY = 3;
 
@@ -156,16 +166,6 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
     }
   }, []);
 
-  /** 记住下一次前翻的游标，并判定车道是否还有更早的轮次。 */
-  const rememberOldest = useCallback((entry: HistoryEntry | undefined, more: boolean) => {
-    if (entry !== undefined) {
-      olderCursorRef.current = {
-        receivedAtMs: entry.receivedAtMs,
-        interactionId: entry.interactionId,
-      };
-    }
-    setHasOlder(more);
-  }, []);
 
   const fetchNewestPage = useCallback(
     async (laneId: string) => {
@@ -193,8 +193,15 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
        * 作业清单于是永远为空（计划快照踩过同一个坑，落地顺序见 `openSession`）。
        */
       const jobs = sessionJobRows(page.jobs);
+      const entries = page.interactions as HistoryEntry[];
+      const pagingState = resolveHistoryPageCursor(
+        page,
+        entries,
+        entries.length >= HISTORY_PAGE_SIZE,
+      );
       return {
-        entries: page.interactions as HistoryEntry[],
+        entries,
+        pagingState,
         plan,
         jobs,
         latestTailPage: page.latestTailPage ?? null,
@@ -234,13 +241,14 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       openingInFlightRef.current = true;
       setPageLoading(true);
       try {
-        const { entries, plan, jobs, latestTailPage } = await fetchNewestPage(laneId);
+        const { entries, pagingState, plan, jobs, latestTailPage } = await fetchNewestPage(laneId);
         if (generation !== generationRef.current) return;
         factsRef.current = new Map();
         readingsRef.current = new Map();
         seedHistoryFacts(entries);
         newestReceivedAtRef.current = newestReceivedAtMs(entries);
-        rememberOldest(entries[0], entries.length >= HISTORY_PAGE_SIZE);
+        olderCursorRef.current = pagingState.nextCursor;
+        setHasOlder(pagingState.hasMore);
         dispatch({ type: 'reset' });
         // 作业清单与计划同一条纪律：重置之后才落地，先 reset 再 seed 才留得住。
         if (jobs.length > 0) dispatch({ type: 'seed-jobs', jobs });
@@ -334,7 +342,6 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       generationRef,
       onError,
       projectTurn,
-      rememberOldest,
       seedHistoryFacts,
       settleUnread,
       subscribeTail,
@@ -347,44 +354,52 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
   );
 
   /**
-   * 加载更早的轮次：一次一轮。
+   * 加载更早的轮次：每次拉取一页索引（20 轮）。
    *
-   * 滚到顶部才发一次，取回来立刻立起三形态（正文区按前置高度差补偿滚动位置）。索引已经
-   * 带上这一轮的读数，因此折叠行与分割线当场就有数，不必再为它们多读一帧。车道再长也
-   * 不会一次读回一页正文。
+   * 取回来立刻立起三形态（正文区按前置高度差补偿滚动位置）。索引已经带上每轮的读数，
+   * 因此折叠行与分割线当场就有数，不必再为它们多读一帧，也不会把整页正文一次读回。
    */
   const loadOlder = useCallback(async () => {
-    const cursor = olderCursorRef.current;
+    let cursor = olderCursorRef.current;
     if (cursor === null || sessionId === null) return;
     const generation = generationRef.current;
     setLoadingOlder(true);
     try {
-      const page = await ipc.conversationHistory(sessionId, OLDER_STEP, cursor);
-      if (generation !== generationRef.current) return;
-      const entries = page.interactions as HistoryEntry[];
-      if (entries.length === 0) {
-        olderCursorRef.current = null;
-        setHasOlder(false);
-        return;
+      let nextCursorAfter: HistoryPageCursor | null = null;
+      let hasMoreAfter = false;
+      let loadedTurns = [] as ReturnType<typeof withProvisional>;
+      for (let attempt = 0; attempt < MAX_AUDIT_SKIP_PAGES; attempt += 1) {
+        const page = await ipc.conversationHistory(sessionId, OLDER_STEP, cursor);
+        if (generation !== generationRef.current) return;
+        const entries = page.interactions as HistoryEntry[];
+        const resolved = resolveHistoryPageCursor(page, entries, entries.length > 0);
+        hasMoreAfter = resolved.hasMore;
+        nextCursorAfter = resolved.nextCursor;
+        if (entries.length > 0) {
+          seedHistoryFacts(entries);
+          const turns = withProvisional(entries);
+          if (turns.length > 0) {
+            loadedTurns = turns;
+            break;
+          }
+        }
+        if (!hasMoreAfter || nextCursorAfter === null) {
+          break;
+        }
+        cursor = nextCursorAfter;
       }
-      seedHistoryFacts(entries);
-      rememberOldest(entries[0], true);
-      dispatch({ type: 'prepend-turns', turns: withProvisional(entries) });
-      setPrependToken((value) => value + 1);
+      olderCursorRef.current = nextCursorAfter;
+      setHasOlder(hasMoreAfter);
+      if (loadedTurns.length > 0) {
+        dispatch({ type: 'prepend-turns', turns: loadedTurns });
+        setPrependToken((value) => value + 1);
+      }
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : '加载更早的会话失败');
     } finally {
       setLoadingOlder(false);
     }
-  }, [
-    dispatch,
-    generationRef,
-    onError,
-    rememberOldest,
-    seedHistoryFacts,
-    sessionId,
-    withProvisional,
-  ]);
+  }, [dispatch, generationRef, onError, seedHistoryFacts, sessionId, withProvisional]);
 
   /**
    * 增量接管：只接本视图还不认识的轮次。

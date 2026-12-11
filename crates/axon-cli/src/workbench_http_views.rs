@@ -123,3 +123,13 @@ pub struct TurnMetricsView {
     /// 推理输出。
     pub reasoning_tokens: u64,
 }
+
+/// 反向分页游标：下一批更早历史读取的排序键。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCursorView {
+    /// 排序主键：接收时间（毫秒）。
+    pub received_at_ms: u64,
+    /// 同一毫秒内的次序键。
+    pub interaction_id: String,
+}

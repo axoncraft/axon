@@ -40,7 +40,9 @@ const MAX_SUBAGENT_MESSAGE_CHARS: usize = 8_000;
 #[path = "workbench_http_views.rs"]
 mod workbench_http_views;
 
-pub use workbench_http_views::{InteractionView, TurnMetricsView, WorkspaceView};
+pub use workbench_http_views::{
+    HistoryCursorView, InteractionView, TurnMetricsView, WorkspaceView,
+};
 
 #[path = "workbench_http_targets.rs"]
 mod workbench_http_targets;
