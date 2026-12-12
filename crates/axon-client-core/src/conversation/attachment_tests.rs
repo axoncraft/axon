@@ -141,14 +141,42 @@ fn percent_decoding_round_trips_windows_paths() {
 
 #[test]
 fn range_headers_cover_open_ended_and_suffix_forms() {
-    assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
-    assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
-    assert_eq!(parse_range("bytes=90-200", 100), Some((90, 99)));
-    assert_eq!(parse_range("bytes=-20", 100), Some((80, 99)));
-    assert_eq!(parse_range("bytes=100-", 100), None);
-    assert_eq!(parse_range("bytes=30-20", 100), None);
-    assert_eq!(parse_range("bytes=0-1,5-6", 100), None);
-    assert_eq!(parse_range("items=0-1", 100), None);
+    assert_eq!(parse_range("bytes=0-", 100), RangeSpec::Satisfiable(0, 99));
+    assert_eq!(
+        parse_range("bytes=10-19", 100),
+        RangeSpec::Satisfiable(10, 19)
+    );
+    assert_eq!(
+        parse_range("bytes=90-200", 100),
+        RangeSpec::Satisfiable(90, 99)
+    );
+    assert_eq!(
+        parse_range("bytes=-20", 100),
+        RangeSpec::Satisfiable(80, 99)
+    );
+    assert_eq!(parse_range("bytes=100-", 100), RangeSpec::Rejected);
+    assert_eq!(parse_range("bytes=30-20", 100), RangeSpec::Rejected);
+    assert_eq!(parse_range("bytes=abc", 100), RangeSpec::Rejected);
+    assert_eq!(parse_range("bytes=-0", 100), RangeSpec::Rejected);
+    assert_eq!(parse_range("bytes=0-1,5-6", 100), RangeSpec::Rejected);
+    assert_eq!(parse_range("items=0-1", 100), RangeSpec::Ignore);
+}
+
+#[test]
+fn satisfiable_ranges_always_stay_inside_the_file() {
+    for total in 1..48_u64 {
+        for header in ["bytes=0-", "bytes=1-", "bytes=-1", "bytes=-63", "bytes=5-9"] {
+            if let RangeSpec::Satisfiable(start, end) = parse_range(header, total) {
+                assert!(start <= end, "{header} / {total}");
+                assert!(end < total, "{header} / {total}");
+                let round_trip = format!("bytes={start}-{end}");
+                assert_eq!(
+                    parse_range(&round_trip, total),
+                    RangeSpec::Satisfiable(start, end)
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -193,15 +221,20 @@ fn shared_media_rules_match_client() {
     for item in rules["ranges"].as_array().expect("ranges") {
         let header = item["header"].as_str().expect("header");
         let total = item["total"].as_u64().expect("total");
-        let start = item["start"].as_u64();
-        let end = item["end"].as_u64();
-        match (start, end) {
-            (Some(start), Some(end)) => {
-                let (actual_start, actual_end) = parse_range(header, total).expect(header);
+        match item["outcome"].as_str().expect("outcome") {
+            "satisfiable" => {
+                let start = item["start"].as_u64().expect("start");
+                let end = item["end"].as_u64().expect("end");
+                let RangeSpec::Satisfiable(actual_start, actual_end) = parse_range(header, total)
+                else {
+                    panic!("{header} 应可满足");
+                };
                 let capped = actual_end.min(actual_start.saturating_add(MAX_RANGE_BYTES - 1));
                 assert_eq!((actual_start, capped), (start, end), "{header}");
             }
-            _ => assert!(parse_range(header, total).is_none(), "{header}"),
+            "rejected" => assert_eq!(parse_range(header, total), RangeSpec::Rejected, "{header}"),
+            "ignore" => assert_eq!(parse_range(header, total), RangeSpec::Ignore, "{header}"),
+            other => panic!("未知 outcome：{other}"),
         }
     }
 }

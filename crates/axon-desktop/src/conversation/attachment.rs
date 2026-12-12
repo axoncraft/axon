@@ -1,7 +1,7 @@
 //! 输入区附件的桌面端 IPC 壳：本机文件选择器留在本模块，其余逻辑委派给 `axon-client-core`。
 
 pub use axon_client_core::conversation::attachment::{
-    ATTACHMENT_SCHEME, MediaChunk, MediaChunkError, StagedAttachment, adopt,
+    ATTACHMENT_SCHEME, MediaChunk, MediaChunkError, RangeSpec, StagedAttachment, adopt,
     is_trusted_protocol_origin, media_mime_for_path, parse_range, path_from_scheme_uri,
     percent_decode, read_media_chunk, read_preview, read_preview_data_url, read_preview_range,
     resolve_media, safe_name,

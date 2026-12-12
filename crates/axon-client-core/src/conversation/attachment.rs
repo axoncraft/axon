@@ -31,8 +31,8 @@ pub fn media_mime_for_path(path: &str) -> Option<&'static str> {
     media_mime(Path::new(path.trim()))
 }
 pub use attachment_media::{
-    MAX_RANGE_BYTES, MediaChunk, MediaChunkError, is_trusted_protocol_origin, parse_range,
-    read_media_chunk, read_preview_range, resolve_media,
+    MAX_RANGE_BYTES, MediaChunk, MediaChunkError, RangeSpec, is_trusted_protocol_origin,
+    parse_range, read_media_chunk, read_preview_range, resolve_media,
 };
 use std::path::{Path, PathBuf};
 

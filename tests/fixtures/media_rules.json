@@ -8,9 +8,22 @@
     { "path": "clip.mov", "mime": "video/quicktime" }
   ],
   "ranges": [
-    { "header": "bytes=0-", "total": 5242880, "start": 0, "end": 4194303 },
-    { "header": "bytes=0-1048575", "total": 5242880, "start": 0, "end": 1048575 },
-    { "header": "bytes=-1024", "total": 5242880, "start": 5241856, "end": 5242879 },
-    { "header": "bytes=5242880-", "total": 5242880, "start": null, "end": null }
+    { "header": "bytes=0-", "total": 5242880, "outcome": "satisfiable", "start": 0, "end": 4194303 },
+    { "header": "bytes=0-99", "total": 5242880, "outcome": "satisfiable", "start": 0, "end": 99 },
+    { "header": "bytes=0-1048575", "total": 5242880, "outcome": "satisfiable", "start": 0, "end": 1048575 },
+    { "header": "bytes=100-", "total": 5242880, "outcome": "satisfiable", "start": 100, "end": 4194403 },
+    { "header": "bytes=100-999", "total": 5242880, "outcome": "satisfiable", "start": 100, "end": 999 },
+    { "header": "bytes=-50", "total": 5242880, "outcome": "satisfiable", "start": 5242830, "end": 5242879 },
+    { "header": "bytes=-500", "total": 5242880, "outcome": "satisfiable", "start": 5242380, "end": 5242879 },
+    { "header": "bytes=-1024", "total": 5242880, "outcome": "satisfiable", "start": 5241856, "end": 5242879 },
+    { "header": "bytes=-9999999", "total": 5242880, "outcome": "satisfiable", "start": 0, "end": 4194303 },
+    { "header": "bytes=5242880-", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=9999999-", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=abc", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=5-3", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=-0", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=0-1,2-3", "total": 5242880, "outcome": "rejected" },
+    { "header": "bytes=0-1", "total": 0, "outcome": "rejected" },
+    { "header": "items=0-1", "total": 5242880, "outcome": "ignore" }
   ]
 }

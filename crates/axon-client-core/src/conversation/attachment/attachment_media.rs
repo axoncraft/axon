@@ -32,39 +32,64 @@ pub fn resolve_media(path: &str) -> Result<(PathBuf, &'static str, u64), String>
     Ok((canonical, mime, metadata.len()))
 }
 
-/// 解析 `Range: bytes=start-end`，返回闭区间。
+/// `Range` 头的解析结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeSpec {
+    /// 无法识别的范围单位；RFC 9110 §14.2 要求忽略，按无 `Range` 处理。
+    Ignore,
+    /// 可满足的闭区间。
+    Satisfiable(u64, u64),
+    /// 语法无效、多区间或整段落在文件之外；HTTP 层回 416。
+    Rejected,
+}
+
+/// 解析 `Range: bytes=start-end`，返回三态结论。
 ///
-/// 只支持单区间；多区间或格式不合法时返回 `None`，由调用方退回整段响应。
+/// 只有单区间、单位 `bytes` 且区间可满足时才返回 [`RangeSpec::Satisfiable`]。
+/// 未知单位按 RFC 9110 §14.2 忽略（[`RangeSpec::Ignore`]），按无 `Range` 处理；
+/// 其余畸形语法、多区间与越界区间一律 [`RangeSpec::Rejected`]，HTTP 层回 416。
 /// `bytes=-N` 表示末尾 N 字节，`bytes=N-` 表示从 N 到文件尾。
-pub fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes=")?;
-    if spec.contains(',') || total == 0 {
-        return None;
+pub fn parse_range(header: &str, total: u64) -> RangeSpec {
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return RangeSpec::Ignore;
+    };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return RangeSpec::Rejected;
     }
-    let (start_raw, end_raw) = spec.split_once('-')?;
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return RangeSpec::Rejected;
+    };
     let start_raw = start_raw.trim();
     let end_raw = end_raw.trim();
     if start_raw.is_empty() {
-        let suffix: u64 = end_raw.parse().ok()?;
-        if suffix == 0 {
-            return None;
+        let Ok(suffix) = end_raw.parse::<u64>() else {
+            return RangeSpec::Rejected;
+        };
+        if suffix == 0 || total == 0 {
+            return RangeSpec::Rejected;
         }
         let suffix = suffix.min(total);
-        return Some((total - suffix, total - 1));
+        return RangeSpec::Satisfiable(total - suffix, total - 1);
     }
-    let start: u64 = start_raw.parse().ok()?;
+    let Ok(start) = start_raw.parse::<u64>() else {
+        return RangeSpec::Rejected;
+    };
     if start >= total {
-        return None;
+        return RangeSpec::Rejected;
     }
     let end = if end_raw.is_empty() {
         total - 1
     } else {
-        end_raw.parse::<u64>().ok()?.min(total - 1)
+        let Ok(end) = end_raw.parse::<u64>() else {
+            return RangeSpec::Rejected;
+        };
+        end.min(total - 1)
     };
     if end < start {
-        return None;
+        return RangeSpec::Rejected;
     }
-    Some((start, end))
+    RangeSpec::Satisfiable(start, end)
 }
 
 /// 按区间读取媒体字节，返回字节、MIME 与总大小。
@@ -135,7 +160,7 @@ pub struct MediaChunk {
 /// 媒体段读取失败。
 #[derive(Debug)]
 pub enum MediaChunkError {
-    /// Range 无法满足；HTTP 层应回 416，并带 `Content-Range: bytes */total`。
+    /// Range 无效或无法满足；HTTP 层应回 416，并带 `Content-Range: bytes */total`。
     NotSatisfiable {
         /// 文件总长度。
         total: u64,
@@ -148,7 +173,7 @@ impl std::fmt::Display for MediaChunkError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotSatisfiable { total } => {
-                write!(formatter, "请求区间超出文件大小（共 {total} 字节）")
+                write!(formatter, "请求区间无效或超出文件大小（共 {total} 字节）")
             }
             Self::Message(message) => formatter.write_str(message),
         }
@@ -181,8 +206,11 @@ fn read_local_chunk(path: &str, range: Option<&str>) -> Result<MediaChunk, Media
     let (canonical, mime, total) = resolve_media(path)?;
     let span = match range {
         Some(value) => match parse_range(value, total) {
-            Some((start, end)) => (start, end.min(start.saturating_add(MAX_RANGE_BYTES - 1))),
-            None => return Err(MediaChunkError::NotSatisfiable { total }),
+            RangeSpec::Satisfiable(start, end) => {
+                (start, end.min(start.saturating_add(MAX_RANGE_BYTES - 1)))
+            }
+            RangeSpec::Rejected => return Err(MediaChunkError::NotSatisfiable { total }),
+            RangeSpec::Ignore => (0, total.saturating_sub(1).min(MAX_RANGE_BYTES - 1)),
         },
         None => (0, total.saturating_sub(1).min(MAX_RANGE_BYTES - 1)),
     };
@@ -202,8 +230,11 @@ fn read_remote_chunk(path: &str, range: Option<&str>) -> Result<MediaChunk, Medi
     let head_span = (0, head_end.min(total.saturating_sub(1)));
     let span = match range {
         Some(value) => match parse_range(value, total) {
-            Some((start, end)) => (start, end.min(start.saturating_add(MAX_RANGE_BYTES - 1))),
-            None => return Err(MediaChunkError::NotSatisfiable { total }),
+            RangeSpec::Satisfiable(start, end) => {
+                (start, end.min(start.saturating_add(MAX_RANGE_BYTES - 1)))
+            }
+            RangeSpec::Rejected => return Err(MediaChunkError::NotSatisfiable { total }),
+            RangeSpec::Ignore => head_span,
         },
         None => head_span,
     };

@@ -292,27 +292,27 @@ fn open_asset_reader(
     permit: GatewayConnectionPermit,
 ) -> Response {
     let total = asset.total_bytes;
-    let (status, start, end) = match range_header {
-        Some(raw) => match parse_byte_range(raw, total) {
-            Ok((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end),
-            Err(()) => {
-                let mut response = json_error_with_message(
-                    416,
-                    "range_not_satisfiable",
-                    "请求的 Range 超出文件范围",
-                );
-                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
-                    response.headers_mut().insert(header::CONTENT_RANGE, value);
-                }
-                return response;
+    let parsed = match range_header {
+        Some(raw) => parse_byte_range(raw, total),
+        None => ByteRange::Ignore,
+    };
+    let (status, start, end) = match parsed {
+        ByteRange::Satisfiable(start, end) => (StatusCode::PARTIAL_CONTENT, start, end),
+        ByteRange::Rejected => {
+            let mut response = json_error_with_message(
+                416,
+                "range_not_satisfiable",
+                "请求的 Range 无效或超出文件范围",
+            );
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
             }
-        },
-        None => {
-            if total == 0 {
-                return json_error_with_message(502, "empty_asset", "安装包缓存为空");
-            }
-            (StatusCode::OK, 0, total - 1)
+            return response;
         }
+        ByteRange::Ignore if total == 0 => {
+            return json_error_with_message(502, "empty_asset", "安装包缓存为空");
+        }
+        ByteRange::Ignore => (StatusCode::OK, 0, total - 1),
     };
 
     let mut file = match File::open(&asset.path) {
@@ -416,56 +416,92 @@ pub(super) fn clamp_chunk_limit(raw: Option<usize>) -> usize {
         .clamp(1, MAX_TUNNEL_CHUNK_BYTES)
 }
 
-/// 解析 HTTP `Range: bytes=...` 单段请求，返回闭区间 `(start, end)`。
-pub(super) fn parse_byte_range(header_value: &str, total: u64) -> Result<(u64, u64), ()> {
-    if total == 0 {
-        return Err(());
-    }
-    let spec = header_value.trim().strip_prefix("bytes=").ok_or(())?.trim();
+/// `Range` 头的解析结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ByteRange {
+    /// 无法识别的范围单位：按无 `Range` 处理（RFC 9110 §14.2 要求忽略）。
+    Ignore,
+    /// 可满足的闭区间。
+    Satisfiable(u64, u64),
+    /// 语法无效、多区间或整段越界：回 416。
+    Rejected,
+}
+
+/// 解析 HTTP `Range: bytes=...` 单段请求，返回三态结论。
+pub(super) fn parse_byte_range(header_value: &str, total: u64) -> ByteRange {
+    let Some(spec) = header_value.trim().strip_prefix("bytes=") else {
+        return ByteRange::Ignore;
+    };
+    let spec = spec.trim();
     if spec.contains(',') {
-        return Err(());
+        return ByteRange::Rejected;
     }
-    let (start_raw, end_raw) = spec.split_once('-').ok_or(())?;
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return ByteRange::Rejected;
+    };
     let start_raw = start_raw.trim();
     let end_raw = end_raw.trim();
     if start_raw.is_empty() {
-        let suffix: u64 = end_raw.parse().map_err(|_| ())?;
-        if suffix == 0 {
-            return Err(());
+        let Ok(suffix) = end_raw.parse::<u64>() else {
+            return ByteRange::Rejected;
+        };
+        if suffix == 0 || total == 0 {
+            return ByteRange::Rejected;
         }
-        let start = total.saturating_sub(suffix);
-        return Ok((start, total - 1));
+        return ByteRange::Satisfiable(total.saturating_sub(suffix), total - 1);
     }
-    let start: u64 = start_raw.parse().map_err(|_| ())?;
+    let Ok(start) = start_raw.parse::<u64>() else {
+        return ByteRange::Rejected;
+    };
     if start >= total {
-        return Err(());
+        return ByteRange::Rejected;
     }
     if end_raw.is_empty() {
-        return Ok((start, total - 1));
+        return ByteRange::Satisfiable(start, total - 1);
     }
-    let end: u64 = end_raw.parse().map_err(|_| ())?;
+    let Ok(end) = end_raw.parse::<u64>() else {
+        return ByteRange::Rejected;
+    };
     if end < start {
-        return Err(());
+        return ByteRange::Rejected;
     }
-    Ok((start, end.min(total - 1)))
+    ByteRange::Satisfiable(start, end.min(total - 1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::update_cache::safe_segment;
-    use super::{clamp_chunk_limit, parse_byte_range, parse_chunk_query};
+    use super::{ByteRange, clamp_chunk_limit, parse_byte_range, parse_chunk_query};
 
     #[test]
     fn parses_valid_and_invalid_byte_ranges() {
-        assert_eq!(parse_byte_range("bytes=0-99", 200), Ok((0, 99)));
-        assert_eq!(parse_byte_range("bytes=100-", 200), Ok((100, 199)));
-        assert_eq!(parse_byte_range("bytes=100-999", 200), Ok((100, 199)));
-        assert_eq!(parse_byte_range("bytes=-50", 200), Ok((150, 199)));
-        assert_eq!(parse_byte_range("bytes=-500", 200), Ok((0, 199)));
-        assert!(parse_byte_range("bytes=200-", 200).is_err());
-        assert!(parse_byte_range("bytes=50-10", 200).is_err());
-        assert!(parse_byte_range("bytes=0-1,2-3", 200).is_err());
-        assert!(parse_byte_range("bytes=0-1", 0).is_err());
+        assert_eq!(
+            parse_byte_range("bytes=0-99", 200),
+            ByteRange::Satisfiable(0, 99)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=100-", 200),
+            ByteRange::Satisfiable(100, 199)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=100-999", 200),
+            ByteRange::Satisfiable(100, 199)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-50", 200),
+            ByteRange::Satisfiable(150, 199)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-500", 200),
+            ByteRange::Satisfiable(0, 199)
+        );
+        assert_eq!(parse_byte_range("bytes=abc", 200), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("bytes=200-", 200), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("bytes=50-10", 200), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("bytes=0-1,2-3", 200), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("bytes=-0", 200), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("bytes=0-1", 0), ByteRange::Rejected);
+        assert_eq!(parse_byte_range("items=0-1", 200), ByteRange::Ignore);
     }
 
     #[test]
