@@ -1,5 +1,8 @@
 buildscript {
     repositories {
+        // 国内镜像优先：CI 上 Maven Central 会返回 429，命中镜像后不再回落到上游。
+        maven("https://maven.aliyun.com/repository/google")
+        maven("https://maven.aliyun.com/repository/public")
         google()
         mavenCentral()
     }
@@ -11,6 +14,8 @@ buildscript {
 
 allprojects {
     repositories {
+        maven("https://maven.aliyun.com/repository/google")
+        maven("https://maven.aliyun.com/repository/public")
         google()
         mavenCentral()
         maven {

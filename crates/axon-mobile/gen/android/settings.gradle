@@ -1,3 +1,15 @@
+pluginManagement {
+    repositories {
+        // Gradle Plugin Portal 在 CI 上会被 Maven Central 的 429 带崩，镜像放在最前面。
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+
 include ':app'
 
 apply from: 'tauri.settings.gradle'

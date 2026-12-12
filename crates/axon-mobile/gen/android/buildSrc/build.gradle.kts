@@ -12,6 +12,9 @@ gradlePlugin {
 }
 
 repositories {
+    // buildSrc 独立解析插件依赖，同样要挂国内镜像，否则 429 会先把这里打挂。
+    maven("https://maven.aliyun.com/repository/google")
+    maven("https://maven.aliyun.com/repository/public")
     google()
     mavenCentral()
 }
