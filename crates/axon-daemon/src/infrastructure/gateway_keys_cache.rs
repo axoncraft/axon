@@ -200,9 +200,17 @@ mod tests {
         assert_eq!(store.verify_cache.len(), 1, "首次验签后必须写入缓存");
 
         // 错密文不命中缓存，也不会写进缓存。
+        // 必须改到真正影响解码字节的位置：末字符的低位是 base64 冗余位，
+        // 换成同高位字符会解码出完全相同的 secret（2026-12-11 CI 就栽在这里）。
+        let secret_start = issued
+            .plaintext
+            .rfind('_')
+            .map(|index| index + 1)
+            .expect("明文含分隔符");
         let mut tampered = issued.plaintext.clone();
-        let last = tampered.pop().expect("明文非空");
-        tampered.push(if last == 'A' { 'B' } else { 'A' });
+        let original = tampered.as_bytes()[secret_start];
+        let replacement = if original == b'A' { "B" } else { "A" };
+        tampered.replace_range(secret_start..secret_start + 1, replacement);
         assert!(store.verify(&tampered).is_none());
         assert_eq!(store.verify_cache.len(), 1);
 

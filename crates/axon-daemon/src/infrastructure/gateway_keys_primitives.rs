@@ -141,6 +141,11 @@ pub(in crate::infrastructure::gateway_auth) fn base64_decode(text: &str) -> Opti
             bytes.push(u8::try_from((accumulator >> bits) & 0xFF).ok()?);
         }
     }
+    // 末尾不足一个字节的冗余位必须为 0：否则同一字节序列存在多种等价写法
+    // （32 字节密钥的末字符就有 4 种），基于明文的审计、黑名单与限流都能被等价变体绕过。
+    if bits > 0 && accumulator & ((1_u32 << bits) - 1) != 0 {
+        return None;
+    }
     Some(bytes)
 }
 

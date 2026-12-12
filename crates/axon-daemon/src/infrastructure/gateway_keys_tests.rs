@@ -136,6 +136,10 @@ fn base64_codec_round_trips_published_vectors() {
     assert_eq!(base64_decode("-_8"), Some(vec![0xFB, 0xFF]));
     assert_eq!(base64_decode("+/8"), Some(vec![0xFB, 0xFF]));
     assert_eq!(base64_decode("!!!!"), None);
+    // 末尾冗余位非零属于非规范编码：同一字节序列的等价写法必须被拒绝，
+    // 否则同一把 Key 的明文有多种表示，能绕过基于明文的审计与限流。
+    assert_eq!(base64_decode("AA"), Some(vec![0x00]));
+    assert_eq!(base64_decode("AB"), None);
 }
 
 // ---------------------------------------------------------------------------
