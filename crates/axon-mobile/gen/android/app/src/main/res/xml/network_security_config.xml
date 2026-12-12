@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Axon 移动端是自托管客户端：WebView 需要经明文 HTTP 从两处拉取带 Range 的
+  音视频流——
+    1) 本机回环媒体代理 http://127.0.0.1:<port>/media?...（本机档案）
+    2) 用户自建网关（任意局域网 IP，云档案）
+  上游库注入的这份配置把 base-config 设成 cleartextTrafficPermitted="false"，
+  只在证书吊销列表（CRL/OCSP）域名上放行明文，于是 WebView 对回环与局域网
+  HTTP 一律报 ERR_CLEARTEXT_NOT_PERMITTED，`usesCleartextTraffic="true"` 也被
+  networkSecurityConfig 整份覆盖而失效。
+
+  app 层同名资源会覆盖上游库版本。这里全局允许明文，身份与完整性由 API token /
+  媒体短时 token 层保证，不依赖传输层加密；system/user CA 仍用于真正走 HTTPS 的场景。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

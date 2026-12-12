@@ -18,6 +18,9 @@ pub mod device_facts;
 /// 移动端在线系统通知与前后台分流。
 pub mod notifications;
 
+/// 移动端媒体本地回环代理（隧道档案的 Range 播放通道）。
+pub mod media_proxy;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Once};
 
@@ -40,7 +43,7 @@ use commands::connection::{
     mobile_host_info, open_external_url,
 };
 use commands::conversation::{
-    attachment_preview, attachment_stage, conversation_answer_question,
+    attachment_media_url, attachment_preview, attachment_stage, conversation_answer_question,
     conversation_context_snapshot, conversation_history, conversation_history_events,
     conversation_interrupt, conversation_job_output, conversation_send_subagent_message,
     conversation_session_jobs, conversation_session_live, conversation_session_questions,
@@ -145,6 +148,7 @@ pub fn run() {
             notifications::install_app_handle(app.handle().clone());
             android_tls::install_from_app(app);
             background_push::sync_android_policy("app_setup");
+            media_proxy::ensure_started();
 
             let emit_handle = app.handle().clone();
             let notice_handle = app.handle().clone();
@@ -213,6 +217,7 @@ pub fn run() {
             conversation_job_output,
             attachment_stage,
             attachment_preview,
+            attachment_media_url,
             attachment_pick,
             goal_list,
             goal_get,

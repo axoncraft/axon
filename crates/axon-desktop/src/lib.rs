@@ -110,14 +110,14 @@ use connection::keys::{
     connection_keys_rename, connection_keys_revoke, connection_tunnel_status,
 };
 use conversation::{
-    attachment_pick, attachment_preview, attachment_stage, conversation_answer_question,
-    conversation_context_snapshot, conversation_history, conversation_history_events,
-    conversation_interrupt, conversation_job_output, conversation_send_subagent_message,
-    conversation_session_jobs, conversation_session_live, conversation_session_questions,
-    conversation_session_subagents, conversation_set_active_session,
-    conversation_settle_silent_turn, conversation_stop_job, conversation_submit,
-    conversation_unsubscribe, conversation_watch, conversation_watch_notifications,
-    conversation_watch_turns,
+    attachment_media_url, attachment_pick, attachment_preview, attachment_stage,
+    conversation_answer_question, conversation_context_snapshot, conversation_history,
+    conversation_history_events, conversation_interrupt, conversation_job_output,
+    conversation_send_subagent_message, conversation_session_jobs, conversation_session_live,
+    conversation_session_questions, conversation_session_subagents,
+    conversation_set_active_session, conversation_settle_silent_turn, conversation_stop_job,
+    conversation_submit, conversation_unsubscribe, conversation_watch,
+    conversation_watch_notifications, conversation_watch_turns,
 };
 use desktop_preferences::{
     desktop_preferences, desktop_remember_view, desktop_set_composer_model,
@@ -231,20 +231,85 @@ pub fn run() {
             desktop_shell::show_main_window(app);
         }))
         // 附件预览走自定义协议：字节由 webview 直接取，不再经 IPC 传 base64，
-        // 省掉三分之一的体积膨胀，也让浏览器能自己缓存。
+        // 省掉三分之一的体积膨胀，也让浏览器能自己缓存；音视频支持 Range，
+        // 播放器可以按区间拉取，进程内存不随文件大小增长。
         .register_uri_scheme_protocol(
             conversation::attachment::ATTACHMENT_SCHEME,
             |_ctx, request| {
-                let path =
-                    conversation::attachment::path_from_scheme_uri(&request.uri().to_string())
-                        .and_then(|path| conversation::attachment::read_preview(&path));
-                match path {
-                    Ok((bytes, mime)) => tauri::http::Response::builder()
-                        .status(200)
-                        .header(tauri::http::header::CONTENT_TYPE, mime)
-                        .header(tauri::http::header::CACHE_CONTROL, "no-store")
-                        .body(bytes)
-                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                use conversation::attachment;
+                use tauri::http::header::{
+                    ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_RANGE,
+                    CONTENT_TYPE, RANGE, VARY,
+                };
+                let Ok(path) = attachment::path_from_scheme_uri(&request.uri().to_string()) else {
+                    return tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                };
+                let range = request
+                    .headers()
+                    .get(RANGE)
+                    .and_then(|value| value.to_str().ok());
+                let allow_origin = request
+                    .headers()
+                    .get("origin")
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| attachment::is_trusted_protocol_origin(value));
+                let playable = attachment::media_mime_for_path(&path)
+                    .is_some_and(|mime| mime.starts_with("audio/") || mime.starts_with("video/"));
+                if playable {
+                    let chunk = match attachment::read_media_chunk(&path, range) {
+                        Ok(chunk) => Some(chunk),
+                        Err(attachment::MediaChunkError::NotSatisfiable { total }) => {
+                            return tauri::http::Response::builder()
+                                .status(416)
+                                .header(CONTENT_RANGE, format!("bytes */{total}"))
+                                .body(Vec::new())
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(chunk) = chunk
+                        && !chunk.bytes.is_empty()
+                    {
+                        let last = chunk.start + chunk.bytes.len().saturating_sub(1) as u64;
+                        let mut response = tauri::http::Response::builder()
+                            .status(206)
+                            .header(CONTENT_TYPE, chunk.mime)
+                            .header(ACCEPT_RANGES, "bytes")
+                            .header(
+                                CONTENT_RANGE,
+                                format!("bytes {}-{last}/{}", chunk.start, chunk.total),
+                            )
+                            .header(CACHE_CONTROL, "private, max-age=3600");
+                        if let Some(origin) = allow_origin {
+                            response = response
+                                .header(ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+                                .header(VARY, "Origin");
+                        }
+                        return response
+                            .body(chunk.bytes)
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                    }
+                }
+                // 无 Range 的图片，或区间不可用时退回整段预览；这条路径仍有 8 MiB 上限。
+                match attachment::read_preview(&path) {
+                    Ok((bytes, mime)) => {
+                        let mut response = tauri::http::Response::builder()
+                            .status(200)
+                            .header(CONTENT_TYPE, mime)
+                            .header(ACCEPT_RANGES, "bytes")
+                            .header(CACHE_CONTROL, "private, max-age=3600");
+                        if let Some(origin) = allow_origin {
+                            response = response
+                                .header(ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+                                .header(VARY, "Origin");
+                        }
+                        response
+                            .body(bytes)
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+                    }
                     Err(_) => tauri::http::Response::builder()
                         .status(404)
                         .body(Vec::new())
@@ -430,6 +495,7 @@ pub fn run() {
             attachment_stage,
             attachment_pick,
             attachment_preview,
+            attachment_media_url,
             export_markdown,
             clipboard_read_text,
             clipboard_write_text,

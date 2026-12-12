@@ -108,7 +108,7 @@ pub fn percent_encode(value: &str) -> String {
 }
 
 /// 组装查询串：键与值都编码；空参数表返回 None。
-fn query_string(pairs: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn query_string(pairs: &[(&str, &str)]) -> Option<String> {
     if pairs.is_empty() {
         return None;
     }
@@ -125,7 +125,7 @@ fn query_string(pairs: &[(&str, &str)]) -> Option<String> {
 ///
 /// 非 2xx 走 `Ok`：网关拒绝请求时会在响应体里给出中文原因，把状态码当异常抛出会丢掉
 /// 那句话（`endpoint::http_agent` 已按这个口径关掉了 `http_status_as_error`）。
-fn get(path: &str, pairs: &[(&str, &str)]) -> Result<(u16, String), String> {
+pub(crate) fn get(path: &str, pairs: &[(&str, &str)]) -> Result<(u16, String), String> {
     let target = match query_string(pairs) {
         Some(query) => format!("{path}?{query}"),
         None => path.to_string(),
@@ -195,7 +195,7 @@ fn resource_reason(body: &str) -> Option<String> {
 }
 
 /// 把响应体解析成 JSON 值；结构不符时给中文结论。
-fn parse_reply(body: &str) -> Result<Value, String> {
+pub(crate) fn parse_reply(body: &str) -> Result<Value, String> {
     serde_json::from_str(body).map_err(|_| UNEXPECTED_BODY.to_string())
 }
 
@@ -371,7 +371,7 @@ pub fn preview_bytes(path: &str, limit: u64) -> Result<Vec<u8>, String> {
 ///
 /// 云档案下不碰本机文件系统，因此这里只做形态判定：必须是绝对路径、必须带父目录与
 /// 文件名，含上级跳转段的一律拒绝（越界判定权在后台，这里挡的是根本映射不出去的形态）。
-fn preview_target(path: &str) -> Result<(String, String), String> {
+pub(crate) fn preview_target(path: &str) -> Result<(String, String), String> {
     let normalized = path.trim().replace('\\', "/");
     let is_absolute = normalized.starts_with('/')
         || normalized
@@ -655,6 +655,7 @@ fn copy_segment(source: &[u8], cursor: &mut usize, buf: &mut [u8]) -> usize {
     *cursor += written;
     written
 }
+
 #[cfg(test)]
 #[path = "workspace_files_gateway_tests.rs"]
 mod tests;

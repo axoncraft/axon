@@ -524,13 +524,7 @@ export const attachmentStage = (name: string, dataBase64: string): Promise<Stage
 /** 打开系统文件选择器并直接登记为附件。 */
 export const attachmentPick = (): Promise<StagedAttachment[]> => call('attachment_pick');
 
-/** 取一张附件图片的可渲染地址：Tauri 宿主走 IPC 数据地址，调试桥走字节路由。 */
-export async function attachmentSource(path: string): Promise<string> {
-  const bridge = getHostBridge();
-  return bridge !== null || isDesktopHost()
-    ? call('attachment_preview', { path })
-    : `http://127.0.0.1:${BRIDGE_PORT}/attachment/${encodeURIComponent(path)}`;
-}
+export * from './ipcAttachment';
 
 // ------------------------------------------------------------ 剪贴板
 

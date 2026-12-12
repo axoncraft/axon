@@ -13,6 +13,8 @@ import React from 'react';
 import { filePathsIn } from './filePaths';
 import { scanInline } from './markdownInlineScan';
 import { ImagePathChip, MarkdownImage } from './MarkdownImage';
+import { MarkdownMedia } from './MarkdownMedia';
+import { mediaKindOf } from './media';
 import {
   imagePathCandidates,
   imagePathScanCandidates,
@@ -51,13 +53,33 @@ function remoteImageUrl(value: string): string | null {
   return /^https?:\/\//i.test(value) ? value : null;
 }
 
-/** 渲染一个 Markdown 图片节点。 */
+/** 渲染一个 Markdown 图片节点；后缀是音频或视频时交给媒体块。 */
 function renderImage(
   destination: string,
   alt: string,
   key: string,
   art: MarkdownArt,
 ): React.ReactNode {
+  const media = mediaKindOf(destination);
+  if (media !== null) {
+    const mediaPath = localImagePath(art.workspaceRoot, destination);
+    if (mediaPath === null) {
+      const remote = remoteImageUrl(destination.trim());
+      if (remote === null) return alt;
+      return (
+        <MarkdownMedia key={key} kind={media} destination={remote} candidates={[]} alt={alt} />
+      );
+    }
+    return (
+      <MarkdownMedia
+        key={key}
+        kind={media}
+        destination={mediaPath}
+        candidates={imageCandidates(mediaPath, art)}
+        alt={alt}
+      />
+    );
+  }
   const path = localImagePath(art.workspaceRoot, destination);
   if (path === null) {
     const remote = remoteImageUrl(destination.trim());

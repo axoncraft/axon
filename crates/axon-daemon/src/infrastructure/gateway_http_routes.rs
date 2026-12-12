@@ -55,6 +55,10 @@ mod update_cache;
 #[path = "gateway_http_routes_update.rs"]
 mod update_check;
 
+/// 附件媒体的 Range 流式路由。
+#[path = "gateway_http_media.rs"]
+mod media;
+
 use auth::{authorize_header_async, identify_route_async, peer_address};
 pub(in crate::infrastructure) use auth::{authorize_request_async, identify_header_async};
 
@@ -73,6 +77,8 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
         .route("/gateway/v1/pair/redeem", any(pair_redeem))
         .route("/gateway/v1/ws", any(gateway_ws_upgrade))
         .route("/api/v1/voice", any(super::gateway_voice::voice_ws))
+        .route("/api/v1/media", any(media::media_stream))
+        .route("/api/v1/media/chunk", any(media::media_chunk))
         .route(
             "/api/v1/mobile/push/ws",
             any(super::gateway_mobile_push_ws::mobile_push_ws),

@@ -14,6 +14,26 @@
 //! 上传侧遵守合同 §15.2 P6：base64 先解码成字节并立刻丢掉原串，multipart 按块写，
 //! 整份附件不会同时以原文与编码两种形式驻留内存。
 
+mod attachment_media;
+
+#[cfg(test)]
+pub(crate) use attachment_media::read_range_from_file;
+
+/// 当前档案的字节是否在远端（云档案或隧道）。
+#[must_use]
+pub fn is_gateway_source() -> bool {
+    current_source() == FileSource::Gateway
+}
+
+/// 按路径后缀判定媒体类型（不读文件，远端路径也能用）。
+#[must_use]
+pub fn media_mime_for_path(path: &str) -> Option<&'static str> {
+    media_mime(Path::new(path.trim()))
+}
+pub use attachment_media::{
+    MAX_RANGE_BYTES, MediaChunk, MediaChunkError, is_trusted_protocol_origin, parse_range,
+    read_media_chunk, read_preview_range, resolve_media,
+};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -25,11 +45,14 @@ use crate::workspace_files_gateway::{FileSource, UploadBody, file_source};
 ///
 /// 与后端 `/meta.uploadLimitBytes` 同源同值（64 MiB），两个上限必须一起改。
 const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
-/// 预览回传的字节上限。
+/// 预览回传的字节上限；与网关内容路由的收体上限同档。
+///
+/// 图片、音频与短视频共用这一条通道；更大的视频走后续的流式通道，
+/// 不在这里抬上限，避免整段读入内存后再转 base64。
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 
 /// 当前生效档案的附件数据来源。
-fn current_source() -> FileSource {
+pub(crate) fn current_source() -> FileSource {
     file_source(crate::connection::active_is_cloud())
 }
 
@@ -115,6 +138,32 @@ fn image_mime(path: &Path) -> Option<&'static str> {
         Some("bmp") => Some("image/bmp"),
         Some("svg") => Some("image/svg+xml"),
         _ => None,
+    }
+}
+
+/// 预览通道认的媒体类型：图片沿用 [`image_mime`]，再补音频与视频。
+///
+/// 这里只决定「正文能不能内嵌播放」，不参与附件暂存的 `image` 标记；
+/// 音频与视频不会因为能预览就被当成视觉输入送给模型。
+pub(crate) fn media_mime(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mp3") => Some("audio/mpeg"),
+        Some("wav") => Some("audio/wav"),
+        Some("m4a") => Some("audio/mp4"),
+        Some("aac") => Some("audio/aac"),
+        Some("ogg" | "oga") => Some("audio/ogg"),
+        Some("flac") => Some("audio/flac"),
+        Some("opus") => Some("audio/opus"),
+        Some("mp4" | "m4v") => Some("video/mp4"),
+        Some("webm") => Some("video/webm"),
+        Some("ogv") => Some("video/ogg"),
+        Some("mov") => Some("video/quicktime"),
+        _ => image_mime(path),
     }
 }
 
@@ -393,15 +442,15 @@ fn display_name(name: &str) -> String {
     }
 }
 
-/// 校验一个待预览的图片路径，返回真实路径与 MIME。
+/// 校验一个待预览的媒体路径，返回真实路径与 MIME。
 ///
-/// 预览按图片路径本身放行，不限定所在目录：对话正文里的 `![说明](路径)`、工具回执里
+/// 预览按媒体路径本身放行，不限定所在目录：对话正文里的 `![说明](路径)`、工具回执里
 /// 的截图路径与附件目录都在同一台机器的同一个文件系统上，按目录设卡只会让工作区里的
-/// 图看不出来，挡不住任何真实风险。真正收口的是两条硬判据：后缀必须是已知图片类型，
+/// 媒体看不出来，挡不住任何真实风险。真正收口的是两条硬判据：后缀必须是已知媒体类型，
 /// 体积必须在预览上限内，读进来的字节只回给本机渲染层。
 pub fn resolve_preview(path: &str) -> Result<(PathBuf, &'static str), String> {
     let candidate = Path::new(path.trim());
-    let mime = image_mime(candidate).ok_or_else(|| "该附件不是可预览的图片".to_string())?;
+    let mime = media_mime(candidate).ok_or_else(|| "该附件不是可预览的媒体".to_string())?;
     // 规范化同时消掉 `..` 与符号链接，后续读的就是这一个真实路径。
     let canonical = candidate
         .canonicalize()
@@ -412,25 +461,25 @@ pub fn resolve_preview(path: &str) -> Result<(PathBuf, &'static str), String> {
         return Err("附件不存在或不是文件".to_string());
     }
     if metadata.len() > MAX_PREVIEW_BYTES {
-        return Err("图片过大，无法预览".to_string());
+        return Err("媒体过大，无法预览".to_string());
     }
     Ok((canonical, mime))
 }
 
-/// 读取一张待预览图片的字节与 MIME。
+/// 读取一份待预览媒体的字节与 MIME。
 ///
 /// 本机档案直读本机文件；云档案经网关取字节。两条分支共用同一个 MIME 判据，返回给
 /// 自定义协议与 IPC 的都是同一份事实。
 ///
 /// # Errors
 ///
-/// 不是已知图片类型、目标不存在、超出预览上限，或云档案下网关失败。
+/// 不是已知媒体类型、目标不存在、超出预览上限，或云档案下网关失败。
 pub fn read_preview(path: &str) -> Result<(Vec<u8>, &'static str), String> {
-    // 先判类型再取字节：后缀不是已知图片时，两条分支给出的都是同一句话。
+    // 先判类型再取字节：后缀不是已知媒体时，两条分支给出的都是同一句话。
     let mime =
-        image_mime(Path::new(path.trim())).ok_or_else(|| "该附件不是可预览的图片".to_string())?;
+        media_mime(Path::new(path.trim())).ok_or_else(|| "该附件不是可预览的媒体".to_string())?;
     if current_source() == FileSource::Gateway {
-        // 远端附件不在本机，读本机同名文件只会显示成另一张图。
+        // 远端附件不在本机，读本机同名文件只会显示成另一份媒体。
         let bytes = crate::workspace_files_gateway::preview_bytes(path, MAX_PREVIEW_BYTES)?;
         return Ok((bytes, mime));
     }
@@ -439,7 +488,7 @@ pub fn read_preview(path: &str) -> Result<(Vec<u8>, &'static str), String> {
     Ok((bytes, mime))
 }
 
-/// 把一张待预览图片读成可直接渲染的数据地址。
+/// 把一份待预览媒体读成可直接渲染的数据地址。
 ///
 /// 自定义协议在各平台的访问形式不一致（Windows 与 macOS/Linux 的宿主形式不同），
 /// 而附件的可用性不该依赖这种平台细节；数据地址在所有平台行为一致，
@@ -556,3 +605,12 @@ pub fn adopt(path: &str) -> Result<StagedAttachment, String> {
 #[cfg(test)]
 #[path = "attachment_tests.rs"]
 mod tests;
+
+/// 云档案下的媒体播放地址；本机档案返回 `None`，由桌面端自定义协议接管。
+///
+/// # Errors
+///
+/// 路径无法映射成网关内容路由，或云档案缺少凭据。
+pub fn attachment_media_url(path: String) -> Result<Option<String>, String> {
+    crate::workspace_media::attachment_media_url(&path)
+}

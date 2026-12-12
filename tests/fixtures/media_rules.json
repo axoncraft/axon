@@ -1,0 +1,16 @@
+{
+  "suffixes": [
+    { "path": "clip.mp3", "mime": "audio/mpeg" },
+    { "path": "clip.oga", "mime": "audio/ogg" },
+    { "path": "clip.ogv", "mime": "video/ogg" },
+    { "path": "clip.m4a", "mime": "audio/mp4" },
+    { "path": "clip.webm", "mime": "video/webm" },
+    { "path": "clip.mov", "mime": "video/quicktime" }
+  ],
+  "ranges": [
+    { "header": "bytes=0-", "total": 5242880, "start": 0, "end": 4194303 },
+    { "header": "bytes=0-1048575", "total": 5242880, "start": 0, "end": 1048575 },
+    { "header": "bytes=-1024", "total": 5242880, "start": 5241856, "end": 5242879 },
+    { "header": "bytes=5242880-", "total": 5242880, "start": null, "end": null }
+  ]
+}

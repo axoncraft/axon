@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:* http://axon-attachment.localhost https://axon-attachment.localhost; media-src 'self' blob: data: https: http://127.0.0.1:* http://localhost:* http://axon-attachment.localhost https://axon-attachment.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws://localhost:1420 http://localhost:1420; font-src 'self' data:; frame-src 'self' blob: data:; worker-src 'self' blob:;"
     }
   },
   "bundle": {

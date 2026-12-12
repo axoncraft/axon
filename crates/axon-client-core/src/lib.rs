@@ -76,3 +76,5 @@ pub mod voice_wire;
 pub mod workspace;
 /// 工作区文件与附件经网关的共用客户端。
 pub mod workspace_files_gateway;
+/// 云档案媒体地址、分块拉取与本地代理目标。
+pub mod workspace_media;

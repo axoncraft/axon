@@ -1,8 +1,10 @@
 //! 输入区附件的桌面端 IPC 壳：本机文件选择器留在本模块，其余逻辑委派给 `axon-client-core`。
 
 pub use axon_client_core::conversation::attachment::{
-    ATTACHMENT_SCHEME, StagedAttachment, adopt, path_from_scheme_uri, percent_decode, read_preview,
-    read_preview_data_url, safe_name,
+    ATTACHMENT_SCHEME, MediaChunk, MediaChunkError, StagedAttachment, adopt,
+    is_trusted_protocol_origin, media_mime_for_path, parse_range, path_from_scheme_uri,
+    percent_decode, read_media_chunk, read_preview, read_preview_data_url, read_preview_range,
+    resolve_media, safe_name,
 };
 
 /// 落地一个粘贴或上传的附件（切片入参版本，供调试桥调用）。
@@ -25,6 +27,16 @@ pub fn stage(name: &str, data_base64: &str) -> Result<StagedAttachment, String> 
 #[tauri::command(async)]
 pub fn attachment_preview(path: String) -> Result<String, String> {
     axon_client_core::conversation::attachment::attachment_preview(path)
+}
+
+/// Tauri IPC 命令：云档案下的媒体播放地址；本机档案返回 `None`。
+///
+/// # Errors
+///
+/// 路径无法映射成网关内容路由，或云档案缺少凭据。
+#[tauri::command(async)]
+pub fn attachment_media_url(path: String) -> Result<Option<String>, String> {
+    axon_client_core::conversation::attachment::attachment_media_url(path)
 }
 
 /// Tauri IPC 命令：落地一个粘贴进来的附件。

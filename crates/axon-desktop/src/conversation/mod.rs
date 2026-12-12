@@ -3,7 +3,9 @@
 pub mod attachment;
 pub mod commands;
 
-pub use attachment::{StagedAttachment, attachment_pick, attachment_preview, attachment_stage};
+pub use attachment::{
+    StagedAttachment, attachment_media_url, attachment_pick, attachment_preview, attachment_stage,
+};
 pub use axon_client_core::conversation::{
     ContextComposition, ContextSnapshot, ConversationStream, InteractionSummary, InterruptReceipt,
     JobStopReceipt, QuestionSnapshot, SessionContextSnapshot, SessionEffectiveModel,

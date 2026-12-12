@@ -18,6 +18,7 @@ import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -285,6 +286,7 @@ class MainActivity : TauriActivity() {
     webView.settings.displayZoomControls = false
     webView.settings.textZoom = 100
     webView.settings.mediaPlaybackRequiresUserGesture = false
+    webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
     val baseClient = webView.webChromeClient
     webView.webChromeClient = object : WebChromeClient() {

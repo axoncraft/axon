@@ -372,3 +372,29 @@ pub fn attachment_preview(path: String) -> Result<String, String> {
     android_tls::wait_ready();
     attachment::attachment_preview(path)
 }
+
+/// 云档案下的媒体播放地址：直连返回网关 URL，隧道返回本地回环代理 URL。
+///
+/// # Errors
+///
+/// 路径无法映射成网关内容路由，或云档案缺少凭据。
+#[tauri::command(async)]
+pub fn attachment_media_url(path: String) -> Result<Option<String>, String> {
+    android_tls::wait_ready();
+    if let Some(url) = attachment::attachment_media_url(path.clone())? {
+        return Ok(Some(url));
+    }
+    let (root, name) = axon_client_core::workspace_media::media_target(&path)?;
+    let Some(port) = crate::media_proxy::port() else {
+        return Ok(None);
+    };
+    let Some(token) = crate::media_proxy::token() else {
+        return Ok(None);
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("root", &root)
+        .append_pair("path", &name)
+        .append_pair("token", token)
+        .finish();
+    Ok(Some(format!("http://127.0.0.1:{port}/media?{query}")))
+}

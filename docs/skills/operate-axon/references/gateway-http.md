@@ -167,8 +167,10 @@ Authorization: Bearer <token>
 | `GET /api/v1/files/content?root=<工作区>&path=<相对路径>&encoding=text\|base64` | 文件内容；文本上限 2 MiB、二进制上限 12 MiB，超限 413 |
 | `GET /api/v1/fs/dirs?path=<绝对路径>` | 目录浏览：回执 `path`、`parent`、`dirs`、`truncated`，只列子目录；附件目录及其子目录一律 403 |
 | `POST /api/v1/attachments` | multipart 上传（字段 `file`），回执 `path`、`name`、`bytes`、`image`；文件本体上限 64 MiB，超限在读体过程中 413 且不落盘 |
+| `GET /api/v1/media?root=<目录>&path=<文件名>&token=<查询串凭据>` | 附件媒体的 Range 流式读取：`Range: bytes=...` 返回 206 + `Content-Range`，单次最多 4 MiB；无 Range 返回首段 206；带 `ETag: "<size>-<mtime>"` 与 `If-Range`，`Cache-Control: private, max-age=3600`；CORS 只回显 Tauri 自身 origin；只接受媒体后缀且内容魔数一致 |
+| `GET /api/v1/media/chunk?root=<目录>&path=<文件名>&offset=<字节>&limit=<字节>` | 媒体分块：回执 `offset`、`length`、`totalBytes`、`mime`、`eof`、`dataBase64`；单块上限 1 MiB，供隧道与本机回环代理拆 Range |
 
-四条路由的入参都经服务端路径归一化：越界、NTFS 数据流、设备命名空间、UNC、驱动器相对路径、尾随点与空格、8.3 短名回退组合一律 403，路径不合法 400。附件目录自成一类根，不会被当成工作区或可浏览目录。
+以上路由的入参都经服务端路径归一化：越界、NTFS 数据流、设备命名空间、UNC、驱动器相对路径、尾随点与空格、8.3 短名回退组合一律 403，路径不合法 400。附件目录自成一类根，不会被当成工作区或可浏览目录。
 
 凭据管理面（只接受超管凭据，普通 Key 一律 403；只认 `Authorization` 头，不接受查询串）：
 
