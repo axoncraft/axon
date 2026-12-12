@@ -117,9 +117,17 @@ fn write_bucket(jobs: Vec<Job>) {
         .max()
         .unwrap_or(created_at_ms);
     let leases = distinct_leases(&jobs);
-    let allocate_started = Instant::now();
-    let allocated =
-        with_busy_retry(|| allocate(&store, &session_id, &host, frames, checked_at_ms, &leases));
+    /*
+     * 只计事务本身的耗时。`with_busy_retry` 的退避睡眠（40ms、80ms）不属于事务，
+     * 混进来会把「等锁重试」误报成「事务慢」，让这条指标无法归因。
+     */
+    let mut last_attempt_ms: Option<u128> = None;
+    let allocated = with_busy_retry(|| {
+        let started = Instant::now();
+        let outcome = allocate(&store, &session_id, &host, frames, checked_at_ms, &leases);
+        last_attempt_ms = Some(started.elapsed().as_millis());
+        outcome
+    });
     let (start, end) = match allocated {
         Ok(range) => range,
         Err(error) => {
@@ -128,7 +136,7 @@ fn write_bucket(jobs: Vec<Job>) {
             return;
         }
     };
-    let allocate_ms = allocate_started.elapsed().as_millis();
+    let allocate_ms = last_attempt_ms.unwrap_or_default();
     if allocate_ms >= SLOW_ALLOCATE_MS {
         axon_logger::warning(&format!(
             "事件序号分配偏慢：session={} 帧数={frames} 请求数={} 事务耗时={allocate_ms}ms 排队帧数={}",
