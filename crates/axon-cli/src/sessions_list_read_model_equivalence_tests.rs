@@ -71,6 +71,8 @@ fn seed_metrics(store: &SqliteRuntimeStore, session_id: &str, histogram_json: &s
 }
 
 /// 一条入站事实：`client` 为空时渠道回落到 `source_channel`，与读取口径一致。
+///
+/// `wake` 标记后台任务回传：这类入站不代表会话归属哪一端，用例要单独盖住。
 fn seed_inbox(
     store: &SqliteRuntimeStore,
     session_id: &str,
@@ -82,6 +84,7 @@ fn seed_inbox(
     content: &str,
     received_at_ms: i64,
     terminal_kind: Option<&str>,
+    wake: bool,
 ) {
     store
         .with_read_connection(|connection| {
@@ -89,8 +92,8 @@ fn seed_inbox(
                 .execute(
                     "INSERT INTO inbox(interaction_id,source_channel,client,source_message_id,
                      scope_json,audience_json,reply_route_json,content,session_id,received_at_ms,
-                     updated_at_ms,terminal_kind)
-                     VALUES(?1,?2,?3,?4,?5,'{}',?6,?7,?8,?9,?9,?10)",
+                     updated_at_ms,terminal_kind,wake)
+                     VALUES(?1,?2,?3,?4,?5,'{}',?6,?7,?8,?9,?9,?10,?11)",
                     params![
                         interaction_id,
                         source_channel,
@@ -101,7 +104,8 @@ fn seed_inbox(
                         content,
                         session_id,
                         received_at_ms,
-                        terminal_kind
+                        terminal_kind,
+                        i64::from(wake)
                     ],
                 )
                 .map(|_| ())
@@ -132,7 +136,10 @@ fn seed_work_item(
         .expect("写入工作项");
 }
 
-/// 改造前的清单投影：一条 SQL 里七个逐会话相关子查询，保留原文作为等价基准。
+/// 独立基准投影：结构与改造前同源，首条渠道与去向按「非唤醒优先」取值。
+///
+/// 与读模型的差别只剩写法：基准在一条 SQL 里逐个会话点查，读模型把同类事实合并到
+/// 一次聚合。两边必须给出同样的投影，否则说明口径已经漂移。
 fn legacy_rows(store: &SqliteRuntimeStore) -> Vec<Value> {
     store
         .with_read_connection(|connection| {
@@ -148,8 +155,16 @@ fn legacy_rows(store: &SqliteRuntimeStore) -> Vec<Value> {
                          ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1),
                         COALESCE((SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
                                   FROM inbox AS i WHERE i.session_id = s.session_id
+                                    AND COALESCE(i.wake, 0) = 0
+                                  ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
+                                 (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
+                                  FROM inbox AS i WHERE i.session_id = s.session_id
                                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1), ''),
                         COALESCE((SELECT json_extract(i.reply_route_json, '$.destination')
+                                  FROM inbox AS i WHERE i.session_id = s.session_id
+                                    AND COALESCE(i.wake, 0) = 0
+                                  ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
+                                 (SELECT json_extract(i.reply_route_json, '$.destination')
                                   FROM inbox AS i WHERE i.session_id = s.session_id
                                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1), ''),
                         COALESCE((SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
@@ -269,6 +284,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "  第一条标题\n第二行",
         10,
         None,
+        false,
     );
     seed_inbox(
         &store,
@@ -281,6 +297,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "更晚的一条",
         20,
         None,
+        false,
     );
     seed_inbox(
         &store,
@@ -293,6 +310,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "从作用域回落工作区",
         30,
         None,
+        false,
     );
     seed_inbox(
         &store,
@@ -305,6 +323,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "在跑的那一轮",
         40,
         None,
+        false,
     );
     seed_inbox(
         &store,
@@ -317,6 +336,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "更晚一条带客户端的入站",
         50,
         None,
+        false,
     );
     seed_work_item(
         &store,
@@ -355,6 +375,7 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         "派发轮",
         41,
         Some("understood"),
+        false,
     );
     seed_work_item(
         &store,
@@ -363,6 +384,72 @@ fn read_model_matches_the_legacy_single_statement_projection() {
         Some("inbox-dispatch"),
         "turn",
         "queued",
+    );
+
+    // 首条是后台任务回传：渠道要跳过唤醒，取最早那条用户入站。
+    seed_session(&store, "session-woken", None, "private", None, 0, 0, 600);
+    seed_inbox(
+        &store,
+        "session-woken",
+        "inbox-woken-1",
+        "cron",
+        "desktop",
+        "{}",
+        "{\"destination\":\"window-cron\"}",
+        "定时任务回传",
+        60,
+        None,
+        true,
+    );
+    seed_inbox(
+        &store,
+        "session-woken",
+        "inbox-woken-2",
+        "app",
+        "desktop",
+        "{}",
+        "{\"destination\":\"window-app\"}",
+        "用户在 App 里接着说",
+        70,
+        None,
+        false,
+    );
+    // 整条会话都是回传：没有用户入站，渠道回落到最早那条，仍然算 Cron。
+    seed_session(
+        &store,
+        "session-pure-cron",
+        None,
+        "private",
+        None,
+        0,
+        0,
+        500,
+    );
+    seed_inbox(
+        &store,
+        "session-pure-cron",
+        "inbox-pure-1",
+        "cron",
+        "desktop",
+        "{}",
+        "{}",
+        "第一条回传",
+        80,
+        None,
+        true,
+    );
+    seed_inbox(
+        &store,
+        "session-pure-cron",
+        "inbox-pure-2",
+        "cron",
+        "desktop",
+        "{}",
+        "{}",
+        "第二条回传",
+        90,
+        None,
+        true,
     );
 
     let legacy = legacy_rows(&store);
@@ -409,6 +496,23 @@ fn read_model_matches_the_legacy_single_statement_projection() {
     );
     assert_eq!(bare["channel"], "", "没有入站事实时渠道为空串");
     assert_eq!(bare["interactionCount"], 0);
+    let woken = current
+        .iter()
+        .find(|row| row["sessionId"] == "session-woken")
+        .expect("首条是唤醒的会话在清单里");
+    assert_eq!(woken["channel"], "app", "渠道跳过唤醒，取最早那条用户入站");
+    assert_eq!(
+        woken["destination"], "window-app",
+        "去向与渠道取自同一条入站"
+    );
+    let pure_cron = current
+        .iter()
+        .find(|row| row["sessionId"] == "session-pure-cron")
+        .expect("纯回传会话在清单里");
+    assert_eq!(
+        pure_cron["channel"], "cron",
+        "整条会话都是回传时仍按 Cron 归类"
+    );
 }
 
 /// 同一份大规模夹具下，新读模型与改造前语句的耗时对比（性能验收，默认不跑）。
