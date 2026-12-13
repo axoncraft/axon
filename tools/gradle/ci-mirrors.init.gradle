@@ -1,0 +1,50 @@
+// Gradle 仓库镜像改写（仅 CI 安装到 $GRADLE_USER_HOME/init.d，本地开发不受影响）。
+//
+// 动机：GitHub Actions runner 的出口 IP 会命中 Maven Central 的 429 限流，
+// 而 Android APK 构建链里 buildSrc 的 buildscript、pluginManagement、项目 repositories
+// 各自独立声明仓库，逐处手改必然留缺口（0.0.12 的 APK 构建就是这样炸在 buildSrc 上的）。
+// 这里在 settings 与 project 两个解析上下文统一把公共仓库 URL 原地改写到阿里云镜像：
+// 只改 URL、不删仓库、不改顺序，镜像缺包时行为与改写前一致。
+
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def MIRRORS = [
+    'repo.maven.apache.org/maven2'   : 'https://maven.aliyun.com/repository/public',
+    'repo1.maven.org/maven2'         : 'https://maven.aliyun.com/repository/public',
+    'plugins.gradle.org/m2'          : 'https://maven.aliyun.com/repository/gradle-plugin',
+    'dl.google.com/dl/android/maven2': 'https://maven.aliyun.com/repository/google',
+    'maven.google.com'               : 'https://maven.aliyun.com/repository/google',
+]
+
+def rewrite = { repo ->
+    if (!(repo instanceof MavenArtifactRepository)) {
+        return
+    }
+    def url = repo.url.toString()
+    for (entry in MIRRORS) {
+        if (url.contains(entry.key)) {
+            repo.url = entry.value
+            return
+        }
+    }
+}
+
+def applyTo = { handler ->
+    // handler.all 对已声明的仓库立即生效，对之后新增的仓库同样生效。
+    handler.all { repo -> rewrite(repo) }
+}
+
+gradle.settingsEvaluated { settings ->
+    applyTo(settings.pluginManagement.repositories)
+    applyTo(settings.buildscript.repositories)
+    try {
+        applyTo(settings.dependencyResolutionManagement.repositories)
+    } catch (Throwable ignored) {
+        // 未启用 dependencyResolutionManagement 的工程直接跳过
+    }
+}
+
+gradle.beforeProject { project ->
+    applyTo(project.buildscript.repositories)
+    applyTo(project.repositories)
+}

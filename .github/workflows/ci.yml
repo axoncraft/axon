@@ -477,6 +477,16 @@ jobs:
           fi
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
 
+      # runner 出口 IP 会被 Maven Central 429 限流，且 buildSrc/pluginManagement 的仓库列表各自独立，
+      # 逐处加镜像覆盖不全；用 Gradle init script 统一改写仓库 URL（详见脚本内注释）。
+      - name: 安装 Gradle 镜像 init script
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_HOME_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_HOME_DIR}/init.d"
+          cp tools/gradle/ci-mirrors.init.gradle "${GRADLE_HOME_DIR}/init.d/ci-mirrors.gradle"
+
       - name: 构建 release APK（aarch64）
         shell: bash
         env:
