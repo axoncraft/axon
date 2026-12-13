@@ -255,7 +255,10 @@ fn fresh_window_points_to_long_note_and_decision_stays_readable() {
     let session_dir = directory.path();
     let decision = "决定：长便签只给路径，细节由新窗口回读";
     let long_note = format!("{decision}\n{}", "补充细节".repeat(2_000));
-    NotesStore::write_file(session_dir, "checkpoint.md", &long_note, 1_000).expect("写入长便签");
+    // 绕过写入闸门直接落盘，构造「历史遗留的长便签」：本用例验证渲染侧只留路径、不内联正文。
+    let notes_dir = NotesStore::notes_root(session_dir);
+    std::fs::create_dir_all(&notes_dir).expect("创建便签目录");
+    std::fs::write(notes_dir.join("checkpoint.md"), &long_note).expect("写入长便签");
     let notes = SessionNotes::new(GoalAnchor::new("上下文换窗改造", Vec::new()), 1_000);
 
     let summary = notes

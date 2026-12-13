@@ -45,10 +45,20 @@ fn initialize_session(request: &RunRequest) -> PathBuf {
     let record = fixture_record(request);
     // 与生产一致：起跑时就把 active turn 登记进 thread，换窗靠它定位当前轮。
     mirror_session_started(&request.config_path, &record).unwrap();
-    resolved_axon_root(&request.config_path)
+    let session_dir = resolved_axon_root(&request.config_path)
         .unwrap()
         .join("sessions")
-        .join(&request.session_id)
+        .join(&request.session_id);
+    // 换窗门禁要求当前窗口已写入合规 checkpoint.md；各用例默认具备这一前置条件，
+    // 需要验证「缺便签 / 超预算被拒」的用例自行删除或覆盖它。
+    SessionNotesRuntime::write_note_file(
+        &session_dir,
+        "checkpoint.md",
+        "# Task State\n- 测试前置：已记录当前阶段",
+        1,
+    )
+    .unwrap();
+    session_dir
 }
 
 fn restore(request: &RunRequest) -> Result<Vec<AgentModelMessage>, String> {
@@ -446,7 +456,13 @@ fn inline_rollover_projects_started_completed_and_context_rollover() {
 fn handoff_deferral_is_not_projected_as_failure() {
     let root = temp_workspace("inline-rollover-handoff-deferral");
     let request = request_with_rollover(root.clone());
-    initialize_session(&request);
+    let session_dir = initialize_session(&request);
+    // 本用例验证「未写入便签」的推迟语义：清掉标记，模拟模型从未交接。
+    let mut cleared = SessionNotes::load_from_session(&session_dir)
+        .unwrap()
+        .expect("会话便签必须存在");
+    cleared.last_saved_state_window_number = None;
+    cleared.save_to_session(&session_dir).unwrap();
 
     let mut events = Vec::new();
     {
@@ -529,28 +545,32 @@ fn projection_failure_rolls_back_archive_and_window_identity() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// 换窗成功必须把摘要来源记回便签，后续窗口才能判断摘要是否为模型原话。
+/// 本窗口没写过便签时换窗必须被门禁拒绝：不能静默退回投影。
 #[test]
-fn successful_rollover_records_projected_checkpoint_source() {
-    let root = temp_workspace("inline-rollover-source-projection");
+fn rollover_without_window_state_save_is_refused_by_gate() {
+    let root = temp_workspace("inline-rollover-gate-missing-checkpoint");
     let request = request_with_rollover(root.clone());
     let session_dir = initialize_session(&request);
-    SessionNotesRuntime::write_note_file(&session_dir, "progress.md", "已验证事实", 1).unwrap();
+    // 门禁只认「本窗口写过便签」这个标记：清掉标记，模拟模型从未交接。
+    let mut cleared = SessionNotes::load_from_session(&session_dir)
+        .unwrap()
+        .expect("会话便签必须存在");
+    cleared.last_saved_state_window_number = None;
+    cleared.save_to_session(&session_dir).unwrap();
 
-    run_rollover_with_progress(&request, None).unwrap();
+    let mut rollover = InlineWindowRollover::new(&request, None);
+    let error = rollover
+        .validate_memory_handoff(WindowRolloverValidationMode::Automatic)
+        .expect_err("缺少 checkpoint.md 时门禁必须拒绝换窗");
+    assert!(format!("{error:?}").contains("checkpoint.md"), "{error:?}");
 
     let notes = SessionNotes::load_from_session(&session_dir)
         .unwrap()
         .expect("换窗后便签必须仍在");
+    assert_eq!(notes.window_number, 1, "门禁拒绝时不得推进窗口");
     assert_eq!(
-        notes.checkpoint_source,
-        Some(CheckpointSource::Projection),
-        "没有 checkpoint.md 时必须记录为投影来源"
-    );
-    assert_eq!(
-        notes.checkpoint_window_number,
-        Some(1),
-        "摘要对应的应是换窗前的窗口号"
+        notes.checkpoint_source, None,
+        "门禁拒绝时不得记入任何摘要来源"
     );
     std::fs::remove_dir_all(root).unwrap();
 }

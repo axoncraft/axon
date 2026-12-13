@@ -11,7 +11,7 @@ use axon_domain::{AxonError, AxonResult};
 use crate::session_notes::{CheckpointSource, SessionNotes};
 use crate::session_notes_store::{
     NotesFileEntry, NotesFileOrder, NotesFileOrderBy, NotesFileReceipt, NotesReadReceipt,
-    NotesSearchReceipt, NotesStore,
+    NotesSearchReceipt, NotesStore, normalize_note_path,
 };
 use crate::window_rollover::WINDOW_ROLLOVER_LOCK_FILE_NAME;
 
@@ -28,8 +28,9 @@ impl SessionNotesRuntime {
         now_ms: i64,
     ) -> AxonResult<NotesFileReceipt> {
         with_session_notes_lock(session_dir, || {
+            let normalized = normalize_note_path(path)?;
             let receipt = NotesStore::write_file(session_dir, path, text, now_ms)?;
-            mark_state_saved(session_dir, now_ms)?;
+            mark_state_saved(session_dir, now_ms, is_checkpoint_note(&normalized))?;
             Ok(receipt)
         })
     }
@@ -42,8 +43,9 @@ impl SessionNotesRuntime {
         now_ms: i64,
     ) -> AxonResult<NotesFileReceipt> {
         with_session_notes_lock(session_dir, || {
+            let normalized = normalize_note_path(path)?;
             let receipt = NotesStore::append_to_file(session_dir, path, text, now_ms)?;
-            mark_state_saved(session_dir, now_ms)?;
+            mark_state_saved(session_dir, now_ms, is_checkpoint_note(&normalized))?;
             Ok(receipt)
         })
     }
@@ -165,18 +167,28 @@ fn ensure_notes_window_saved(notes: &SessionNotes, window_number: u64) -> AxonRe
         return Ok(());
     }
     Err(AxonError::runtime_failure(format!(
-        "窗口 #{window_number} 尚未成功写入任务便签，拒绝换窗"
+        "窗口 #{window_number} 尚未写入 checkpoint.md 交接便签，拒绝换窗"
     )))
 }
 
-fn mark_state_saved(session_dir: &Path, now_ms: i64) -> AxonResult<()> {
+/// 只有交接载体 `checkpoint.md` 被写入才算「本窗口已保存状态」。
+///
+/// 写其它便签只推进 revision：否则上一窗口留下的 checkpoint.md 会被当成新交接，
+/// 换窗门禁放行后新窗口读到的仍是上一阶段的内容。
+fn mark_state_saved(session_dir: &Path, now_ms: i64, checkpoint_written: bool) -> AxonResult<()> {
     let mut notes = SessionNotes::load_from_session(session_dir)?
         .unwrap_or_else(|| SessionNotes::new(Default::default(), now_ms));
-    notes.last_saved_state_window_number = Some(notes.window_number);
+    if checkpoint_written {
+        notes.last_saved_state_window_number = Some(notes.window_number);
+    }
     notes.revision = notes.revision.saturating_add(1);
     notes.updated_at_ms = now_ms;
     notes.save_to_session(session_dir)?;
     Ok(())
+}
+
+fn is_checkpoint_note(normalized_path: &str) -> bool {
+    normalized_path == crate::session_notes::SESSION_NOTES_CHECKPOINT_NOTE_PATH
 }
 
 pub(crate) fn with_session_notes_lock<T>(
@@ -221,6 +233,54 @@ mod tests {
         assert!(
             SessionNotesRuntime::ensure_state_saved_for_window(&session_dir, 2).is_err(),
             "新窗口必须重新写入便签"
+        );
+        let _ = std::fs::remove_dir_all(session_dir);
+    }
+
+    /// 写入侧必须拦住超预算的 checkpoint.md，不能留到换窗时才暴露。
+    #[test]
+    fn oversized_checkpoint_note_is_rejected_on_write() {
+        let session_dir = axon_test_support::test_temp_root()
+            .join(format!("axon_notes_budget_write_{}", std::process::id()));
+        let notes = SessionNotes::new(Default::default(), 1);
+        notes
+            .save_to_session(&session_dir)
+            .expect("initialize notes");
+        let oversized = "a".repeat(crate::session_notes::SESSION_NOTES_CHECKPOINT_MAX_BYTES + 1);
+
+        let error =
+            SessionNotesRuntime::write_note_file(&session_dir, "checkpoint.md", &oversized, 2)
+                .expect_err("超预算 checkpoint 必须拒绝写入");
+        assert!(format!("{error:?}").contains("checkpoint.md"), "{error:?}");
+
+        // 普通便签不受交接预算约束，仍按单文件 1MB 上限。
+        SessionNotesRuntime::write_note_file(&session_dir, "progress.md", &oversized, 3)
+            .expect("非交接便签仍可写入");
+        let _ = std::fs::remove_dir_all(session_dir);
+    }
+
+    /// 只有更新 checkpoint.md 才算「本窗口已保存状态」：写其它便签不能顶替交接。
+    #[test]
+    fn progress_note_write_does_not_satisfy_window_state_gate() {
+        let session_dir = axon_test_support::test_temp_root()
+            .join(format!("axon_notes_detail_gate_{}", std::process::id()));
+        let notes = SessionNotes::new(Default::default(), 1);
+        notes
+            .save_to_session(&session_dir)
+            .expect("initialize notes");
+
+        SessionNotesRuntime::write_note_file(&session_dir, "progress.md", "细节", 2)
+            .expect("write progress note");
+        assert!(
+            SessionNotesRuntime::ensure_state_saved_for_window(&session_dir, 1).is_err(),
+            "只写细节便签不算本窗口已保存状态"
+        );
+
+        SessionNotesRuntime::write_note_file(&session_dir, "checkpoint.md", "# Task State", 3)
+            .expect("write checkpoint note");
+        assert!(
+            SessionNotesRuntime::ensure_state_saved_for_window(&session_dir, 1).is_ok(),
+            "更新交接载体后门禁必须放行"
         );
         let _ = std::fs::remove_dir_all(session_dir);
     }

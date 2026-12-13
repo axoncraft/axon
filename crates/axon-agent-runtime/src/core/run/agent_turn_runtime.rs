@@ -33,7 +33,7 @@ use tool_failure_loop_guard::ToolLoopGuard;
 pub use types::{
     AgentTurnIterationReport, AgentTurnRuntimeReport, AgentTurnSteerSource, AgentTurnToolDecision,
 };
-use types::{pre_final_guard_note, provider_generated_prefix_len};
+use types::{checkpoint_refresh_note, pre_final_guard_note, provider_generated_prefix_len};
 
 mod turn_id_serde {
     use axon_domain::TurnId;
@@ -119,6 +119,10 @@ impl AgentTurnRuntime {
         // 守卫的独立去重标记：与预算提醒的 `reminder_emitted` 无关，
         // 共享标记会让其中一方被另一方静默吞掉（设计 §6.3）。
         let mut pre_final_guard_emitted = false;
+
+        // 空闲压缩换窗前必须先让模型刷新一次交接便签：本 turn 只强制一轮，
+        // 模型写完（或写失败）后下一轮才真正执行换窗，避免反复追加回合。
+        let mut checkpoint_refresh_forced = false;
         // 连续空转轮计数：只有「既不收口也不产出动作」的轮次才累加，任何一次真正推进
         // （工具执行、运行中追加被注入）都归零，因此长任务不会因为轮数多而被误判。
         let mut idle_continue_rounds = 0_u32;
@@ -468,19 +472,49 @@ impl AgentTurnRuntime {
                         .runtime
                         .post_turn_should_compact(current_context_tokens)
                 {
+                    // 空闲压缩换窗前必须先把便签刷新一遍：不做任何内容检测，只用一轮
+                    // 专用回合保证交接内容反映当前阶段，下一轮再真正执行换窗。
+                    if !checkpoint_refresh_forced {
+                        checkpoint_refresh_forced = true;
+                        if !content.trim().is_empty() {
+                            messages
+                                .make_mut()
+                                .push(AgentModelMessage::text("assistant", content.clone()));
+                        }
+                        messages.make_mut().push(AgentModelMessage::runtime_note(
+                            AgentRuntimeNoteKind::CheckpointRefresh,
+                            checkpoint_refresh_note(),
+                        ));
+                        provider_accounted_message_count =
+                            current_context_tokens.map(|_| messages.len());
+                        turn_events.push(
+                            AgentTurnEvent::new(
+                                turn_id,
+                                AgentTurnEventKind::Completed,
+                                "post-turn compaction forced a checkpoint refresh",
+                            )
+                            .with_phase("checkpoint-refresh"),
+                        );
+                        turn_reports.push(AgentTurnIterationReport {
+                            turn_id,
+                            transport_report: report,
+                        });
+                        if let Some(source) = steer_source {
+                            source.reopen();
+                        }
+                        continue;
+                    }
                     let mut idle_history = messages.clone();
                     if !content.trim().is_empty() {
                         idle_history.push(AgentModelMessage::text("assistant", content.clone()));
                     }
-                    if matches!(
-                        active.maybe_compress_requested(
-                            &mut idle_history,
-                            current_context_tokens,
-                            turn_id,
-                            &mut turn_events,
-                        ),
-                        CompressionOutcome::Compressed
-                    ) {
+                    let outcome = active.maybe_compress_requested(
+                        &mut idle_history,
+                        current_context_tokens,
+                        turn_id,
+                        &mut turn_events,
+                    );
+                    if let CompressionOutcome::Compressed = outcome {
                         publish_active_window_best_effort(active, &mut idle_history);
                     }
                 }

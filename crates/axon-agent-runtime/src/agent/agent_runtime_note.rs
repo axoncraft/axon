@@ -66,6 +66,12 @@ pub enum AgentRuntimeNoteKind {
     /// 冻结是为了让 provider 侧前缀缓存不在会话中途作废；这条 note 只负责把「改了为什么
     /// 没生效」讲清楚，不参与任何判定。
     PrefixFrozen,
+    /// 换窗前必须更新便签：空闲压缩触发的换窗会先追加一轮专用回合，
+    /// 让模型把 `checkpoint.md` 刷新成当前阶段，再真正换窗。
+    ///
+    /// 与 `PayloadBudgetGate` 分开：后者说「预算快满了，收尾换窗」，
+    /// 本类型说「换窗流程要求先刷新交接便签」。
+    CheckpointRefresh,
 }
 
 impl AgentRuntimeNoteKind {
@@ -87,6 +93,7 @@ impl AgentRuntimeNoteKind {
             Self::AgentMailbox => "agent-mailbox",
             Self::McpServerDegraded => "mcp-server-degraded",
             Self::PrefixFrozen => "prefix-frozen",
+            Self::CheckpointRefresh => "checkpoint-refresh",
         }
     }
 }

@@ -304,11 +304,11 @@ fn over_budget_checkpoint_note_falls_back_to_projection() {
     let over_budget_bytes =
         usize::try_from(SESSION_NOTES_CHECKPOINT_MAX_TOKENS).expect("预算必须可转换") * 5;
     let oversized = "x".repeat(over_budget_bytes);
-    NotesStore::write_file(
-        session_dir,
-        SESSION_NOTES_CHECKPOINT_NOTE_PATH,
+    // 写入闸门会拒绝超预算的 checkpoint.md；这里直接落盘，专门验证渲染侧的降级路径。
+    std::fs::create_dir_all(NotesStore::notes_root(session_dir)).expect("创建便签目录");
+    std::fs::write(
+        NotesStore::notes_root(session_dir).join(SESSION_NOTES_CHECKPOINT_NOTE_PATH),
         &oversized,
-        6_001,
     )
     .expect("写入超预算摘要");
 
@@ -365,7 +365,13 @@ fn session_notes_references_long_notes_instead_of_inlining_body() {
     let notes = SessionNotes::new(GoalAnchor::new("长便签目标", Vec::new()), 7_000);
     // 24_000 字符（约 72 KiB）超过 32 KiB 字节硬上限，必然回落投影。
     let long_body = "长便签正文".repeat(4_000);
-    NotesStore::write_file(session_dir, "checkpoint.md", &long_body, 7_001).expect("写入长便签");
+    // 绕过写入闸门直接落盘：验证渲染侧对超大历史便签的降级处理。
+    std::fs::create_dir_all(NotesStore::notes_root(session_dir)).expect("创建便签目录");
+    std::fs::write(
+        NotesStore::notes_root(session_dir).join("checkpoint.md"),
+        &long_body,
+    )
+    .expect("写入长便签");
 
     let summary = notes
         .try_render_canonical_summary(session_dir, &[])

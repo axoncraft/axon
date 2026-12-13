@@ -359,7 +359,7 @@ fn checkpoint_note_fits_budget(note: &str) -> bool {
 }
 
 /// 校验交接摘要的总预算；超限 fail-closed，不截断内容。
-fn validate_checkpoint_budget(summary: &str) -> AxonResult<()> {
+pub(crate) fn validate_checkpoint_budget(summary: &str) -> AxonResult<()> {
     let summary_tokens = estimated_text_tokens(summary);
     if summary_tokens <= SESSION_NOTES_CHECKPOINT_MAX_TOKENS
         && summary.len() <= SESSION_NOTES_CHECKPOINT_MAX_BYTES

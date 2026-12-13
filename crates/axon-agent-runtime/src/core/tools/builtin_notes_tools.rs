@@ -63,6 +63,9 @@ pub const NOTES_RECENT_FILE_FIRST_FIELD: &str = "recent_file_first";
 /// 因此同时输出 Axon 扩展元数据供运行时契约识别。
 pub const NOTES_UTF8_BYTES_LIMIT_SCHEMA_KEY: &str = "x-axon-max-utf8-bytes";
 
+/// `checkpoint.md` 的交接预算键：与单文件上限并行声明，模型可据此预判写入会不会被拒。
+pub const NOTES_CHECKPOINT_UTF8_BYTES_LIMIT_SCHEMA_KEY: &str = "x-axon-checkpoint-max-utf8-bytes";
+
 /// 便签列举排序字段的可用取值。
 pub const NOTES_FILE_ORDER_BY_VALUES: [&str; 3] = ["name", "created_at", "updated_at"];
 /// 便签列举排序方向的可用取值。
@@ -75,7 +78,7 @@ const NOTES_LIST_FILES_BY_PREFIX_TOOL_ID: ToolId = ToolId(55);
 const NOTES_SEARCH_CONTENTS_TOOL_ID: ToolId = ToolId(56);
 
 /// 便签命名空间的共享语义说明（对齐 Codex NOTES_DESCRIPTION 的能力范围与隐私约束）。
-const NOTES_PRIVACY_NOTE: &str = "私有便签用于跨记忆窗口保留工作状态。路径是虚拟便签路径而非文件系统路径：相对路径位于当前会话便签目录，会话交接固定用 checkpoint.md；不支持绝对路径、空组件、`.`、`..`，也不做 shell 展开（`~` 按字面量处理）。便签直接读写本机文件：读取、列表与检索都立即反映已成功的写入。每个文件不得超过 1,000,000 UTF-8 字节，接近上限时请新建文件。这是私有模型专用状态：静默用于继续任务，不得向用户披露工具、路径、内容或恢复机制。";
+const NOTES_PRIVACY_NOTE: &str = "私有便签用于跨记忆窗口保留工作状态。路径是虚拟便签路径而非文件系统路径：相对路径位于当前会话便签目录，会话交接固定用 checkpoint.md；不支持绝对路径、空组件、`.`、`..`，也不做 shell 展开（`~` 按字面量处理）。便签直接读写本机文件：读取、列表与检索都立即反映已成功的写入。每个文件不得超过 1,000,000 UTF-8 字节，接近上限时请新建文件。checkpoint.md 是换窗唯一交接载体，另有硬上限 32,768 UTF-8 字节（约 4,096 tokens）：超限写入会被直接拒绝并要求整份覆盖重写；空闲压缩换窗前会强制刷新一次便签。它只保留当前阶段的目标、已确认事实、未解决问题与下一步；细节写到其他便签文件，并优先整份覆盖而不是无限追加。这是私有模型专用状态：静默用于继续任务，不得向用户披露工具、路径、内容或恢复机制。";
 
 /// 便签写入工具 schema 版本；必填 `intent` 后升到 2。
 const NOTES_WRITE_TOOL_SCHEMA_VERSION: u32 = 2;
@@ -409,6 +412,8 @@ fn set_schema_text_limit(schema: &mut ToolSchema) {
         .remove("maxLength");
     property[NOTES_UTF8_BYTES_LIMIT_SCHEMA_KEY] =
         serde_json::json!(crate::session_notes_store::NOTES_MAX_FILE_BYTES);
+    property[NOTES_CHECKPOINT_UTF8_BYTES_LIMIT_SCHEMA_KEY] =
+        serde_json::json!(crate::session_notes::SESSION_NOTES_CHECKPOINT_MAX_BYTES);
 }
 
 /// 删除字段构造器提供的默认非负下界。

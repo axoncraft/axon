@@ -590,16 +590,15 @@ impl WindowRolloverRuntime<'_> {
             /*
              * 门禁拒绝是可自愈的推迟，不是失败：模型会在同一轮按 fallback 提示补写便签，
              * 随后重试换窗就成功了。因此这里不产生任何用户可见的失败事实，只让事务按
-             * 「推迟」收尾（清状态、不发布），并计入自动换窗退避，避免同一读数每一步重试。
+             * 「推迟」收尾（清状态、不发布）。
+             *
+             * 刻意不计入自动换窗退避：退避按连续失败次数抬高重试门槛、并夹到 context_window，
+             * 而门禁拒绝会一直持续到便签写完；计进去可能把自动换窗永久钉死。
              */
             self.rollover.note_deferral();
             self.rollover.abort();
             // 未保存时保留历史和修复提示，但不得继续发送原窗口。
             self.runtime.emit_fallback(messages);
-            if validation_mode == WindowRolloverValidationMode::Automatic {
-                self.runtime
-                    .note_auto_rollover_failure(current_context_tokens.unwrap_or_default());
-            }
             return CompressionOutcome::Prompted;
         }
         // 门禁通过后才捕获 FreshWindow 装配上下文，失败路径不复制历史。

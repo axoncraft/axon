@@ -87,6 +87,18 @@ pub(super) fn pre_final_guard_note(pending_jobs: usize) -> String {
     )
 }
 
+/// 换窗前的便签刷新提醒：空闲压缩必须先更新交接便签，再换窗。
+///
+/// 此时模型已经给出最终答复、turn 即将收口；追加这一轮的唯一目的，
+/// 就是把 `checkpoint.md` 刷新成当前阶段的内容，随后再执行换窗。
+pub(super) fn checkpoint_refresh_note() -> String {
+    "空闲压缩即将换窗，但换窗前必须先更新交接便签。\
+这一轮只做一件事：调用 builtin.notes_write_file 整份覆盖写入 checkpoint.md，\
+只保留当前目标、已确认事实（含可回查的文件路径、行号与 ID）、未解决问题与下一步；\
+细节拆到其他便签文件。不要在这里继续任务，也不要给用户重复答复。"
+        .to_owned()
+}
+
 pub(super) fn provider_generated_prefix_len(messages: &[AgentModelMessage]) -> usize {
     messages
         .iter()

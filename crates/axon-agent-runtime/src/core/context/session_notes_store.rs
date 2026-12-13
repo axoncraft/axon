@@ -139,6 +139,7 @@ impl NotesStore {
     ) -> AxonResult<NotesFileReceipt> {
         let path = normalize_note_path(path)?;
         ensure_within_limit(text.len())?;
+        ensure_checkpoint_within_budget(&path, text.as_bytes())?;
         let target = resolve_note_path(session_dir, &path)?;
         write_file_replacing(&target, text.as_bytes(), "私有便签")?;
         let file = entry_for_path(session_dir, &path, now_ms)?;
@@ -170,6 +171,7 @@ impl NotesStore {
         ensure_within_limit(total_bytes)?;
         let mut combined = existing;
         combined.extend_from_slice(text.as_bytes());
+        ensure_checkpoint_within_budget(&path, &combined)?;
         write_file_replacing(&target, &combined, "私有便签")?;
         let file = entry_for_path(session_dir, &path, now_ms)?;
         Ok(NotesFileReceipt {
@@ -615,4 +617,22 @@ fn system_time_to_ms(time: SystemTime) -> i64 {
         Ok(duration) => i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
         Err(error) => -i64::try_from(error.duration().as_millis()).unwrap_or(i64::MAX),
     }
+}
+
+/// 换窗唯一交接载体的写入闸门：超预算就拒绝，并要求整份覆盖重写。
+///
+/// `checkpoint.md` 在换窗时若超预算会被整份弃用、退回投影，交接等于失败；
+/// 所以在写入侧就拦住，把问题暴露在模型还来得及改的时候。
+fn ensure_checkpoint_within_budget(path: &str, bytes: &[u8]) -> AxonResult<()> {
+    if path != crate::session_notes::SESSION_NOTES_CHECKPOINT_NOTE_PATH {
+        return Ok(());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        AxonError::runtime_failure(format!("checkpoint.md 必须是 UTF-8 文本：{error}"))
+    })?;
+    crate::session_notes::validate_checkpoint_budget(text).map_err(|error| {
+        AxonError::runtime_failure(format!(
+            "checkpoint.md 是换窗唯一交接载体，本次写入被拒绝：{error:?}。请改用 builtin.notes_write_file 整份覆盖重写，只保留当前阶段必需的目标、已确认事实、未解决问题与下一步；细节拆到其他便签文件。"
+        ))
+    })
 }
