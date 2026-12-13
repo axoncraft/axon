@@ -98,7 +98,11 @@ fn seed_inbox(
                         interaction_id,
                         source_channel,
                         client,
-                        format!("msg-{interaction_id}"),
+                        if wake {
+                            format!("cron-wake:{interaction_id}")
+                        } else {
+                            format!("msg-{interaction_id}")
+                        },
                         scope_json,
                         reply_route_json,
                         content,
@@ -155,14 +159,16 @@ fn legacy_rows(store: &SqliteRuntimeStore) -> Vec<Value> {
                          ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1),
                         COALESCE((SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
                                   FROM inbox AS i WHERE i.session_id = s.session_id
-                                    AND COALESCE(i.wake, 0) = 0
+                                    AND i.source_message_id NOT LIKE 'cron-wake:%'
+                                    AND i.source_message_id NOT LIKE 'shell-job-wake:%'
                                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
                                  (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
                                   FROM inbox AS i WHERE i.session_id = s.session_id
                                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1), ''),
                         COALESCE((SELECT json_extract(i.reply_route_json, '$.destination')
                                   FROM inbox AS i WHERE i.session_id = s.session_id
-                                    AND COALESCE(i.wake, 0) = 0
+                                    AND i.source_message_id NOT LIKE 'cron-wake:%'
+                                    AND i.source_message_id NOT LIKE 'shell-job-wake:%'
                                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
                                  (SELECT json_extract(i.reply_route_json, '$.destination')
                                   FROM inbox AS i WHERE i.session_id = s.session_id

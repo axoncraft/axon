@@ -189,10 +189,13 @@ fn read_session_base(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<
 /// 首末行的排序键与原相关子查询完全一致（时间相同时按交互标识升序或降序），因此取到的
 /// 仍是同两条记录；正文只在首条那一行读取，不参与任何计数扫描。
 ///
-/// 首条渠道与去向跳过唤醒类入站（`inbox.wake`）：唤醒是后台任务把结果送回会话，
-/// 不代表这条会话归属于后台。整个会话全是唤醒时，才回落到最早那条的渠道，纯任务
-/// 会话因此仍然显示为 Cron。两段子查询都保持 (session_id, received_at_ms,
-/// interaction_id) 的索引顺序点查，不改排序键，避免退化成整段入站物化排序。
+/// 首条渠道与去向跳过系统派生的唤醒回合：`source_message_id` 以 `cron-wake:` 或
+/// `shell-job-wake:` 开头（与 axon-domain 的 CRON_WAKE_SOURCE_PREFIX /
+/// SHELL_JOB_WAKE_SOURCE_PREFIX 同源）。唤醒是后台把结果送回会话，不代表会话归属
+/// 后台；`inbox.wake` 标的是「这一轮要唤醒会话」，几乎所有用户输入都为真，不能拿它
+/// 判归属。整个会话全是唤醒时，才回落到最早那条，纯任务会话仍显示为 Cron。两段
+/// 子查询都保持 (session_id, received_at_ms, interaction_id) 索引顺序点查，不改排序
+/// 键，避免退化成整段入站物化排序。
 ///
 /// 在跑轮次是这里唯一被批量化的部分：它原先按会话把 `inbox` 分区扫一遍再逐行回表
 /// `work_items`，成本等于该会话的消息数。这里改成一次聚合，由
@@ -229,7 +232,8 @@ fn read_inbox_facts(
                COALESCE(
                    (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
                        FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
-                         AND COALESCE(i.wake, 0) = 0
+                         AND i.source_message_id NOT LIKE 'cron-wake:%'
+                         AND i.source_message_id NOT LIKE 'shell-job-wake:%'
                       ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
                    (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
                        FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
@@ -237,7 +241,8 @@ fn read_inbox_facts(
                COALESCE(
                    (SELECT json_extract(i.reply_route_json, '$.destination')
                        FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
-                         AND COALESCE(i.wake, 0) = 0
+                         AND i.source_message_id NOT LIKE 'cron-wake:%'
+                         AND i.source_message_id NOT LIKE 'shell-job-wake:%'
                       ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
                    (SELECT json_extract(i.reply_route_json, '$.destination')
                        FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
