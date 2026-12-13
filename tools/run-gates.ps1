@@ -177,6 +177,9 @@ function Invoke-Gate([string]$name, [scriptblock]$action) {
     $started = Get-Date
     $code = 0
     try {
+        # 跳过分支只写一行日志就 return，若不先清零，会把上一条门禁的退出码
+        # 当成自己的结果（实测 UI 门禁因此被记成 FAIL(-1)）。
+        $global:LASTEXITCODE = 0
         & $action
         if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
     } catch {
