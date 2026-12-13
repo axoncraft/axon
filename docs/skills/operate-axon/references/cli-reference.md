@@ -87,6 +87,78 @@ axon package [--target <triple>] [--binary <path>] [--output-dir <dir>] [--archi
 axon upgrade [--manifest-url <url>] [--download] [--apply] [--rollback] [--output-dir <dir>] [--asset <name>] [--format text|json]
 ```
 
+### 按场景选命令
+
+先按现象选一条只读检查；结果指向明确子系统后，再进入该子系统的 `--help` 和专题文档。尖括号中的值是占位符，替换成当前环境实际值后再执行。
+
+| 你要做什么 | 先运行 | 接下来检查什么 |
+|---|---|---|
+| 新机器初始化或配置文件校验失败 | `axon --version` → `axon config path` → `axon config validate` | 查看校验错误提到的配置键，再查 `axon config get <key>`；写入只在用户要求后执行。 |
+| 不确定某个配置键能否设置、当前值是什么 | `axon config keys` → `axon config get <key>` | 用 `axon config set --help` 确认写法；修改后运行 `axon config validate`。 |
+| 找不到想用的 Skill | `axon skills` → `axon skills --summary` → `axon skills --format json` | 看 `loadErrors` 是否非零；JSON 输出包含加载错误和 Skill 来源，再检查对应 `SKILL.md`。 |
+| MCP 工具不可用或连接状态不清 | `axon mcp list` → `axon mcp get <server-id>` | OAuth server 再读 `axon mcp login --help`；登录、退出、增删配置均会改变状态。 |
+| 模型名称或 Provider 不确定 | `axon providers` → `axon models` | 按需 `axon models --provider <provider>`；只有出现连接错误时再运行 `axon providers test <provider>`。 |
+| Agent 请求失败 | `axon auth status` → `axon providers` → `axon doctor --check provider` | 确认认证状态后，按失败 Provider 定向测试；不要把密钥写进命令行或输出。 |
+| 单轮任务需要脚本读取结果 | `axon run --format json "<任务描述>"` | 逐行读取 JSONL，直到 `run_completed` 或 `run_failed`；不要在收到首个事件时就判成功。 |
+| 继续最近会话或指定会话 | `axon sessions list` → `axon run --continue "<后续要求>"` | 或用 `axon run --session <id> "<后续要求>"`；ID 从 `sessions list` 取得，错误 ID 会失败而不会新建。 |
+| 查找某次运行失败原因 | `axon sessions list` → `axon sessions show <SESSION_ID>` → `axon sessions read <SESSION_ID>` | 用 `axon sessions doctor --help` 查看流诊断参数；只有用户要求恢复、分叉或删除时才运行写操作。 |
+| Memory 搜索为空或索引可疑 | `axon memory stats` → `axon memory doctor` → `axon memory search "<查询>"` | 先分清 store 状态、漂移检查与召回结果；不要用删除或重建数据来绕过异常。 |
+| Daemon 显示运行但任务卡住 | `axon daemon status` → `axon daemon health` → `axon doctor --check daemon` | 重点看 lease 与执行积压；`status` 只回答是否注册/运行，不代表 Worker 健康。重启前先检查影响中的任务并取得授权。 |
+| Cron 是否已配置、是否暂停 | `axon cron list` | 修改前运行对应 `axon cron <create|update|pause|resume|remove> --help`；`run` / `tick` 会触发任务执行。 |
+| 创建 Agent / 脚本定时巡检并唤醒会话 | `axon cron list` → `axon cron create --help` | 两类任务、切换类型与 `--wake` 示例见 [运行操作](operations.md#创建-agent-型与脚本型任务)。 |
+| 跨会话交流或外部脚本报告结果 | `axon sessions list` → `axon notify send --help` | 区分被动通知、`--wake` 与 `run --session`，见 [跨会话交流与外部脚本回报](operations.md#跨会话交流与外部脚本回报)。 |
+| 快速定位某命令参数 | `axon <command> --help` 或 `axon <command> <subcommand> --help` | 以当前已安装版本帮助为准；本页命令示例不是替代帮助的完整参数表。 |
+
+### 示例：确认 Skills 加载状态
+
+```text
+axon skills
+axon skills --summary
+axon skills --format json
+```
+
+适用场景：Agent 没有选中预期 Skill、Skill 被忽略或怀疑 frontmatter 无效。先看摘要中的加载错误数；需要定位问题时再查 JSON 中对应错误，不要仅凭总数推断某个 Skill 已成功加载。
+
+### 示例：查配置值但不暴露密钥
+
+```text
+axon config path
+axon config validate
+axon config get agent.default_model
+axon auth status
+```
+
+适用场景：确认配置文件有效、当前默认模型及凭据是否已配置。`auth status` 只看凭据状态；不要用 `config show` 或日志内容把密钥复制到聊天、工单或终端记录。
+
+### 示例：自动化任务等待终态
+
+```text
+axon run --format json "检查当前工作区测试失败的原因"
+```
+
+适用场景：CI 或脚本需要判断任务最终成功或失败。输出是 JSONL；持续消费至 `run_completed` / `run_failed`，并读取终态中的失败信息，不能把进程仍在运行或首个流事件当成功。
+
+### 示例：排查模型连接
+
+```text
+axon providers
+axon models
+axon auth status
+axon doctor --check provider
+```
+
+适用场景：不知道该选哪个模型，或请求提示认证/连接错误。先确认可用 provider、模型和凭据状态；只在确需验证端点连通性时补跑 `axon providers test <provider>`。
+
+### 示例：判断 Daemon 卡住还是仍有任务
+
+```text
+axon daemon status
+axon daemon health
+axon doctor --check daemon
+```
+
+适用场景：桌面端或自动化请求长时间没有完成。`status` 不是健康检查；结合 health 与 doctor 的 lease、执行状态和积压判断。重启/停止可能中断正在执行的任务，未经授权不要执行。
+
 ## TUI 交互命令
 
 在 `axon` 交互界面内可直接执行（输入 `/` 会给出命令与参数提示）。首屏收尾行 `入口已就绪 · MCP <台数> · Skill <条数>` 里，MCP 是已连上的 server 台数（有失败时追加 `失败 <数量>`），具体是哪几台、各带哪些工具看 `/mcp`。

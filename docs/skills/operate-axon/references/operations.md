@@ -11,7 +11,7 @@ axon run --continue <prompt>
 
 - 先用 `axon run --help` 确认当前版本支持的选项。
 - 有界验证时限制 `--tool`，并用精确、单一的任务描述要求 Agent 只调用该工具一次。
-- 自动化 run 读取 JSONL 直至终态；之后用 `axon debug session read <thread-id>` 检查工具调用、回执和后续模型响应（`show|delete` 收 session_id，`read|resume` 收 thread_id，两者不可互换）。
+- 自动化 run 读取 JSONL 直至终态；之后从 `axon sessions list` 取得会话 ID，用 `axon sessions read <SESSION_ID>` 检查工具调用、回执和后续模型响应。
 
 ## 运行时工具
 
@@ -62,6 +62,106 @@ axon memory inspect <memory-id>
 - 静态前缀（系统提示、`AGENTS.md`、个人记忆、技能目录、MCP 工具表）在同一会话、同一工作区、同一上下文窗口内复用第一份启动快照：对它们的改动不在会话中途进入前缀，而在新会话或换窗后生效；MCP 工具表还可用显式刷新立即生效，入口是 TUI `/mcp` 与网关 MCP 重探（两者都会释放该配置下所有窗口的冻结）。冻结是进程内能力：Daemon 长驻进程跨轮复用同一份快照，`axon run` 每次都是新进程，因而每次运行都会重建快照、改动立刻生效。
 - 桌面记忆管理通过 Gateway `/api/v1/memory` 使用 `memoryKind`、`scope`、有界游标分页和当前作用域统计；`scope` 取值为 `all`、`personal`、`workspace` 或 `workspace:<namespace>`，实际存在的 scope 由 `/memory/scopes` 列出。`POST /memory/{memoryId}` 以 `supersedesMemoryIds` 形成修改关系，`POST /memory/{memoryId}/forget` 写入 tombstone，`DELETE /memory/{memoryId}` 执行物理删除。仓库类型（`experience`、`knowledge`、`procedure`）写入时必须提供 `workspacePath` 文件夹绝对路径，请求体可以是单条对象、数组或 `{"records": [...]}` 包装体。客户端不得提交 `userRef` 或 `namespaceRef`，回执中的 `needsRepair` 表示索引投影清理状态。
 
+### 查看、恢复与诊断会话
+
+`axon sessions` 用运行态会话 ID，先从 `axon sessions list` 取值；调试入口的 Thread ID 从 `axon debug session list` 取值。即使帮助中的位置参数仍标为 `THREAD_ID`，在 `sessions read` / `fork` 示例中也应传会话 ID，不要拿其他标识拼接或猜测。
+
+```text
+# 最近 20 条运行态会话；加 --all 包含已归档会话
+axon sessions list
+axon sessions list --limit 50 --all
+
+# 看摘要、完整详情与事件流诊断
+axon sessions show <SESSION_ID>
+axon sessions read <SESSION_ID>
+axon sessions doctor
+
+# 继续上次会话：resume 设置默认目标，run 才会追加一轮
+axon sessions resume <SESSION_ID>
+axon run --continue "继续分析上次失败的测试"
+
+# 从已有会话 fork 一条新会话；可覆盖工作目录
+axon sessions fork <SESSION_ID> --cwd <WORKDIR>
+
+# 导出摘要到文件、回放整条 resume 链
+axon sessions export <SESSION_ID> --output <FILE>
+axon sessions replay <SESSION_ID>
+```
+
+- `sessions list`：`--limit` 最大返回条数，默认 `20`；`--all` 包含归档会话。
+- `sessions resume <SESSION_ID>`：仅接受 ULID 会话 ID，设置后续 `axon run --continue` 的目标；它本身不发送新任务。`axon debug session resume` 用于 Thread ID，不能互换。
+- `sessions fork <SESSION_ID>`：来源会话 ID 必填；`--new-thread-id` 可指定新 Thread ID，省略该选项时自动生成新 Thread ID；`--cwd` 可改工作目录。
+- `sessions reset <SESSION_ID>`：保留会话和历史，只轮换运行窗口；与 `sessions delete` 不同。
+- `sessions doctor` 默认只读；只有明确要求修复时才加 `--repair`。
+- `sessions delete <SESSION_ID>` 会删除会话控制记录、入站事实、指标与事件日志，失败时整体回滚；不可逆，必须确认目标与授权。
+
+### 向会话发送与管理通知
+
+`notify` 的目标是会话，不是任意渠道或用户。先用 `axon sessions list` 取得 `SESSION_ID`。
+
+```text
+# 提交普通进度通知（默认被动，不会唤醒 Agent）
+axon notify send --session <SESSION_ID> --title "构建进度" --summary "依赖检查完成，正在运行测试" --status running --json
+
+# 提交完成通知；同 correlation-key 的通知在端侧折叠
+axon notify send --session <SESSION_ID> --title "构建完成" --summary "测试全部通过" --status success --correlation-key "build:<TASK_ID>" --expires-in 1d --json
+
+# 只有需要会话立即继续处理时才显式唤醒
+axon notify send --session <SESSION_ID> --title "需要复核" --summary "部署检查发现异常，请核对回滚条件" --status warning --wake
+
+# 查询最近通知；撤回时同时提供会话和通知 ID
+axon notify list --session <SESSION_ID> --limit 20 --json
+axon notify dismiss --session <SESSION_ID> --notification <NOTIFICATION_ID> --json
+```
+
+- `send` 必填 `--session`、`--title`、`--summary`；`--status` 可选 `info|running|success|warning|error`，默认 `info`。
+- `--icon` 支持 `tool/<名字>`、`check` / `alert` / `clock` / `info`，也支持图片 HTTPS URL 或本机绝对路径；`--task-id` 标记来源，`--correlation-key` 聚合重复通知。
+- 通知默认只展示、不启动新 Agent 回合；`--wake` 才请求唤醒下一轮。`--passive` 是显式声明默认被动语义，不可与唤醒意图混淆。
+- `--expires-in` 接受如 `30m`、`1h`、`1d` 的过期时长；`--json` 输出稳定 JSON。`list` 的 `--limit` 默认 `50`；`dismiss` 是撤回操作，须确认 `SESSION_ID` 与 `NOTIFICATION_ID`。
+
+### 跨会话交流与外部脚本回报
+
+| 意图 | 入口 | 是否启动 Agent |
+|---|---|---|
+| 会话 A 给会话 B 留进度或完成卡片 | `axon notify send --session <B_SESSION_ID> ...` | 默认不启动，只展示通知 |
+| 会话 A 请会话 B 接手复核 | `axon notify send --session <B_SESSION_ID> ... --wake` | 在 B 派生一轮系统唤醒 |
+| 给会话 B 直接追加对话任务 | `axon run --session <B_SESSION_ID> "<任务>"` | 执行一轮对话，按 JSONL 终态验收 |
+| 选择下次继续的会话 | `axon sessions resume <B_SESSION_ID>` | 不发送消息，之后再运行 `run --continue` |
+
+以下命令可放在已获授权的外部构建脚本完成分支；目标 ID 从 `sessions list` 或本轮运行上下文取得，不要写死示例 ID：
+
+```text
+# 外部脚本只报告结果，不消耗 Agent 一轮对话
+axon notify send --session <SESSION_ID> --title "构建完成" --summary "产物已生成，等待验收" --status success --task-id <TASK_ID> --json
+
+# 外部事件需要当前会话继续排查时，才加 --wake
+axon notify send --session <SESSION_ID> --title "巡检异常" --summary "健康检查失败，请读取检查日志并分析原因" --status warning --wake --json
+
+# 直接提交给另一个已有会话；不会隐式新建目标会话
+axon run --session <B_SESSION_ID> --format json "请复核上一条巡检异常并给出结论"
+```
+
+没有本机 CLI 的外部服务可使用 `POST /gateway/v1/notifications`，同样传目标 `sessionId`，`wake` 默认 `false`；同一会话复用 `notificationId` 会覆盖原通知。需要提交业务事件并跟踪处理结果时用 `POST /gateway/v1/events`，显式传 `sessionId` 指定已有会话；接口鉴权、必填字段和脚本调用见 [Gateway HTTP](gateway-http.md#通知入口)。通知受理或事件返回 `accepted` 仅表示已接收，不等于 Agent 已完成；事件按返回的 `interactionId` 查询处理结果。
+
+下面的 PowerShell 7 示例通过本 Skill 的脚本提交通知；将 `<SKILL_DIR>`、`<SESSION_ID>` 换成实际值。脚本按运行态配置解析 Gateway 地址与凭据，不把 token 写进正文：
+
+```powershell
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$body = @{
+    notificationId = "healthcheck-$now"
+    sessionId = '<SESSION_ID>'
+    source = @{ channel = 'healthcheck' }
+    title = '巡检完成'
+    summary = '健康检查通过'
+    status = 'success'
+    observedAtMs = $now
+    wake = $false
+} | ConvertTo-Json -Depth 4 -Compress
+& '<SKILL_DIR>/scripts/gateway-http.ps1' -Action raw -Method POST -Path '/gateway/v1/notifications' -Body $body
+```
+
+确认回执为 `OK:202` 且 `accepted=true`，再用 `axon notify list --session <SESSION_ID> --json` 核对；需要 Agent 继续处理时改为 `wake = $true`，不要为每次普通进度都唤醒。
+
 ## Daemon 与 Cron
 
 ```text
@@ -73,6 +173,61 @@ axon cron list
 - 运行态判据：`axon daemon status` 只回 `installed` 与 `running`；`axon daemon health` 才给出 `host.status`、`executionBacklog.pending`、`deliveries.backlog.pending` 与 `streamSubscribers`。
 - 优雅收口顺序：先 `axon daemon drain [--reason <text>]`，再用 `axon daemon health` 确认两个积压字段归零，最后才 `axon daemon stop`。`stop|restart` 先写停止请求让 Daemon 自行收口（等待窗口 15 秒），未响应才禁用并结束计划任务，Windows 上再强制结束进程树并中断在跑的任务。
 - 服务启停、创建或运行 Cron 和凭据变更都会产生状态变化。先检查目标状态和命令帮助，完成后重新读取状态或对应回执。
+
+### 创建 Agent 型与脚本型任务
+
+先 `axon cron list` 查重，再核对 `axon cron create --help` / `update --help`。两类任务都必填 `--name`、`--schedule`；以下尖括号是占位符，执行前替换为当前环境的实际值。
+
+| 参数 | 用法 |
+|---|---|
+| `--name`、`--schedule` | 任务名与计划表达式；表达式规则见下节 |
+| `--prompt` | Agent 型的非空任务提示；默认创建 Agent 型任务 |
+| `--skill` | Agent 型按需要指定的 Skill |
+| `--no-agent`、`--script` | 创建脚本型：`--no-agent` 不带值，`--script` 必须是非空脚本正文，不是脚本文件路径 |
+| `--workdir` | 执行工作目录；脚本里的相对路径以它为准 |
+| `--wake` | 完成后唤醒 `session:<SESSION_ID>`；两类任务均可使用，目标必须是已登记会话 |
+
+```text
+# Agent 型：每 30 分钟检查日志、分析异常，再唤醒指定会话跟进
+axon cron create --name "Agent 巡检" --schedule "interval:30m" --prompt "检查最近服务日志与健康状态，汇总异常和证据" --workdir <WORKDIR> --wake "session:<SESSION_ID>"
+
+# 脚本型：不调用模型，也不唤醒会话，只执行命令并记录 stdout
+axon cron create --name "脚本检查示例" --schedule "interval:30m" --no-agent --script "echo cron-ok" --workdir <WORKDIR>
+
+# 脚本型：运行已有 Python 巡检脚本，结果交给目标会话的 Agent 复核
+axon cron create --name "脚本巡检与复核" --schedule "interval:30m" --no-agent --script "python scripts/healthcheck.py" --workdir <WORKDIR> --wake "session:<SESSION_ID>"
+```
+
+- 第三个例子要求工作目录中已有 `scripts/healthcheck.py`，并确保 `python` 可执行；`--script` 中写的是调用命令，不是仅填文件名。Windows 用 PowerShell 7 执行脚本正文，Unix 用 `sh`，因此正文必须符合运行设备的 shell。
+- Agent 型会执行模型任务；脚本型不创建 Cron Agent 会话、不调用模型，stdout 作为任务结果。脚本型一旦配置 `--wake`，目标会话仍会启动 Agent 一轮并产生模型费用；不需要分析的纯自动化不要加唤醒。
+- 脚本单次执行上限 30 分钟，stdout / stderr 各保留最多 64 KiB；详细日志应由脚本自行保存，摘要写到 stdout。
+
+### 定时唤醒、改计划与切换类型
+
+```text
+# 到指定本地时间执行提示，再唤醒已有会话核验结果
+# 将 YYYY-MM-DDTHH:MM:SS 换成未来时间，不附时区后缀
+axon cron create --name "发布后复核" --schedule "once:YYYY-MM-DDTHH:MM:SS" --prompt "检查发布健康状态，读取运行结果并给出结论" --workdir <WORKDIR> --wake "session:<SESSION_ID>"
+
+axon cron update <JOB_ID> --schedule "workday:0 9 * * *"
+axon cron update <JOB_ID> --wake "session:<SESSION_ID>"
+axon cron update <JOB_ID> --clear-wake
+
+# update 与 create 不同：--no-agent 必须显式带 true 或 false
+axon cron update <JOB_ID> --no-agent true --script "python scripts/healthcheck.py"
+axon cron update <JOB_ID> --no-agent false --clear-script --prompt "分析最近巡检日志，汇总异常"
+
+axon cron pause <JOB_ID>
+axon cron resume <JOB_ID>
+axon cron run <JOB_ID>
+axon cron list
+axon cron remove <JOB_ID>
+
+axon cron holiday status
+axon cron holiday sync --year <YEAR>
+```
+
+`run` 会立即执行任务，`tick` 会推进到期扫描；`pause` / `resume` / `update` / `remove` 都改变任务状态，不要把示例整段当只读检查执行。定时巡检创建后用 `list` 核对类型、计划与 `wake`，到期后再查任务运行记录和目标会话；任务已创建不代表已执行。
 
 ### Cron 触发规则
 
@@ -150,14 +305,14 @@ weekend:0 9 * * *          周末 9 点
 判定顺序：
 
 1. 用户明确说了唤醒哪条会话，就按用户说的写。
-2. 用户没有特意指明时，唤醒当前会话，用上面三个字段拼出目标。
+2. 用户没有特意指明时，唤醒当前会话，直接用当前 `session_id` 写成 `session:<session_id>`，不拼接渠道或投递目标。
 3. 用户只要运行记录、不需要后续动作时，省略 `--wake`。
 
 其他口径：
 
 - 省略 `--wake` 时任务执行完只写运行记录，不产生任何投递。
 - 改或清空已有目标用 `axon cron update <JOB_ID> --wake <目标>` 或 `--clear-wake`；`axon cron list` 的 `wake` 列可核对当前值。
-- `session_channel` 只接受 `desktop`：这是当前唯一可唤醒的持久渠道，`session:tui:...` 等其它渠道会被拒绝。
+- 不使用 `session:tui:...` 或 `session:desktop:...` 等渠道拼接写法；会话 ID 就是目标身份。
 - 后端没有消息直投通道：需要把结果另行发到 IM 时，在任务 prompt 里直接要求执行者自己调用 `lark-cli im +messages-send --as bot --chat-id <chat_id> --text "<摘要>"` 发送，`chat_id` 由用户在创建任务时给出。
 - `axon cron tick` 与 Daemon 走同一套触发点判定：手工 tick 同步执行并回 `claimed`、`completed`、`failed`、`skipped`；Daemon 只领取与派发，回 `claimed`、`dispatched`、`skipped`、`running`，任务体在执行侧线程池推进，一个长任务不会拖住后续调度。`skipped` 就是本轮错过并顺延的任务数。
 - 前台等待 Daemon Primary Turn 有固定 10 分钟整体上限：到点按失败收口，错误文案会写明「整体等待超时」，与 provider 流空闲超时区分。任务体在执行侧继续推进，不因等待方超时而重复执行同一触发点。

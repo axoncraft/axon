@@ -1,6 +1,6 @@
 ---
 name: operate-axon
-description: 已安装 Axon 的运行时操作手册。用于配置和模型、Agent run 与 session、工具、Skill、Memory、MCP、Daemon、Cron、诊断与升级；以当前 CLI 帮助和工具回执为准。
+description: 已安装 Axon 的运行时操作手册。用于配置和模型、Agent run 与 session、跨会话通知、工具、Skill、Memory、MCP、Daemon、Cron、正文内嵌图片与音视频回复、诊断与升级；以当前 CLI 帮助和工具回执为准。
 ---
 
 # Operate Axon
@@ -97,7 +97,8 @@ description: 已安装 Axon 的运行时操作手册。用于配置和模型、A
 - 需要选择运行入口时读 [references/capabilities.md](references/capabilities.md)。
 - 需要准确拼写 CLI 命令或了解当前命令的核验方式时读 [references/cli-reference.md](references/cli-reference.md)，随后仍以该命令的 `--help` 为准。
 - 需要配置 provider、模型、MCP 或 Skill 时读 [references/configuration-extensions.md](references/configuration-extensions.md)。
-- 需要执行 Agent 任务、查看 session、使用 Memory 或运维 Daemon、Cron 时读 [references/operations.md](references/operations.md)。
+- 需要执行 Agent 任务、管理 session、跨会话交流、外部脚本通知指定会话，或配置 Agent 型与脚本型 Cron 定时唤醒巡检时读 [references/operations.md](references/operations.md)。
 - 需要通过 HTTP 接口读写运行态、提交外部事件或查询处理结果时读 [references/gateway-http.md](references/gateway-http.md)，它同时给出本 Skill 目录下 `scripts/gateway-http.ps1` 的用法。
 - 需要订阅实时事件、排查 WS 帧或驱动桌面调试桥时读 [references/gateway-websocket.md](references/gateway-websocket.md)，它同时给出 `scripts/gateway-ws.ps1` 的用法。
 - 需要启动或排查桌面工作台、用调试桥或 CDP 驱动界面时读 [references/desktop-app.md](references/desktop-app.md)。
+- 需要在助手正文中内嵌图片、音频播放器或视频播放器时读 [正文图文渲染](references/desktop-app.md#正文图文渲染)，按其中 Markdown 写法回复，不用 HTML 或附件 JSON 代替。
