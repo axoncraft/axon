@@ -61,20 +61,37 @@ pub fn advise(signals: &ExplicitSignals) -> PersonaRuleAdvice {
     let long_session = signals.consecutive_turns >= PERSONA_RULES_LONG_SESSION_TURNS;
     let late_night = signals.hour_bucket == HourBucket::LateNight;
     let failing = signals.failure_streak > 0;
+    // 只认评估器给出的确定标签：连续两轮紧张才抬档，不做任何文本推断。
+    let sustained_strain = signals.affect_sequence.len() >= 2
+        && signals
+            .affect_sequence
+            .iter()
+            .rev()
+            .take(2)
+            .all(|affect| matches!(affect.as_str(), "frustrated" | "urgent"));
 
-    let fatigue = if overdrawn || long_session || (dense && late_night) {
-        FatigueAdvice::Heavy
-    } else if dense || late_night || failing {
-        FatigueAdvice::Normal
-    } else if signals.turns_last_30min <= 1 && signals.consecutive_turns <= 2 {
-        FatigueAdvice::Light
-    } else {
-        FatigueAdvice::Normal
-    };
+    let fatigue =
+        if overdrawn || long_session || (dense && late_night) || (sustained_strain && dense) {
+            FatigueAdvice::Heavy
+        } else if dense || late_night || failing || sustained_strain {
+            FatigueAdvice::Normal
+        } else if signals.turns_last_30min <= 1 && signals.consecutive_turns <= 2 {
+            FatigueAdvice::Light
+        } else {
+            FatigueAdvice::Normal
+        };
 
     PersonaRuleAdvice {
         fatigue,
-        cause: cause_text(signals, dense, overdrawn, long_session, late_night, failing),
+        cause: cause_text(
+            signals,
+            dense,
+            overdrawn,
+            long_session,
+            late_night,
+            failing,
+            sustained_strain,
+        ),
     }
 }
 
@@ -86,6 +103,7 @@ fn cause_text(
     long_session: bool,
     late_night: bool,
     failing: bool,
+    sustained_strain: bool,
 ) -> String {
     let mut parts = Vec::new();
     if late_night {
@@ -107,6 +125,9 @@ fn cause_text(
     }
     if failing {
         parts.push(format!("连续 {} 轮失败", signals.failure_streak));
+    }
+    if sustained_strain {
+        parts.push("连续两轮处于紧张状态".to_owned());
     }
     if parts.is_empty() {
         return "常规节奏".to_owned();
@@ -132,6 +153,25 @@ mod tests {
             input_len_delta,
             affect_sequence: Vec::new(),
             failure_streak,
+        }
+    }
+
+    fn signals_with_affect(
+        hour_bucket: HourBucket,
+        consecutive_turns: u32,
+        turns_last_30min: u32,
+        affect_sequence: &[&str],
+    ) -> ExplicitSignals {
+        ExplicitSignals {
+            hour_bucket,
+            consecutive_turns,
+            turns_last_30min,
+            input_len_delta: 0,
+            affect_sequence: affect_sequence
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            failure_streak: 0,
         }
     }
 
@@ -181,5 +221,43 @@ mod tests {
         let input = signals(HourBucket::LateNight, 27, 9, -120, 1);
 
         assert_eq!(advise(&input), advise(&input));
+    }
+
+    #[test]
+    fn sustained_strain_lifts_quiet_session_to_normal() {
+        let advice = advise(&signals_with_affect(
+            HourBucket::Afternoon,
+            1,
+            1,
+            &["frustrated", "frustrated"],
+        ));
+
+        assert_eq!(advice.fatigue, FatigueAdvice::Normal);
+        assert!(advice.cause.contains("连续两轮处于紧张状态"));
+    }
+
+    #[test]
+    fn single_frustrated_turn_does_not_lift() {
+        let advice = advise(&signals_with_affect(
+            HourBucket::Afternoon,
+            1,
+            1,
+            &["neutral", "frustrated"],
+        ));
+
+        assert_eq!(advice.fatigue, FatigueAdvice::Light);
+        assert_eq!(advice.cause, "常规节奏");
+    }
+
+    #[test]
+    fn sustained_strain_with_dense_turns_goes_heavy() {
+        let advice = advise(&signals_with_affect(
+            HourBucket::Afternoon,
+            8,
+            7,
+            &["urgent", "frustrated"],
+        ));
+
+        assert_eq!(advice.fatigue, FatigueAdvice::Heavy);
     }
 }

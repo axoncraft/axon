@@ -1,0 +1,16 @@
+{
+  "_comment": "模板文件，不会被 CLI 自动读取。复制到 <axon_root>/data/memory-golden-set.json 后，把 expectedContentRef 换成真实 content_ref（取自 axon memory list --format json），queryText 换成你希望召回这条记忆的真实提问。taskAssertions 可选：mustCall 必须被调用的工具名，mustNotCall 禁止调用，expectedVerdict 为外部可判定的终态 pass 或 fail；带 taskAssertions 的样本才计入 taskSuccessRate。任务观测另存一个文件并用 --task-observations 传入，格式为 [{\"caseId\":\"example-recall\",\"calledTools\":[\"read_file\"],\"verdict\":\"pass\"}]；某条样本没有对应观测时判为任务失败，不会默认通过。",
+  "cases": [
+    {
+      "caseId": "example-recall",
+      "queryText": "把这里换成一条你确实问过、且应当命中某条记忆的问题",
+      "expectedContentRef": "mem:REPLACE_WITH_REAL_CONTENT_REF",
+      "forbiddenContentRefs": [],
+      "taskAssertions": {
+        "mustCall": ["read_file"],
+        "mustNotCall": [],
+        "expectedVerdict": "pass"
+      }
+    }
+  ]
+}

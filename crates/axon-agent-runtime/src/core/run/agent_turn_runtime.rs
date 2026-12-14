@@ -99,10 +99,11 @@ impl AgentTurnRuntime {
         let first_turn_id = input.turn_id.0.max(1);
         let mut turn_index = 0_u32;
         let mut tool_loop_guard = ToolLoopGuard::default();
-        // 工具轮次硬上限：异构工具调用没有同构重复特征，同构止损与空转计数都拦不住，
-        // 只能用总数兜底，防止模型在「调用、失败、换参数」之间无限循环。
-        // 正常任务远不会接近这个值，触线即视为异常并强制收口。
-        const AGENT_MAX_TOOL_ROUNDS: u32 = 64;
+        // 工具轮次护栏分两级：软阈值只提示模型收口，不中断；硬上限只兜「异构无限循环」，
+        // 值给得足够大，正常长任务不会碰到。同构重复与空转另有 ToolLoopGuard 与空转计数拦截，
+        // 静态轮次不该成为打断有进展任务的理由。
+        const AGENT_TOOL_ROUNDS_SOFT_LIMIT: u32 = 64;
+        const AGENT_TOOL_ROUNDS_HARD_LIMIT: u32 = 512;
         let mut tool_rounds = 0_u32;
         let mut history_window_id: Option<String> = None;
         let mut window_changed = false;
@@ -551,14 +552,22 @@ impl AgentTurnRuntime {
                     ..
                 } => {
                     tool_rounds = tool_rounds.saturating_add(1);
-                    if tool_rounds > AGENT_MAX_TOOL_ROUNDS {
+                    let mut next_messages = next_messages;
+                    if tool_rounds == AGENT_TOOL_ROUNDS_SOFT_LIMIT {
+                        next_messages.push(AgentModelMessage::runtime_note(
+                            AgentRuntimeNoteKind::ToolFeedback,
+                            format!(
+                                "本轮已执行 {tool_rounds} 轮工具调用；请评估是否该收口、向用户汇报进展，或把剩余工作拆成更小的步骤。"
+                            ),
+                        ));
+                    }
+                    if tool_rounds > AGENT_TOOL_ROUNDS_HARD_LIMIT {
                         // 走错误链路而不是返回空内容：上层会把空 content 原样当正常回复发出去，
                         // 必须让调用方与用户都看见「本轮被中止」，已执行工具的回执仍由上层保留。
                         return Err(AxonError::runtime_failure(format!(
-                            "工具轮次超过上限 {AGENT_MAX_TOOL_ROUNDS}，已中止本轮执行"
+                            "工具轮次超过上限 {AGENT_TOOL_ROUNDS_HARD_LIMIT}，已中止本轮执行；建议把任务拆小后重试"
                         )));
                     }
-                    let mut next_messages = next_messages;
                     if let Some(warning) = tool_loop_guard.observe(&next_messages)? {
                         next_messages.push(AgentModelMessage::runtime_note(
                             AgentRuntimeNoteKind::ToolFeedback,

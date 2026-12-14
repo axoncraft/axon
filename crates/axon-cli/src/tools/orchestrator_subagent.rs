@@ -42,14 +42,6 @@ use orchestrator_subagent_sessions::{
 
 const SUBAGENT_CHILD_USAGE_HINT_REASON: &str = "subagent_usage_hint:child_context";
 
-/// `delegate_to_fast` 回执里的等待模式字段（由参数解析写入）。
-const DELEGATE_RUN_IN_BACKGROUND_KEY: &str = "runInBackground";
-/// 同步模式回执的模式字段与取值。
-const SYNC_MODE_KEY: &str = "mode";
-const SYNC_MODE_VALUE: &str = "sync";
-/// 同步模式的可审计原因。
-const SUBAGENT_TOOL_SYNC_REASON: &str = "subagent_tool:sync_wait";
-
 pub(super) fn execute_subagent_tool(
     tool_call: &ProviderToolCall,
     context: &ToolOrchestratorContext,
@@ -180,12 +172,8 @@ fn finish_subagent_execution(
 ) -> ToolReceipt {
     let receipt = match execution {
         SubagentToolExecutionPlan::Ready(receipt) => receipt,
-        SubagentToolExecutionPlan::Run {
-            mut receipt,
-            input,
-            run_in_background,
-        } => {
-            start_subagent_executor(context, &mut receipt, input.as_ref(), run_in_background);
+        SubagentToolExecutionPlan::Run { mut receipt, input } => {
+            start_subagent_executor(context, &mut receipt, input.as_ref());
             receipt
         }
         SubagentToolExecutionPlan::Failed(receipt) => {
@@ -212,8 +200,6 @@ pub(super) enum SubagentToolExecutionPlan {
     Run {
         receipt: SubagentToolExecutionReceipt,
         input: Box<RunSubagentExecutionInput>,
-        /// 是否后台执行（合同 §5.1.7 双模式）；`false` 表示同步等待并直接返回回执。
-        run_in_background: bool,
     },
     Failed(ToolReceipt),
 }
@@ -295,29 +281,10 @@ fn attach_spawned_subagent_session(
         completed_at_ms,
         Some(&receipt),
     )?;
-    let run_in_background = spawn_run_in_background(&receipt);
     Ok(SubagentToolExecutionPlan::Run {
         receipt,
         input: Box::new(execution),
-        run_in_background,
     })
-}
-
-/// 本次创建是否后台执行。
-///
-/// `delegate_to_fast` 由模型按调用决定（缺省后台）；`spawn_agent` 没有等待模式参数，
-/// 一律后台：它的生命周期操作本来就固定在 `job_id` 通道上。
-fn spawn_run_in_background(receipt: &SubagentToolExecutionReceipt) -> bool {
-    if receipt.tool_name.as_str() != axon_agent_runtime::DELEGATE_TO_FAST_TOOL_NAME
-        && receipt.tool_name.as_str() != "builtin.delegate_to_fast"
-    {
-        return true;
-    }
-    receipt
-        .payload
-        .get(DELEGATE_RUN_IN_BACKGROUND_KEY)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true)
 }
 
 fn plan_spawn_fork_context(
@@ -417,19 +384,15 @@ fn start_subagent_executor(
     context: &ToolOrchestratorContext,
     receipt: &mut SubagentToolExecutionReceipt,
     input: &RunSubagentExecutionInput,
-    run_in_background: bool,
 ) {
     // 作业注册先于准入裁决：只有作业先存在，一次「拒绝」才有通道以统一终态 +
     // 完成通知回流父代理。否则父代理只能从工具回执里推断这次任务没被接受，
     // 而「拒绝必须独立成一类终态」要解决的正是这件事（合同 §5.2.3）。
-    //
-    // 同步委托（`run_in_background: false`）不注册作业：它按合同 §5.1.7
-    // 「同步路径回执直返，不产生 job_id」。
-    let bridge = if run_in_background {
+    let bridge =
         match submit_background_subagent_job(context, &input.task_path, input.max_runtime_ms) {
             Ok(bridge) => {
                 receipt.payload = merge_job_payload(&receipt.payload, bridge.job_id);
-                Some(bridge)
+                bridge
             }
             Err(error) => {
                 // 注册失败发生在执行体开始之前：没有会话需要收口，回执承载阻断即可。
@@ -437,10 +400,7 @@ fn start_subagent_executor(
                 mark_subagent_start_blocked(receipt, input, &reason);
                 return;
             }
-        }
-    } else {
-        None
-    };
+        };
     let execution_lease = match context
         .agent_control
         .lock()
@@ -449,7 +409,7 @@ fn start_subagent_executor(
     {
         Ok(lease) => lease,
         Err(error) => {
-            refuse_subagent_execution(receipt, input, bridge.as_ref(), &format!("{error:?}"));
+            refuse_subagent_execution(receipt, input, &bridge, &format!("{error:?}"));
             return;
         }
     };
@@ -461,29 +421,22 @@ fn start_subagent_executor(
     );
     // continuation 落盘依赖：未配置 config_path 时保持不产出跨轮引用（与 M2 行为一致），
     // 配置了但库不可达时记录告警并降级：持久化是协作事实的增强，不该阻断子代理启动。
-    //
-    // 同步模式不绑定 continuation：结果已经直接回到本轮回执里，
-    // 再产出跨轮引用只会让下一轮把同一段终态重复注入一次（合同 §5.1.7）。
-    let completion = if run_in_background {
-        match context.config_path.as_deref() {
-            Some(config_path) => match RunSubagentContinuationSink::open(
-                config_path,
-                context.session_id.clone(),
-                context.session_id.clone(),
-            ) {
-                Ok(sink) => completion.with_continuation(sink),
-                Err(error) => {
-                    axon_logger::warning(&format!(
-                        "子代理 continuation 持久化不可用，本次不产出跨轮引用: task_path={}, error={error}",
-                        input.task_path
-                    ));
-                    completion
-                }
-            },
-            None => completion,
-        }
-    } else {
-        completion
+    let completion = match context.config_path.as_deref() {
+        Some(config_path) => match RunSubagentContinuationSink::open(
+            config_path,
+            context.session_id.clone(),
+            context.session_id.clone(),
+        ) {
+            Ok(sink) => completion.with_continuation(sink),
+            Err(error) => {
+                axon_logger::warning(&format!(
+                    "子代理 continuation 持久化不可用，本次不产出跨轮引用: task_path={}, error={error}",
+                    input.task_path
+                ));
+                completion
+            }
+        },
+        None => completion,
     };
     let session = context
         .subagent_sessions
@@ -508,14 +461,7 @@ fn start_subagent_executor(
         }
     };
     receipt.payload = merge_running_session_payload(&receipt.payload, &session);
-    if !run_in_background {
-        complete_subagent_execution_sync(context, receipt, input, &completion);
-        return;
-    }
-    let completion = match bridge.as_ref() {
-        Some(bridge) => completion.with_job(bridge.handle.clone(), bridge.job_id),
-        None => completion,
-    };
+    let completion = completion.with_job(bridge.handle.clone(), bridge.job_id);
     let started = context
         .subagent_executor
         .start(input.clone(), completion.clone());
@@ -529,73 +475,6 @@ fn start_subagent_executor(
         return;
     }
     mark_subagent_start_blocked(receipt, input, SUBAGENT_EXECUTOR_NOT_STARTED);
-}
-
-/// 同步模式：阻塞执行并把结果直接写进回执（合同 §5.1.7）。
-///
-/// 同步等待是模型显式选择的例外（`run_in_background: false`），因此这里不做
-/// 「后台化」那一套：不注册作业、不产出跨轮引用，结果是本轮回执的一部分。
-fn complete_subagent_execution_sync(
-    context: &ToolOrchestratorContext,
-    receipt: &mut SubagentToolExecutionReceipt,
-    input: &RunSubagentExecutionInput,
-    completion: &RunSubagentCompletionSink,
-) {
-    let Some(output) = context.subagent_executor.execute(input.clone()) else {
-        let output = errored_output(SUBAGENT_EXECUTOR_NOT_STARTED);
-        if let Err(error) = completion.complete(input, &output) {
-            mark_subagent_start_blocked(receipt, input, &format!("{error:?}"));
-            return;
-        }
-        mark_subagent_start_blocked(receipt, input, SUBAGENT_EXECUTOR_NOT_STARTED);
-        return;
-    };
-    if let Err(error) = completion.complete(input, &output) {
-        axon_logger::warning(&format!(
-            "同步子代理完成回写失败: task_path={}, error={error:?}",
-            input.task_path
-        ));
-    }
-    merge_sync_result_payload(receipt, &output);
-}
-
-/// 把同步模式的执行结果并入工具回执：同步路径的「回执直返」就是这一句。
-fn merge_sync_result_payload(
-    receipt: &mut SubagentToolExecutionReceipt,
-    output: &RunSubagentExecutionOutput,
-) {
-    let succeeded = output.status == RunSubagentExecutionStatus::Completed;
-    let mut payload = receipt.payload.as_object().cloned().unwrap_or_default();
-    payload.insert(
-        SYNC_MODE_KEY.to_owned(),
-        serde_json::Value::String(SYNC_MODE_VALUE.to_owned()),
-    );
-    payload.insert(
-        "status".to_owned(),
-        serde_json::Value::String(
-            match output.status {
-                RunSubagentExecutionStatus::Completed => "completed",
-                RunSubagentExecutionStatus::Refused => "refused",
-                RunSubagentExecutionStatus::Interrupted => "interrupted",
-                RunSubagentExecutionStatus::Errored => "errored",
-            }
-            .to_owned(),
-        ),
-    );
-    payload.insert(
-        "summary".to_owned(),
-        serde_json::Value::String(output.summary.clone()),
-    );
-    payload.insert("turnStarted".to_owned(), serde_json::Value::Bool(false));
-    receipt.payload = serde_json::Value::Object(payload);
-    receipt.bounded_summary =
-        serde_json::to_string(&receipt.payload).unwrap_or_else(|_| "{}".to_owned());
-    receipt.status = if succeeded {
-        axon_agent_runtime::SubagentToolExecutionStatus::Completed
-    } else {
-        axon_agent_runtime::SubagentToolExecutionStatus::Blocked
-    };
-    receipt.reasons.push(SUBAGENT_TOOL_SYNC_REASON.to_owned());
 }
 
 /// 构造一次「执行体未能启动」的终态输出。
@@ -630,27 +509,23 @@ const SUBAGENT_EXECUTOR_NOT_STARTED: &str = "subagent_executor:not_started";
 /// 把两者压成一个词，它就只能在错误的前提下继续推理。
 ///
 /// 拒绝同样经**作业终态**回流，与其余五类共用同一条完成通知通道；
-/// 没有作业通道的同步委托由工具回执承载。
+/// 作业注册失败发生在执行体之前，那种情况由工具回执承载。
 fn refuse_subagent_execution(
     receipt: &mut SubagentToolExecutionReceipt,
     input: &RunSubagentExecutionInput,
-    bridge: Option<&SubagentJobBridge>,
+    bridge: &SubagentJobBridge,
     denial: &str,
 ) {
     let reason = format!("{SUBAGENT_REFUSAL_PREFIX}{denial}");
-    if let Some(bridge) = bridge {
-        bridge.handle.report(SubagentJobOutcome {
-            kind: JobTerminalKind::Refusal,
-            exit_reason: Some(reason.clone()),
-            summary: reason.clone(),
-            final_message: None,
-            final_artifact_ref: None,
-        });
-    }
+    bridge.handle.report(SubagentJobOutcome {
+        kind: JobTerminalKind::Refusal,
+        exit_reason: Some(reason.clone()),
+        summary: reason.clone(),
+        final_message: None,
+        final_artifact_ref: None,
+    });
     mark_subagent_start_blocked(receipt, input, &reason);
-    if let Some(bridge) = bridge {
-        receipt.payload = merge_job_payload(&receipt.payload, bridge.job_id);
-    }
+    receipt.payload = merge_job_payload(&receipt.payload, bridge.job_id);
 }
 
 fn mark_subagent_start_blocked(

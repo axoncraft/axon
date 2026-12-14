@@ -8,7 +8,7 @@ use crate::agent_tools::AGENT_TOOL_NAMESPACE;
 use crate::builtin_subagent_tool_spec::{
     DELEGATE_TO_FAST_TOOL_NAME, LIST_AGENTS_TOOL_NAME, SEND_MESSAGE_TOOL_NAME,
     SPAWN_AGENT_TOOL_NAME, SUBAGENT_TOOL_MESSAGE_FIELD, SUBAGENT_TOOL_PATH_PREFIX_FIELD,
-    SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD, SUBAGENT_TOOL_TARGET_FIELD, SUBAGENT_TOOL_TASK_FIELD,
+    SUBAGENT_TOOL_TARGET_FIELD, SUBAGENT_TOOL_TASK_FIELD,
 };
 
 use super::SUBAGENT_TOOL_REASON_UNKNOWN_FIELD;
@@ -149,37 +149,23 @@ pub(super) fn parse_list_agents_args(arguments: &serde_json::Value) -> AxonResul
 pub(super) struct DelegateArgs {
     /// 自包含的委托任务。
     pub(super) task: String,
-    /// 是否后台执行；缺省为后台（合同 §5.1.7 的默认双模式）。
-    pub(super) run_in_background: bool,
 }
 
 /// 解析 `delegate_to_fast` 参数。
 ///
-/// `run_in_background` 省略即为后台：默认后台是合同 §5.1.7 的语义选择，
-/// 同步等待是模型按「下一步动作是否依赖结果」显式选择的例外。
+/// 委派一律后台执行：等待模式字段已从契约移除，调用方再传
+/// `run_in_background` 会按未知字段稳定拒绝。
 pub(super) fn parse_delegate_args(arguments: &serde_json::Value) -> AxonResult<DelegateArgs> {
     validate_allowed_fields(
         arguments,
         &[
             SUBAGENT_TOOL_TASK_FIELD,
-            SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD,
             // 与 schema 必填的展示字段同名同义：只影响折叠态，不进入执行语义。
             crate::TOOL_INTENT_FIELD,
         ],
     )?;
-    if let Some(value) = arguments.get(SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD)
-        && !value.is_boolean()
-    {
-        return Err(AxonError::tool_invalid_arguments(
-            "子代理 run_in_background 必须是布尔值",
-        ));
-    }
     Ok(DelegateArgs {
         task: required_string(arguments, SUBAGENT_TOOL_TASK_FIELD)?,
-        run_in_background: arguments
-            .get(SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true),
     })
 }
 

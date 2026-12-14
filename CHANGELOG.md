@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 子代理委派一律后台执行：`delegate_to_fast` 移除 `run_in_background` 参数与同步等待路径，`spawn_agent` 维持固定后台；子代理工具 schema 升到 5，旧参数按未知字段稳定拒绝。
+
 ## [0.0.5] - 2026-12-05
 
 供应商调用契约与上下文预算按 deepseek-harness 口径收敛：

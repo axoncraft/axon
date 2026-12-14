@@ -134,9 +134,10 @@ impl MemoryAutonomyFeedbackRuntime {
             let adopted = adopted_refs.contains(&content_ref);
             let scope_mismatch = scope_mismatch_refs.contains(&content_ref);
             let downranked = downrank_refs.contains(&content_ref) || scope_mismatch;
-            // 正向强化只看「记忆被采纳且轮次完成」：工具失败属于执行层问题，
-            // 与这条记忆是否有用没有因果关系，不能因无关失败冻结整轮强化。
-            if adopted && !downranked && run_completed {
+            // 正向强化看「记忆被采纳、轮次完成、且失败没有归到这条记忆头上」：
+            // 无关工具的失败不能冻结整轮强化，但命令/调试类经验自身失败要归责。
+            let blamed = record_blamed_by(record, failed_tool_count);
+            if adopted && !downranked && run_completed && !blamed {
                 boost_record(record, now_ms);
                 report.boosted_records = report.boosted_records.saturating_add(1);
                 if is_procedural(record) {
@@ -282,6 +283,15 @@ fn correction_reason(
         return MEMORY_AUTONOMY_REASON_STALE_COMMAND;
     }
     MEMORY_AUTONOMY_REASON_FAILED_REPLAY
+}
+
+/// 类型级归责：只把工具失败算到命令/调试类经验头上。
+///
+/// 现有采集只有失败计数、没有失败工具类型（那是调用级归因的前置改造），
+/// 因此这里用记忆自身来源做当前数据结构能支撑的最细粒度归责：命令类经验
+/// 在出现工具失败时不再享受正向强化；其余类型的记忆不受无关失败牵连。
+fn record_blamed_by(record: &MemorySqliteRecord, failed_tool_count: usize) -> bool {
+    failed_tool_count > 0 && is_command_like(record)
 }
 
 fn is_command_like(record: &MemorySqliteRecord) -> bool {
@@ -441,5 +451,80 @@ mod tests {
             raw_payload_persisted: false,
             remote_write_allowed: false,
         }
+    }
+
+    #[test]
+    fn blames_only_command_like_records_on_tool_failure() {
+        let output = MemoryAutonomyFeedbackRuntime
+            .apply(MemoryAutonomyFeedbackInput {
+                records: vec![
+                    record(
+                        1,
+                        "mem:cmd",
+                        Some(MemorySourceOrigin::CommandCompletionFeedback),
+                    ),
+                    record(2, "mem:note", Some(MemorySourceOrigin::AgentProcedure)),
+                ],
+                adopted_hit_refs: vec!["mem:cmd".to_owned(), "mem:note".to_owned()],
+                downrank_hit_refs: Vec::new(),
+                scope_mismatch_hit_refs: Vec::new(),
+                failed_tool_count: 1,
+                run_completed: true,
+                now_ms: 2_000,
+            })
+            .expect("自治反馈应成功");
+        assert_eq!(output.report.boosted_records, 1);
+        assert_eq!(output.records[0].confidence_basis_points, 7_000);
+        assert!(output.records[1].confidence_basis_points > 7_000);
+    }
+
+    #[test]
+    fn boosts_all_adopted_records_without_failures() {
+        let output = MemoryAutonomyFeedbackRuntime
+            .apply(MemoryAutonomyFeedbackInput {
+                records: vec![
+                    record(
+                        1,
+                        "mem:cmd",
+                        Some(MemorySourceOrigin::CommandCompletionFeedback),
+                    ),
+                    record(2, "mem:note", Some(MemorySourceOrigin::AgentProcedure)),
+                ],
+                adopted_hit_refs: vec!["mem:cmd".to_owned(), "mem:note".to_owned()],
+                downrank_hit_refs: Vec::new(),
+                scope_mismatch_hit_refs: Vec::new(),
+                failed_tool_count: 0,
+                run_completed: true,
+                now_ms: 2_000,
+            })
+            .expect("自治反馈应成功");
+        assert_eq!(output.report.boosted_records, 2);
+        assert!(output.records[0].confidence_basis_points > 7_000);
+        assert!(output.records[1].confidence_basis_points > 7_000);
+    }
+
+    #[test]
+    fn incomplete_run_blocks_every_boost() {
+        let output = MemoryAutonomyFeedbackRuntime
+            .apply(MemoryAutonomyFeedbackInput {
+                records: vec![
+                    record(
+                        1,
+                        "mem:cmd",
+                        Some(MemorySourceOrigin::CommandCompletionFeedback),
+                    ),
+                    record(2, "mem:note", Some(MemorySourceOrigin::AgentProcedure)),
+                ],
+                adopted_hit_refs: vec!["mem:cmd".to_owned(), "mem:note".to_owned()],
+                downrank_hit_refs: Vec::new(),
+                scope_mismatch_hit_refs: Vec::new(),
+                failed_tool_count: 0,
+                run_completed: false,
+                now_ms: 2_000,
+            })
+            .expect("自治反馈应成功");
+        assert_eq!(output.report.boosted_records, 0);
+        assert_eq!(output.records[0].confidence_basis_points, 7_000);
+        assert_eq!(output.records[1].confidence_basis_points, 7_000);
     }
 }

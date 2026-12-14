@@ -59,6 +59,25 @@ pub fn ensure_foreground(
     if let Some(current) =
         store.foreground_thread(scope.namespace_ref, scope.user_ref, scope.session_ref)?
     {
+        // 只有纯指代（这个 / 它 / 继续）才算沿用当前话题。
+        // 其余输入一律视为话题已经迁移：单条线索原地改写 topic，不另起一条。
+        // 少了这一步，本会话的第一条话题会永久冻结成「当前线索」，
+        // 换窗、跨天、换了话题之后仍会把旧话题往上下文里注入。
+        if !matches!(classify_reference(text), Reference::AnaphoraRecent) {
+            let topic = topic_of(text);
+            if current.topic.trim() != topic.trim() {
+                let mut migrated = current;
+                migrated.topic = topic;
+                migrated.label = String::new();
+                migrated.summary = String::new();
+                migrated.hit_count = 1;
+                migrated.last_event_at_ms = now_ms;
+                migrated.updated_at_ms = now_ms;
+                let thread_id = migrated.thread_id.clone();
+                store.upsert_thread(&migrated)?;
+                return Ok(Some(thread_id));
+            }
+        }
         store.touch_thread(&current.thread_id, now_ms)?;
         return Ok(Some(current.thread_id));
     }

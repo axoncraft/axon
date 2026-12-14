@@ -178,8 +178,8 @@ fn stable_prompt_defines_tool_and_workplace_boundaries() {
     assert!(tool_policy.contains("写可以同批，前提是各写各的文件"));
     assert!(tool_policy.contains("写入集不可判定的命令仍独占整批"));
     assert!(
-        tool_policy.contains("仅当下一步动作依赖该结果时用 `run_in_background: false`"),
-        "委托判据必须写明同步等待的唯一条件"
+        tool_policy.contains("委派一律后台，没有同步等待开关"),
+        "委托判据必须写明不存在同步等待开关"
     );
     // 两个委派工具的判据与选型契约必须写清：否则模型会把 spawn_agent 当
     // delegate_to_fast 的别名，或者对每次委派都盲目切换模型。

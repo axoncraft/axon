@@ -27,8 +27,8 @@ pub const LIST_AGENTS_TOOL_NAME: &str = "list_agents";
 /// 快速模型委托工具名。
 pub const DELEGATE_TO_FAST_TOOL_NAME: &str = "delegate_to_fast";
 
-/// 子代理工具 schema 版本；`delegate_to_fast` 与 `list_agents` 增加必填 `intent` 后升到 4。
-pub const SUBAGENT_TOOL_SCHEMA_VERSION: u32 = 4;
+/// 子代理工具 schema 版本；`delegate_to_fast` 移除 `run_in_background`（一律后台）后升到 5。
+pub const SUBAGENT_TOOL_SCHEMA_VERSION: u32 = 5;
 
 /// 任务名字段。
 pub const SUBAGENT_TOOL_TASK_NAME_FIELD: &str = "task_name";
@@ -42,8 +42,6 @@ pub const SUBAGENT_TOOL_TARGET_FIELD: &str = "target";
 pub const SUBAGENT_TOOL_PATH_PREFIX_FIELD: &str = "path_prefix";
 /// 显式委托任务字段。
 pub const SUBAGENT_TOOL_TASK_FIELD: &str = "task";
-/// 是否后台执行字段。
-pub const SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD: &str = "run_in_background";
 /// 子代理模型名覆盖字段。
 pub const SUBAGENT_TOOL_MODEL_FIELD: &str = "model";
 /// 子代理思考强度覆盖字段。
@@ -57,11 +55,9 @@ const SPAWN_AGENT_MODEL_FIELD_DESCRIPTION: &str = "可选。子代理使用的�
 /// 思考强度字段说明。
 const SPAWN_AGENT_REASONING_EFFORT_FIELD_DESCRIPTION: &str = "可选。子代理的思考强度档位，取值 none、minimal、low、medium、high、xhigh、max；省略则继承当前主代理的档位。跨协议不支持的档位由运行时按协议上限自动收敛，不会因此报错。";
 /// 快速委托说明。
-const DELEGATE_TO_FAST_TOOL_DESCRIPTION: &str = "把一个自包含任务委派给在自身上下文里独立工作的快速子代理，用于卸载聚焦而独立的工作（调研、有边界的实现、分析），不消耗父对话上下文。返回结果而不是中间步骤。子代理看不到本次对话，task 必须是完整独立的 prompt。多个互不依赖的委派应在同一条消息里一次发出并行执行；有先后依赖的必须串行。写仓库时每个子代理的写集必须互不相交，同一文件禁止并发送改。默认后台执行：立即返回 jobId，跑完后结果会作为一条新消息送到你这里，需要查看进度或读取增量输出时可用 builtin.job_output 按 jobId 读取（不要空转轮询）；仅当下一步动作依赖该结果时才传 run_in_background: false 同步等待。intent 与 task 必填，且必须在同一次调用的同一个参数对象里一起给出：intent 是每次委派必填的一句话目的，写法见该字段描述；漏填 intent 会让整条调用被判为参数非法，不会执行。";
+const DELEGATE_TO_FAST_TOOL_DESCRIPTION: &str = "把一个自包含任务委派给在自身上下文里独立工作的快速子代理，用于卸载聚焦而独立的工作（调研、有边界的实现、分析），不消耗父对话上下文。返回结果而不是中间步骤。子代理看不到本次对话，task 必须是完整独立的 prompt。多个互不依赖的委派应在同一条消息里一次发出并行执行；有先后依赖的必须串行。写仓库时每个子代理的写集必须互不相交，同一文件禁止并发送改。调用一律后台执行：立即返回 jobId，跑完后结果会作为一条新消息送到你这里；不存在同步等待模式，需要查看进度或读取增量输出时可用 builtin.job_output 按 jobId 读取（不要空转轮询），用 builtin.job_kill 终止。intent 与 task 必填，且必须在同一次调用的同一个参数对象里一起给出：intent 是每次委派必填的一句话目的，写法见该字段描述；漏填 intent 会让整条调用被判为参数非法，不会执行。";
 /// 委托任务字段说明。
 const DELEGATE_TO_FAST_TASK_FIELD_DESCRIPTION: &str = "自包含的委托任务：写明目标、范围、证据要求与交付格式。子代理看不到本次对话，这里必须是一份完整独立的 prompt。";
-/// 后台执行字段说明。
-const DELEGATE_TO_FAST_RUN_IN_BACKGROUND_DESCRIPTION: &str = "是否后台执行。默认 true：立即返回 jobId，跑完后结果会作为一条新消息送到你这里，期间你可以继续做不依赖它的事。仅当下一步动作依赖该结果时才传 false 同步等待并直接拿到回执。";
 
 /// 返回全部子代理工具定义。
 ///
@@ -219,10 +215,6 @@ pub fn delegate_to_fast_tool_definition() -> ToolDefinition {
                 SUBAGENT_TOOL_TASK_FIELD,
                 DELEGATE_TO_FAST_TASK_FIELD_DESCRIPTION,
             ),
-            boolean_field(
-                SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD,
-                DELEGATE_TO_FAST_RUN_IN_BACKGROUND_DESCRIPTION,
-            ),
             // intent 与其余内置工具同契约：折叠态只显示这一句话，原始任务留在展开态。
             string_field(TOOL_INTENT_FIELD, TOOL_INTENT_FIELD_DESCRIPTION),
         ],
@@ -234,19 +226,12 @@ pub fn delegate_to_fast_tool_definition() -> ToolDefinition {
 }
 
 /// `delegate_to_fast` 的一次完整合法调用示例。
-///
-/// 示例必须演示**默认后台**：等待模式一旦在示例里写成 `false`，
-/// 模型会照抄成同步等待，主线就又被一次委派阻塞住。
 fn delegate_tool_example() -> serde_json::Value {
     let mut example = serde_json::Map::new();
     example.insert(TOOL_INTENT_FIELD.to_owned(), json!("审计文档展示契约"));
     example.insert(
         SUBAGENT_TOOL_TASK_FIELD.to_owned(),
         json!("只读审计 docs 下全部 Markdown，逐份列出失效链接与标题层级，禁止修改任何文件。"),
-    );
-    example.insert(
-        SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD.to_owned(),
-        json!(true),
     );
     serde_json::Value::Object(example)
 }
@@ -312,8 +297,4 @@ fn message_tool_definition(id: ToolId, name: &str, description: &str) -> ToolDef
 
 fn string_field(name: &str, description: &str) -> ToolSchemaField {
     ToolSchemaField::new(name, ToolSchemaFieldKind::NonBlankString, description)
-}
-
-fn boolean_field(name: &str, description: &str) -> ToolSchemaField {
-    ToolSchemaField::new(name, ToolSchemaFieldKind::Boolean, description)
 }

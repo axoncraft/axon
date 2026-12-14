@@ -1,8 +1,6 @@
 use super::*;
 use crate::TOOL_INTENT_FIELD;
-use crate::builtin_subagent_tool_spec::{
-    SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD, delegate_to_fast_tool_definition,
-};
+use crate::builtin_subagent_tool_spec::delegate_to_fast_tool_definition;
 use crate::builtin_subagent_tools::SUBAGENT_TOOL_REASON_CHILD_SPAWN_BLOCKED;
 use crate::builtin_subagent_tools::SUBAGENT_TOOL_REASON_SELF_TARGET_REJECTED;
 use crate::builtin_subagent_tools::SUBAGENT_TOOL_TARGET_FIELD;
@@ -123,13 +121,13 @@ fn spawn_agent_accepts_kebab_task_name_and_fast_delegate_uses_same_spawn_payload
     assert_eq!(delegated.model_intent, SubagentModelIntent::Fast);
 }
 
-/// 委托默认后台：省略 `run_in_background` 时回执必须如实带 `runInBackground: true`。
+/// 委托回执不再携带等待模式字段：后台是唯一执行形态，作业身份由编排层写入 `jobId`。
 #[test]
-fn delegate_defaults_to_background_and_reports_the_wait_mode() {
+fn delegate_receipt_has_no_wait_mode_field() {
     let mut control = AgentControlRuntime::default();
     let runtime = SubagentToolRuntime;
 
-    let background = runtime
+    let delegated = runtime
         .execute(
             &mut control,
             input(
@@ -138,39 +136,27 @@ fn delegate_defaults_to_background_and_reports_the_wait_mode() {
             ),
         )
         .unwrap();
-    assert_eq!(
-        background.payload["runInBackground"],
-        serde_json::json!(true)
-    );
-
-    let synchronous = runtime
-        .execute(
-            &mut control,
-            input(
-                DELEGATE_TO_FAST_TOOL_NAME,
-                serde_json::json!({
-                    SUBAGENT_TOOL_TASK_FIELD: "同步委托",
-                    SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD: false,
-                }),
-            ),
-        )
-        .unwrap();
-    assert_eq!(
-        synchronous.payload["runInBackground"],
-        serde_json::json!(false)
+    assert!(
+        delegated.payload.get("runInBackground").is_none(),
+        "等待模式字段已移除，回执不得残留：{}",
+        delegated.payload
     );
 }
 
-/// `run_in_background` 只接受布尔值；非布尔值与未知字段都稳定拒绝。
+/// 等待模式字段已从契约移除：再传 `run_in_background` 与其他未知字段都稳定拒绝。
 #[test]
-fn delegate_rejects_non_boolean_wait_mode_and_unknown_fields() {
+fn delegate_rejects_removed_wait_mode_field() {
     let mut control = AgentControlRuntime::default();
     let runtime = SubagentToolRuntime;
 
     for arguments in [
         serde_json::json!({
             SUBAGENT_TOOL_TASK_FIELD: "委托",
-            SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD: "false",
+            "run_in_background": false,
+        }),
+        serde_json::json!({
+            SUBAGENT_TOOL_TASK_FIELD: "委托",
+            "run_in_background": "false",
         }),
         serde_json::json!({
             SUBAGENT_TOOL_TASK_FIELD: "委托",
@@ -181,20 +167,20 @@ fn delegate_rejects_non_boolean_wait_mode_and_unknown_fields() {
             runtime
                 .execute(&mut control, input(DELEGATE_TO_FAST_TOOL_NAME, arguments))
                 .is_err(),
-            "非法等待模式参数必须被拒绝"
+            "未知字段必须被拒绝"
         );
     }
 }
 
-/// 工具 schema 必须声明可选的 `run_in_background` 与必填的 `intent`，description 必须写清自包含与后台默认。
+/// 工具 schema 不得再声明等待模式字段；必填的 `intent` 与 `task` 与示例保持不变。
 #[test]
-fn delegate_schema_declares_optional_run_in_background() {
+fn delegate_schema_has_no_wait_mode_field() {
     let definition = delegate_to_fast_tool_definition();
     let properties = &definition.schema.input_schema["properties"];
 
-    assert_eq!(
-        properties[SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD]["type"],
-        "boolean"
+    assert!(
+        properties.get("run_in_background").is_none(),
+        "等待模式字段已移除，schema 不得再暴露：{properties}"
     );
     assert_eq!(
         properties[TOOL_INTENT_FIELD]["type"], "string",
@@ -203,13 +189,13 @@ fn delegate_schema_declares_optional_run_in_background() {
     assert_eq!(
         definition.schema.input_schema["required"],
         serde_json::json!([SUBAGENT_TOOL_TASK_FIELD, TOOL_INTENT_FIELD]),
-        "等待模式必须可省略（默认后台），intent 与 task 必填"
+        "intent 与 task 必填"
     );
     for expected in [
         "自包含",
         "子代理看不到本次对话",
-        "默认后台执行",
-        "run_in_background: false",
+        "调用一律后台执行",
+        "不存在同步等待模式",
         "intent 是每次委派必填的一句话目的",
         "漏填 intent 会让整条调用被判为参数非法",
     ] {
@@ -226,8 +212,10 @@ fn delegate_schema_declares_optional_run_in_background() {
     assert_eq!(examples.len(), 1);
     assert_eq!(examples[0][TOOL_INTENT_FIELD], "审计文档展示契约");
     assert!(examples[0][SUBAGENT_TOOL_TASK_FIELD].is_string());
-    // 示例即最强的行为暗示：写成 false 模型就会照抄同步等待，主线被委派阻塞。
-    assert_eq!(examples[0][SUBAGENT_TOOL_RUN_IN_BACKGROUND_FIELD], true);
+    assert!(
+        examples[0].get("run_in_background").is_none(),
+        "示例不得再出现已移除的等待模式字段"
+    );
 }
 
 #[test]

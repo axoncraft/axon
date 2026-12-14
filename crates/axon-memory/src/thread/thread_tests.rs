@@ -90,19 +90,39 @@ fn disabled_flag_writes_nothing() {
 }
 
 #[test]
-fn normal_topic_continues_existing_foreground() {
+fn new_topic_migrates_existing_foreground_in_place() {
     let store = temp_store("continue");
     let first = ensure_foreground(&store, &SCOPE, "帮我排查构建失败", 100, true)
         .unwrap()
         .expect("应建立线索");
     let second = ensure_foreground(&store, &SCOPE, "再看一下磁盘占用", 200, true)
         .unwrap()
-        .expect("应沿用线索");
+        .expect("应沿用同一条线索");
+    assert_eq!(first, second, "会话内始终只有一条前台线索");
+    let fg = store
+        .foreground_thread(SCOPE.namespace_ref, SCOPE.user_ref, SCOPE.session_ref)
+        .unwrap()
+        .expect("前台线索应存在");
+    assert_eq!(fg.topic, "再看一下磁盘占用", "话题应随最新输入迁移");
+    assert_eq!(fg.hit_count, 1, "话题迁移后重新计数");
+    assert_eq!(store.thread_count().unwrap(), 1, "不新增线索行");
+}
+
+#[test]
+fn anaphora_keeps_topic_and_counts_hit() {
+    let store = temp_store("anaphora-topic");
+    let first = ensure_foreground(&store, &SCOPE, "帮我排查构建失败", 100, true)
+        .unwrap()
+        .expect("应建立线索");
+    let second = ensure_foreground(&store, &SCOPE, "继续", 200, true)
+        .unwrap()
+        .expect("指代应沿用");
     assert_eq!(first, second);
     let fg = store
         .foreground_thread(SCOPE.namespace_ref, SCOPE.user_ref, SCOPE.session_ref)
         .unwrap()
         .expect("前台线索应存在");
+    assert_eq!(fg.topic, "帮我排查构建失败", "纯指代不得改写话题");
     assert_eq!(fg.hit_count, 2);
 }
 

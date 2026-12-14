@@ -2,8 +2,8 @@
 //!
 //! 覆盖四件事：后台子代理可经 `job_id` 读取与终止；`job_kill` 执行完整中断语义；
 //! 跨 owner 访问稳定拒绝；`job_id` 是生命周期通道、与 `session_id` 硬互斥。
-//! 另有两条守恒断言：`delegate_to_fast` 默认后台并产生 `job_id`、显式
-//! `run_in_background: false` 时不产生；超阈值结果只回传有界摘要。
+//! 另有两条守恒断言：`delegate_to_fast` 一律后台并产生 `job_id`；超阈值结果
+//! 只回传有界摘要。
 
 use axon_agent_runtime::{
     AgentPath, AgentStatus, JobRuntime, JobStatus, ProviderToolCall, SubagentSessionStatus,
@@ -176,24 +176,6 @@ impl RunSubagentExecutor for CompletingSubagentExecutor {
             .complete(&input, &output)
             .expect("测试执行器的完成回写必须成功");
         true
-    }
-}
-
-/// 同步模式测试执行器：`execute` 直接返回结果；同步路径不经过 `start`。
-struct SyncCompletingSubagentExecutor {
-    summary: String,
-}
-
-impl RunSubagentExecutor for SyncCompletingSubagentExecutor {
-    fn execute(&self, _input: RunSubagentExecutionInput) -> Option<RunSubagentExecutionOutput> {
-        Some(RunSubagentExecutionOutput {
-            status: RunSubagentExecutionStatus::Completed,
-            summary: self.summary.clone(),
-            memory_write_count: 0,
-            token_usage: None,
-            model: None,
-            budget_exhausted: false,
-        })
     }
 }
 
@@ -449,43 +431,5 @@ fn delegate_to_fast_defaults_to_background_and_registers_a_job() {
             .sessions()
             .len(),
         1
-    );
-}
-
-/// 显式同步：`run_in_background: false` 回执直返，不产生 `job_id`、不注册作业。
-#[test]
-fn delegate_to_fast_sync_mode_returns_inline_receipt_without_a_job() {
-    let summary = "auth 模块结论：无越权写入".to_owned();
-    let request = fixture_request_with_executor(Arc::new(SyncCompletingSubagentExecutor {
-        summary: summary.clone(),
-    }));
-    let call = provider_tool_call_with_args(
-        "builtin.delegate_to_fast",
-        &serde_json::json!({
-            "task": "扫描 auth 模块",
-            "run_in_background": false,
-            "intent": "审计 auth 越权写入"
-        }),
-    );
-    let receipts = super::execute_supported_tool_calls(&request, &[call], None);
-
-    assert_eq!(receipts[0].status, "completed");
-    let payload = receipts[0]
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.pointer("/payload"))
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        payload.pointer("/jobId").is_none() && payload.pointer("/jobIdHint").is_none(),
-        "同步路径不得产生 job_id：{payload}"
-    );
-    assert_eq!(payload["mode"], serde_json::json!("sync"));
-    assert_eq!(payload["summary"], serde_json::json!(summary));
-    assert!(
-        JobRuntime::global()
-            .pending_job_ids(&request.session_id)
-            .is_empty(),
-        "同步路径不得注册进作业注册表"
     );
 }

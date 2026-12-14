@@ -59,8 +59,6 @@ const DELEGATE_KIND_FAST: &str = "fast";
 pub const SUBAGENT_ROLE_READ_ONLY: &str = "read_only";
 const DELEGATE_FAST_MODEL_POLICY: &str = "fast_model";
 const SUBAGENT_FORK_TURNS_NONE: &str = "none";
-/// 委托模式字段：缺失时回执表示后台作业（带 `jobId`）。
-const SUBAGENT_PAYLOAD_RUN_IN_BACKGROUND: &str = "runInBackground";
 /// 回执中的子代理模型名字段。
 pub const SUBAGENT_PAYLOAD_MODEL: &str = "model";
 /// 回执中的子代理模型策略字段。
@@ -446,10 +444,7 @@ fn execute_delegate(
     current_path: &AgentPath,
     arguments: serde_json::Value,
 ) -> AxonResult<serde_json::Value> {
-    let DelegateArgs {
-        task: message,
-        run_in_background,
-    } = parse_delegate_args(&arguments)?;
+    let DelegateArgs { task: message } = parse_delegate_args(&arguments)?;
     let task_name = next_delegate_task_name(control, current_path, DELEGATE_FAST_TASK_NAME);
     let mut payload = execute_spawn_agent_request(
         control,
@@ -473,11 +468,6 @@ fn execute_delegate(
         object.insert(
             "modelPolicy".to_owned(),
             serde_json::Value::String(DELEGATE_FAST_MODEL_POLICY.to_owned()),
-        );
-        // 等待模式是执行层的事实，如实进载荷：编排层据此决定注册作业还是同步等待。
-        object.insert(
-            SUBAGENT_PAYLOAD_RUN_IN_BACKGROUND.to_owned(),
-            serde_json::Value::Bool(run_in_background),
         );
     }
     Ok(payload)

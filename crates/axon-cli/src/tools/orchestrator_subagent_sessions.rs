@@ -122,7 +122,6 @@ fn wake_recovered_subagent(
     Ok(SubagentToolExecutionPlan::Run {
         receipt,
         input: Box::new(execution),
-        run_in_background: true,
     })
 }
 

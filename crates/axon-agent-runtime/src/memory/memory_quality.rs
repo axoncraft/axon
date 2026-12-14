@@ -8,6 +8,7 @@ use axon_memory::{
     MemoryOrchestrator, MemoryRuntimeQualityReport, MemoryRuntimeQualityStore, MemorySqliteRecord,
     is_active_recallable,
 };
+use serde::{Deserialize, Serialize};
 
 const MEMORY_DEFAULT_NAMESPACE_REF: &str = "memory-scope:local";
 
@@ -72,6 +73,40 @@ pub struct MemoryQualityEvaluationReport {
     pub reason: &'static str,
 }
 
+/// 任务级终态判定；只接受外部可判定的结果，不采信模型自述。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryGoldenTaskVerdict {
+    /// 外部验证通过。
+    Pass,
+    /// 外部验证失败。
+    Fail,
+}
+
+/// 任务级断言：检索命中之外，再核对这条记忆是否真的把任务做对。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGoldenTaskAssertions {
+    /// 必须被调用的工具名；空表示不限制。
+    pub must_call: Vec<String>,
+    /// 禁止调用的工具名；命中即判失败。
+    pub must_not_call: Vec<String>,
+    /// 外部可判定的终态；None 表示该样本只校验工具序列。
+    pub expected_verdict: Option<MemoryGoldenTaskVerdict>,
+}
+
+/// 单条样本的任务级观测：由回放或人工盲评产出，不由被测系统自报。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGoldenTaskObservation {
+    /// 样本 ID。
+    pub case_id: String,
+    /// 实际调用过的工具名。
+    pub called_tools: Vec<String>,
+    /// 外部判定的终态。
+    pub verdict: Option<MemoryGoldenTaskVerdict>,
+}
+
 /// Memory golden set 单条样本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryGoldenCase {
@@ -83,6 +118,8 @@ pub struct MemoryGoldenCase {
     pub expected_content_ref: String,
     /// 不允许命中的 content ref。
     pub forbidden_content_refs: Vec<String>,
+    /// 任务级断言；None 表示该样本只计检索分。
+    pub task_assertions: Option<MemoryGoldenTaskAssertions>,
 }
 
 /// Memory golden set 单条命中摘要。
@@ -113,6 +150,8 @@ pub struct MemoryGoldenCaseResult {
     pub expected_rank: Option<usize>,
     /// 首条命中 content ref。
     pub top_content_ref: Option<String>,
+    /// 任务级判定；None 表示该样本没有任务断言，不计入任务成功率。
+    pub task_passed: Option<bool>,
 }
 
 /// Memory golden set 评估输入。
@@ -122,6 +161,8 @@ pub struct MemoryGoldenSetEvaluationInput {
     pub cases: Vec<MemoryGoldenCase>,
     /// 每个 case 的实际召回命中。
     pub hits_by_case: Vec<MemoryGoldenCaseHits>,
+    /// 每个 case 的任务级观测；缺观测视为任务失败，不默认通过。
+    pub task_observations: Vec<MemoryGoldenTaskObservation>,
 }
 
 /// Memory golden set case 命中集合。
@@ -154,6 +195,12 @@ pub struct MemoryGoldenSetEvaluationReport {
     pub golden_gate_passed: bool,
     /// 每个 case 的详细结果。
     pub case_results: Vec<MemoryGoldenCaseResult>,
+    /// 带任务断言的样本数。
+    pub task_cases: usize,
+    /// 任务级通过数。
+    pub task_successes: usize,
+    /// 任务成功率，单位 basis point；无任务断言样本时为 None，不是 0。
+    pub task_success_rate_basis_points: Option<u16>,
     /// 报告原因。
     pub reason: &'static str,
 }
@@ -233,24 +280,45 @@ impl MemoryQualityEvaluationRuntime {
             .iter()
             .map(|case_hits| (case_hits.case_id.clone(), case_hits))
             .collect::<BTreeMap<_, _>>();
+        let task_observations = input
+            .task_observations
+            .iter()
+            .map(|observation| (observation.case_id.clone(), observation))
+            .collect::<BTreeMap<_, _>>();
         let mut expected_hits = 0usize;
         let mut forbidden_hits = 0usize;
         let mut missing_cases = 0usize;
         let mut case_results = Vec::with_capacity(input.cases.len());
+        let mut task_cases = 0usize;
+        let mut task_successes = 0usize;
 
         for case in &input.cases {
             let Some(case_hits) = hits_by_case.get(&case.case_id) else {
                 missing_cases = missing_cases.saturating_add(1);
-                case_results.push(missing_case_result(case));
+                let result = missing_case_result(case);
+                if let Some(passed) = result.task_passed {
+                    task_cases = task_cases.saturating_add(1);
+                    if passed {
+                        task_successes = task_successes.saturating_add(1);
+                    }
+                }
+                case_results.push(result);
                 continue;
             };
             let expected_rank = expected_rank(case, &case_hits.hits);
             let forbidden_hit = has_forbidden_hit(case, &case_hits.hits);
+            let task_verdict = task_passed(case, task_observations.get(&case.case_id).copied());
             if expected_rank.is_some() {
                 expected_hits = expected_hits.saturating_add(1);
             }
             if forbidden_hit {
                 forbidden_hits = forbidden_hits.saturating_add(1);
+            }
+            if let Some(passed) = task_verdict {
+                task_cases = task_cases.saturating_add(1);
+                if passed {
+                    task_successes = task_successes.saturating_add(1);
+                }
             }
             case_results.push(MemoryGoldenCaseResult {
                 case_id: case.case_id.clone(),
@@ -260,6 +328,7 @@ impl MemoryQualityEvaluationRuntime {
                 forbidden_hit,
                 expected_rank,
                 top_content_ref: case_hits.hits.first().map(|hit| hit.content_ref.clone()),
+                task_passed: task_verdict,
             });
         }
 
@@ -283,6 +352,10 @@ impl MemoryQualityEvaluationRuntime {
             avoidance_basis_points,
             golden_gate_passed,
             case_results,
+            task_cases,
+            task_successes,
+            task_success_rate_basis_points: (task_cases > 0)
+                .then(|| rate_basis_points(task_successes, task_cases)),
             reason: if golden_gate_passed {
                 MEMORY_QUALITY_GOLDEN_REASON_PASSED
             } else {
@@ -306,6 +379,19 @@ fn validate_golden_set(input: &MemoryGoldenSetEvaluationInput) -> AxonResult<()>
             return Err(AxonError::runtime_failure("Memory golden set 样本无效"));
         }
     }
+    for case in &input.cases {
+        let Some(assertions) = case.task_assertions.as_ref() else {
+            continue;
+        };
+        if assertions
+            .must_call
+            .iter()
+            .chain(assertions.must_not_call.iter())
+            .any(|tool| tool.trim().is_empty())
+        {
+            return Err(AxonError::runtime_failure("Memory golden set 任务断言无效"));
+        }
+    }
     for case_hits in &input.hits_by_case {
         if case_hits.case_id.trim().is_empty() {
             return Err(AxonError::runtime_failure("Memory golden set 命中结果无效"));
@@ -314,6 +400,11 @@ fn validate_golden_set(input: &MemoryGoldenSetEvaluationInput) -> AxonResult<()>
             if hit.content_ref.trim().is_empty() || hit.rank == 0 {
                 return Err(AxonError::runtime_failure("Memory golden set 命中项无效"));
             }
+        }
+    }
+    for observation in &input.task_observations {
+        if observation.case_id.trim().is_empty() {
+            return Err(AxonError::runtime_failure("Memory golden set 任务观测无效"));
         }
     }
     Ok(())
@@ -328,6 +419,29 @@ fn missing_case_result(case: &MemoryGoldenCase) -> MemoryGoldenCaseResult {
         forbidden_hit: false,
         expected_rank: None,
         top_content_ref: None,
+        task_passed: case.task_assertions.as_ref().map(|_| false),
+    }
+}
+
+/// 任务级判定：缺观测按失败处理，不默认通过；无任务断言时返回 None。
+fn task_passed(
+    case: &MemoryGoldenCase,
+    observation: Option<&MemoryGoldenTaskObservation>,
+) -> Option<bool> {
+    let assertions = case.task_assertions.as_ref()?;
+    let Some(observation) = observation else {
+        return Some(false);
+    };
+    let called = |tool: &str| observation.called_tools.iter().any(|value| value == tool);
+    if !assertions.must_call.iter().all(|tool| called(tool)) {
+        return Some(false);
+    }
+    if assertions.must_not_call.iter().any(|tool| called(tool)) {
+        return Some(false);
+    }
+    match assertions.expected_verdict {
+        None => Some(true),
+        Some(expected) => Some(observation.verdict == Some(expected)),
     }
 }
 
@@ -449,3 +563,7 @@ fn rate_basis_points(count: usize, total: usize) -> u16 {
     let rate = count.saturating_mul(10_000) / total;
     u16::try_from(rate).unwrap_or(u16::MAX)
 }
+
+#[cfg(test)]
+#[path = "memory_quality_tests.rs"]
+mod tests;

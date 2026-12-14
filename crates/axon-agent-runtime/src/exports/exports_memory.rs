@@ -56,7 +56,8 @@ pub use crate::memory_quality::{
     MEMORY_QUALITY_MAX_STALE_FACT_BASIS_POINTS, MEMORY_QUALITY_MIN_GOLDEN_PASS_BASIS_POINTS,
     MEMORY_QUALITY_REASON_FAILED, MEMORY_QUALITY_REASON_PASSED, MemoryGoldenCase,
     MemoryGoldenCaseHits, MemoryGoldenCaseResult, MemoryGoldenHit, MemoryGoldenSetEvaluationInput,
-    MemoryGoldenSetEvaluationReport, MemoryQualityEvaluationInput, MemoryQualityEvaluationReport,
+    MemoryGoldenSetEvaluationReport, MemoryGoldenTaskAssertions, MemoryGoldenTaskObservation,
+    MemoryGoldenTaskVerdict, MemoryQualityEvaluationInput, MemoryQualityEvaluationReport,
     MemoryQualityEvaluationRuntime,
 };
 pub use crate::memory_recovery::{

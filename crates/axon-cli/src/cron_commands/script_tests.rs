@@ -138,10 +138,11 @@ fn timeout_reclaims_entire_process_tree() {
     );
     #[cfg(not(windows))]
     let script = format!("sleep 30 & echo $! > '{display}'; wait");
-    // 用 .NET Process.Start 起轻量 cmd 子进程：比 Start-Process pwsh 快一个量级，
-    // PID 在超时前必定落盘，所以这里保持 5 秒预算，不拿测试时长换稳定性。
+    // 超时必须覆盖「pwsh 冷启动 + .NET Process.Start + Set-Content 落盘」的最坏耗时：
+    // 并行满载下 5 秒预算会被击穿（2026-12-14 全仓回归实测 PID 文件未写出），
+    // 一旦击穿，超时回收就发生在落盘之前，断言必然失败，属于测试预算问题而非产品缺陷。
     #[cfg(windows)]
-    let timeout = Duration::from_secs(5);
+    let timeout = Duration::from_secs(12);
     #[cfg(not(windows))]
     let timeout = Duration::from_millis(800);
 
@@ -152,7 +153,7 @@ fn timeout_reclaims_entire_process_tree() {
 
     assert!(error.contains("超时"), "错误必须显式说明超时：{error}");
     assert!(
-        elapsed < Duration::from_secs(20),
+        elapsed < Duration::from_secs(25),
         "超时必须收敛，实际耗时 {elapsed:?}"
     );
 
