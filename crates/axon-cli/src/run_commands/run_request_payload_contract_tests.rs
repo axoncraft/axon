@@ -36,8 +36,8 @@ fn workspace_snapshot_prewarm_matches_sync_payload_and_consumes_once() {
     prewarmed_snapshot.workspace.last_seen_at_ms = 0;
     assert_eq!(prewarmed_snapshot, synchronous_snapshot);
     assert_eq!(
-        memory_scope(Some(&prewarmed_snapshot)),
-        memory_scope(Some(&synchronous_snapshot))
+        memory_scope(&config_path, &workspace, Some(&prewarmed_snapshot)),
+        memory_scope(&config_path, &workspace, Some(&synchronous_snapshot))
     );
     assert!(prewarm.resolve().is_err(), "同一预热结果不得重复消费");
 

@@ -99,6 +99,11 @@ impl AgentTurnRuntime {
         let first_turn_id = input.turn_id.0.max(1);
         let mut turn_index = 0_u32;
         let mut tool_loop_guard = ToolLoopGuard::default();
+        // 工具轮次硬上限：异构工具调用没有同构重复特征，同构止损与空转计数都拦不住，
+        // 只能用总数兜底，防止模型在「调用、失败、换参数」之间无限循环。
+        // 正常任务远不会接近这个值，触线即视为异常并强制收口。
+        const AGENT_MAX_TOOL_ROUNDS: u32 = 64;
+        let mut tool_rounds = 0_u32;
         let mut history_window_id: Option<String> = None;
         let mut window_changed = false;
         // DSH 口径的溢出恢复（maxOverflowRetries = 1）：上游报上下文溢出时强制换窗，
@@ -545,6 +550,14 @@ impl AgentTurnRuntime {
                     next_messages,
                     ..
                 } => {
+                    tool_rounds = tool_rounds.saturating_add(1);
+                    if tool_rounds > AGENT_MAX_TOOL_ROUNDS {
+                        // 走错误链路而不是返回空内容：上层会把空 content 原样当正常回复发出去，
+                        // 必须让调用方与用户都看见「本轮被中止」，已执行工具的回执仍由上层保留。
+                        return Err(AxonError::runtime_failure(format!(
+                            "工具轮次超过上限 {AGENT_MAX_TOOL_ROUNDS}，已中止本轮执行"
+                        )));
+                    }
                     let mut next_messages = next_messages;
                     if let Some(warning) = tool_loop_guard.observe(&next_messages)? {
                         next_messages.push(AgentModelMessage::runtime_note(

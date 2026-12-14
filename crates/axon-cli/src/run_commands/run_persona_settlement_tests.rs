@@ -442,3 +442,52 @@ fn style_candidate_is_dropped_for_group_rounds() {
         "群聊轮不得采集风格"
     );
 }
+
+#[test]
+fn fallback_affect_prefers_model_verdict() {
+    assert_eq!(
+        fallback_affect(Some(UserAffect::Positive), None),
+        UserAffect::Positive
+    );
+}
+
+#[test]
+fn fallback_affect_reads_two_consecutive_frustrated_turns() {
+    let signals = axon_agent_runtime::ExplicitSignals {
+        affect_sequence: vec![
+            "neutral".to_owned(),
+            "frustrated".to_owned(),
+            "frustrated".to_owned(),
+        ],
+        ..axon_agent_runtime::ExplicitSignals::default()
+    };
+
+    assert_eq!(
+        fallback_affect(None, Some(&signals)),
+        UserAffect::Frustrated
+    );
+}
+
+#[test]
+fn fallback_affect_reads_consecutive_failure_streak() {
+    let signals = axon_agent_runtime::ExplicitSignals {
+        failure_streak: 2,
+        ..axon_agent_runtime::ExplicitSignals::default()
+    };
+
+    assert_eq!(
+        fallback_affect(Some(UserAffect::Unknown), Some(&signals)),
+        UserAffect::Frustrated
+    );
+}
+
+#[test]
+fn fallback_affect_stays_unknown_without_evidence() {
+    let signals = axon_agent_runtime::ExplicitSignals {
+        affect_sequence: vec!["neutral".to_owned(), "frustrated".to_owned()],
+        ..axon_agent_runtime::ExplicitSignals::default()
+    };
+
+    assert_eq!(fallback_affect(None, Some(&signals)), UserAffect::Unknown);
+    assert_eq!(fallback_affect(None, None), UserAffect::Unknown);
+}

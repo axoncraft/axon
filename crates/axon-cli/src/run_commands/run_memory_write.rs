@@ -233,19 +233,8 @@ impl AgentMemoryWriteRuntime {
     }
 
     fn registry_namespace(&self, config_path: &Path, cwd: &Path) -> Option<String> {
-        match crate::runtime_tools::resolve_workspace_cwd(config_path, Some(cwd)) {
-            Ok(Some(workspace_root)) => super::run_workspace_identity::workspace_record(
-                &workspace_root,
-                super::run_execution::now_ms(),
-            )
-            .ok()
-            .map(|workspace| workspace.memory_namespace),
-            // Home 目录树内没有可注册的普通 Workspace，但经验、知识与流程仍必须落在一个
-            // 稳定的桶里：取 Axon 主目录的固定 namespace，与个人画像严格分开，也让检索
-            // 与写入指向同一个位置。
-            Ok(None) => Some(axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()),
-            Err(_) => None,
-        }
+        // 与检索侧共用同一取值：任何一侧偏移都会让写入的记忆检索不到。
+        super::run_workspace_identity::memory_namespace_for(config_path, cwd)
     }
 
     fn personal_search_status(&self, is_root_agent: bool) -> Value {

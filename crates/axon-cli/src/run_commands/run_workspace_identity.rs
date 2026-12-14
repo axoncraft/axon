@@ -10,6 +10,27 @@ pub(crate) fn workspace_record(
         .map_err(|error| error.to_string())
 }
 
+/// 解析工作地点在 Memory 中的 namespace 引用。
+///
+/// 写入与检索必须共用同一取值，任何一侧偏移都会让已写入的记忆检索不到：
+/// Workspace Registry 命中时用注册表分配的 namespace；`~/.axon` 目录树内没有可注册的
+/// 普通 Workspace，固定落主目录桶；两者都取不到才返回 `None`，由调用方回退到按路径
+/// 哈希派生的旧口径。
+pub(crate) fn memory_namespace_for(
+    config_path: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Option<String> {
+    match crate::runtime_tools::resolve_workspace_cwd(config_path, Some(cwd)) {
+        Ok(Some(workspace_root)) => {
+            workspace_record(&workspace_root, super::run_execution::now_ms())
+                .ok()
+                .map(|workspace| workspace.memory_namespace)
+        }
+        Ok(None) => Some(axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()),
+        Err(_) => None,
+    }
+}
+
 /// 将本 turn 已采集的 Workspace Git 事实投影到 Agent pane。
 pub(crate) fn workspace_git_state(
     snapshot: Option<&WorkspaceSnapshot>,

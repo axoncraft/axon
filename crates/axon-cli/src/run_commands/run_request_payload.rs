@@ -146,7 +146,8 @@ pub(super) fn build_run_model_payload(
                 input.performance,
             )?,
         };
-        let memory_scope_event = memory_scope(workspace_snapshot.as_ref());
+        let memory_scope_event =
+            memory_scope(input.config_path, input.cwd, workspace_snapshot.as_ref());
         let memory_recall = prepare_memory_recall_for_run(
             input.config_path,
             input.config,

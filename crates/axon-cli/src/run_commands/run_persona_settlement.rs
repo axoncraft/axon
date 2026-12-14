@@ -37,6 +37,37 @@ pub(super) struct PersonaSettlementInput<'a> {
     pub(super) signals: Option<&'a axon_agent_runtime::ExplicitSignals>,
 }
 
+/// 评估器缺席时的客观兜底：模型不给情绪判定时，用连续受挫与连续失败补齐。
+///
+/// 没有这一层，评估器一次不回就跑在 `Unknown` 上，语气永远不会因用户受挫而收敛。
+fn fallback_affect(
+    model: Option<UserAffect>,
+    signals: Option<&axon_agent_runtime::ExplicitSignals>,
+) -> UserAffect {
+    if let Some(affect) = model
+        && !matches!(affect, UserAffect::Unknown)
+    {
+        return affect;
+    }
+    let Some(signals) = signals else {
+        return UserAffect::Unknown;
+    };
+    let tail_frustrated = signals
+        .affect_sequence
+        .iter()
+        .rev()
+        .take(2)
+        // 统一走 `UserAffect::parse`：与评估器、轨迹序列共用同一套记号，
+        // 记号一旦漂移，这条链路和上层判定会一起暴露，而不是只坏在这里。
+        .filter(|label| matches!(UserAffect::parse(label.trim()), UserAffect::Frustrated))
+        .count()
+        >= 2;
+    if tail_frustrated || signals.failure_streak >= 2 {
+        return UserAffect::Frustrated;
+    }
+    UserAffect::Unknown
+}
+
 /// 结算一轮的人格状态；任何失败只记日志，不影响治理任务结论。
 pub(super) fn settle_persona_turn(input: &PersonaSettlementInput<'_>) {
     let Ok(root) = super::run_session_store::resolved_axon_root(input.config_path) else {
@@ -77,9 +108,7 @@ pub(super) fn settle_persona_turn(input: &PersonaSettlementInput<'_>) {
     let resolved_fatigue = model_fatigue.or_else(|| rule_fatigue(rule_advice.as_ref()));
     let event = PersonaEvent::TurnSettled(TurnSettledInput {
         final_status: input.final_status,
-        user_affect: input
-            .user_affect
-            .map_or(UserAffect::Unknown, UserAffect::parse),
+        user_affect: fallback_affect(input.user_affect.map(UserAffect::parse), input.signals),
         fatigue_level: resolved_fatigue,
         persona_drift_bp: input.persona_drift_bp.unwrap_or(0),
         drift_reason: input.drift_reason.map(ToOwned::to_owned),

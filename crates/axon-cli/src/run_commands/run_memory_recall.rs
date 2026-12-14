@@ -81,6 +81,11 @@ pub(super) struct RunMemoryRecallTraceEvent {
     pub(super) content_ref: String,
     pub(super) score_basis_points: u16,
     pub(super) scope_match: &'static str,
+    /// 该命中是否进入 MemoryRecall section 的注入候选集。
+    ///
+    /// 注意：这不是「模型最终读到」的精确事实，预算裁剪或披露策略可能整体丢弃该
+    /// section。自治反馈判定「记忆是否被采纳」走的是
+    /// `run_memory_usefulness` 的真实引用解析，不要拿本字段代替。
     pub(super) prompt_injected: bool,
     pub(super) tool_guidance_applied: bool,
 }
@@ -400,18 +405,20 @@ fn tool_guidance(hits: &[MemoryHybridHit]) -> Vec<String> {
     agent_model_memory_guidance_projection(hits).tool_guidance
 }
 
-pub(super) fn memory_scope(snapshot: Option<&WorkspaceSnapshot>) -> RunMemoryScopeEvent {
+pub(super) fn memory_scope(
+    config_path: &Path,
+    cwd: &Path,
+    snapshot: Option<&WorkspaceSnapshot>,
+) -> RunMemoryScopeEvent {
     let Some(snapshot) = snapshot else {
+        // Home 树内没有可注册的普通 Workspace：与写入侧同源，落固定的主目录桶。
         return RunMemoryScopeEvent {
-            namespace: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+            namespace: super::run_workspace_identity::memory_namespace_for(config_path, cwd)
+                .unwrap_or_else(|| MEMORY_GLOBAL_NAMESPACE_REF.to_owned()),
             repo: None,
             branch: None,
         };
     };
-    let workspace = sha256_tagged_ref(
-        "workspace",
-        snapshot.requested_cwd.to_string_lossy().as_bytes(),
-    );
     let branch_ref = snapshot
         .git
         .branch
@@ -424,10 +431,9 @@ pub(super) fn memory_scope(snapshot: Option<&WorkspaceSnapshot>) -> RunMemorySco
     });
     let repo_ref = repo.map(|repo| sha256_tagged_ref("repo", repo.as_bytes()));
     RunMemoryScopeEvent {
-        namespace: branch_ref.as_ref().map_or_else(
-            || workspace.clone(),
-            |branch| format!("{workspace}:{branch}"),
-        ),
+        // 快照已带本 turn 的注册记录，直接沿用写入侧的 namespace：
+        // 既与 `memory_scope_refs_with_namespace` 严格同源，也不再解析一次 Registry。
+        namespace: snapshot.workspace.memory_namespace.clone(),
         repo: repo_ref,
         branch: branch_ref,
     }
@@ -450,10 +456,20 @@ mod tests {
     }
 
     #[test]
-    fn home_scope_is_global_and_does_not_create_workspace_namespace() {
-        let scope = memory_scope(None);
+    fn home_scope_resolves_to_the_axon_home_bucket() {
+        let root = axon_test_support::test_temp_dir();
+        let home = root.path().join("home");
+        let cwd = home.join("data");
+        std::fs::create_dir_all(&cwd).expect("创建 Home 子目录");
+        let config_path = home.join("config.toml");
 
-        assert_eq!(scope.namespace, MEMORY_GLOBAL_NAMESPACE_REF);
+        let scope = memory_scope(&config_path, &cwd, None);
+
+        assert_eq!(
+            scope.namespace,
+            axon_memory::AXON_HOME_MEMORY_NAMESPACE,
+            "Home 内的召回必须与写入侧指向同一个主目录桶"
+        );
         assert_eq!(scope.repo, None);
         assert_eq!(scope.branch, None);
     }
@@ -461,11 +477,15 @@ mod tests {
     #[test]
     fn workspace_snapshot_preserves_memory_scope_hash_inputs() {
         let root = axon_test_support::test_temp_dir();
-        let nested = root.path().join("nested");
+        let axon_home = root.path().join("axon-home");
+        std::fs::create_dir_all(&axon_home).expect("创建 Axon 主目录");
+        let config_path = axon_home.join("config.toml");
+        let repo = root.path().join("repo");
+        let nested = repo.join("nested");
         std::fs::create_dir_all(&nested).expect("创建嵌套目录");
-        run_git(root.path(), &["init", "-q"]);
+        run_git(&repo, &["init", "-q"]);
         run_git(
-            root.path(),
+            &repo,
             &["remote", "add", "origin", "https://example.test/axon.git"],
         );
         let snapshot = axon_session::WorkspaceResolver
@@ -473,14 +493,17 @@ mod tests {
             .expect("解析 Workspace 快照");
         let branch = snapshot.git.branch.as_deref().expect("应解析当前分支");
 
-        let scope = memory_scope(Some(&snapshot));
-        let workspace_ref = sha256_tagged_ref(
-            "workspace",
-            snapshot.requested_cwd.to_string_lossy().as_bytes(),
-        );
+        let scope = memory_scope(&config_path, &nested, Some(&snapshot));
         let branch_ref = sha256_tagged_ref("branch", branch.as_bytes());
+        let write_scope = axon_agent_runtime::memory_scope_refs_with_namespace(
+            &snapshot.requested_cwd,
+            snapshot.workspace.memory_namespace.as_str(),
+        );
 
-        assert_eq!(scope.namespace, format!("{workspace_ref}:{branch_ref}"));
+        assert_eq!(
+            scope.namespace, write_scope.namespace_ref,
+            "召回与写入必须落在同一个 Memory namespace"
+        );
         assert_eq!(scope.branch.as_deref(), Some(branch_ref.as_str()));
         assert_eq!(
             scope.repo,
@@ -491,13 +514,16 @@ mod tests {
     #[test]
     fn workspace_without_remote_keeps_git_root_repo_fallback() {
         let root = axon_test_support::test_temp_dir();
+        let axon_home = root.path().join("axon-home");
+        std::fs::create_dir_all(&axon_home).expect("创建 Axon 主目录");
+        let config_path = axon_home.join("config.toml");
         run_git(root.path(), &["init", "-q"]);
         let snapshot = axon_session::WorkspaceResolver
             .resolve_snapshot(root.path(), 1)
             .expect("解析 Workspace 快照");
         let repo = snapshot.workspace_root.to_string_lossy().replace('\\', "/");
 
-        let scope = memory_scope(Some(&snapshot));
+        let scope = memory_scope(&config_path, root.path(), Some(&snapshot));
 
         assert_eq!(scope.repo, Some(sha256_tagged_ref("repo", repo.as_bytes())));
     }

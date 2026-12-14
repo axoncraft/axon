@@ -134,7 +134,9 @@ impl MemoryAutonomyFeedbackRuntime {
             let adopted = adopted_refs.contains(&content_ref);
             let scope_mismatch = scope_mismatch_refs.contains(&content_ref);
             let downranked = downrank_refs.contains(&content_ref) || scope_mismatch;
-            if adopted && !downranked && run_completed && failed_tool_count == 0 {
+            // 正向强化只看「记忆被采纳且轮次完成」：工具失败属于执行层问题，
+            // 与这条记忆是否有用没有因果关系，不能因无关失败冻结整轮强化。
+            if adopted && !downranked && run_completed {
                 boost_record(record, now_ms);
                 report.boosted_records = report.boosted_records.saturating_add(1);
                 if is_procedural(record) {

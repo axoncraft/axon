@@ -134,10 +134,12 @@ fn timeout_reclaims_entire_process_tree() {
     let display = pid_path.display().to_string().replace('\'', "''");
     #[cfg(windows)]
     let script = format!(
-        "$child = Start-Process -FilePath pwsh -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru -WindowStyle Hidden\nSet-Content -LiteralPath '{display}' -Value $child.Id\nWait-Process -Id $child.Id"
+        "$p = [System.Diagnostics.Process]::Start('cmd.exe','/c ping -n 31 127.0.0.1 >nul')\nSet-Content -LiteralPath '{display}' -Value $p.Id\nStart-Sleep -Seconds 30"
     );
     #[cfg(not(windows))]
     let script = format!("sleep 30 & echo $! > '{display}'; wait");
+    // 用 .NET Process.Start 起轻量 cmd 子进程：比 Start-Process pwsh 快一个量级，
+    // PID 在超时前必定落盘，所以这里保持 5 秒预算，不拿测试时长换稳定性。
     #[cfg(windows)]
     let timeout = Duration::from_secs(5);
     #[cfg(not(windows))]
@@ -181,8 +183,10 @@ fn orphaned_pipe_holder_does_not_block_return() {
     let elapsed = started.elapsed();
 
     assert!(output.contains("started"), "已产生的输出不应丢失：{output}");
+    // 后代自然结束要 30 秒；上限留到 15 秒仍能区分「正常收口」与「被后代拖住」，
+    // 同时给并行满载下的 taskkill 与两个 linger 周期留出余量。
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(15),
         "占管道的后代不得拖住返回，实际耗时 {elapsed:?}"
     );
 }
