@@ -115,6 +115,8 @@ fn initialize_schema_once(connection: &Connection) -> AxonResult<()> {
                     ttl_expires_at_ms INTEGER,
                     confidence_basis_points INTEGER NOT NULL,
                     importance_basis_points INTEGER NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    fail_count INTEGER NOT NULL DEFAULT 0,
                     archived_at_ms INTEGER,
                     prompt_text_persisted INTEGER NOT NULL DEFAULT 0,
                     raw_payload_persisted INTEGER NOT NULL DEFAULT 0,
@@ -149,6 +151,7 @@ fn initialize_schema_once(connection: &Connection) -> AxonResult<()> {
         .map_err(|error| {
             AxonError::memory_persistence(format!("Memory SQLite 索引初始化失败: {error}"))
         })?;
+    ensure_record_sample_columns(&transaction)?;
     crate::store_supersession::initialize_supersession_schema(&transaction)?;
     crate::store_thread::initialize_thread_schema(&transaction)?;
     transaction
@@ -266,4 +269,25 @@ pub(super) fn open_connection(path: &Path) -> AxonResult<Connection> {
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(|_| AxonError::memory_persistence("Memory SQLite 外键配置失败"))?;
     Ok(connection)
+}
+
+/// 旧库补列：样本量计数属于后加字段，缺列时原地 ALTER，不重建表、不归档用户数据。
+///
+/// 这两列刻意不进 `REQUIRED_MEMORY_RECORD_COLUMNS`：那里缺失会触发整表归档重建，
+/// 而计数对旧记录没有可信来源，只能补 0，用 ALTER 补列即可。
+fn ensure_record_sample_columns(transaction: &Transaction<'_>) -> AxonResult<()> {
+    let columns = record_table_columns(transaction)?;
+    for column in ["success_count", "fail_count"] {
+        if columns.contains(column) {
+            continue;
+        }
+        transaction
+            .execute_batch(&format!(
+                "ALTER TABLE memory_records ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+            ))
+            .map_err(|error| {
+                AxonError::memory_persistence(format!("Memory SQLite 样本计数列迁移失败: {error}"))
+            })?;
+    }
+    Ok(())
 }

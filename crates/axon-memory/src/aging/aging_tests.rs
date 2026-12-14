@@ -43,6 +43,8 @@ fn record(
         ttl_expires_at_ms: None,
         confidence_basis_points: confidence_bp,
         importance_basis_points: importance_bp,
+        success_count: 0,
+        fail_count: 0,
         vector_id: None,
         archived_at_ms,
         prompt_text_persisted: false,

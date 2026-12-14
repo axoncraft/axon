@@ -132,3 +132,60 @@ fn shared_database_keeps_record_schema_version_authoritative() {
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 只缺样本计数列的旧库必须原地补列：不归档旧表、不丢行、计数补 0。
+///
+/// 这两列刻意不在 `REQUIRED_MEMORY_RECORD_COLUMNS` 里，缺列只能走 ALTER；
+/// 这条测试锁死「补列不重建」的契约，防止以后误把它们加进必需列。
+#[test]
+fn missing_sample_counters_are_added_in_place_without_archiving() {
+    let root = axon_test_support::test_temp_root().join(format!(
+        "axon-memory-schema-counters-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = MemoryConfig::from_config_dir(
+        &root,
+        false,
+        crate::MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION,
+    )
+    .unwrap();
+    {
+        let store = MemorySqliteStore::open(&config).unwrap();
+        store.initialize_schema().unwrap();
+        store
+            .upsert_record(&super::test_fixtures::scoped_record(
+                1,
+                None,
+                "workspace:current",
+            ))
+            .unwrap();
+        store
+            .connection
+            .execute_batch(
+                "ALTER TABLE memory_records DROP COLUMN success_count;\n\
+                 ALTER TABLE memory_records DROP COLUMN fail_count;",
+            )
+            .unwrap();
+    }
+
+    let store = MemorySqliteStore::open(&config).unwrap();
+    store.initialize_schema().unwrap();
+
+    let columns = store.record_table_columns().unwrap();
+    assert!(columns.contains("success_count"), "缺列必须在原表补列");
+    assert!(columns.contains("fail_count"));
+    assert!(
+        store.legacy_record_tables().unwrap().is_empty(),
+        "补列不得把旧表归档"
+    );
+    let preserved = store
+        .get_record(MemoryId(1))
+        .unwrap()
+        .expect("旧行必须保留");
+    assert_eq!(preserved.success_count, 0, "旧行计数只能补 0");
+    assert_eq!(preserved.fail_count, 0);
+}

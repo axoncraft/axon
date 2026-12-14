@@ -100,6 +100,8 @@ pub(crate) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryS
             .transpose()?,
         confidence_basis_points: u16_from_i64(row.get("confidence_basis_points")?)?,
         importance_basis_points: u16_from_i64(row.get("importance_basis_points")?)?,
+        success_count: u32_from_i64(row.get("success_count")?)?,
+        fail_count: u32_from_i64(row.get("fail_count")?)?,
         archived_at_ms: row
             .get::<_, Option<i64>>("archived_at_ms")?
             .map(u64_from_i64)
@@ -215,4 +217,9 @@ pub(crate) fn unique_positive_i64s_from_i64(values: impl Iterator<Item = i64>) -
 
 fn u16_from_i64(value: i64) -> rusqlite::Result<u16> {
     value.try_into().map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// 样本计数只增不减，越界值按边界收敛：一条脏数据不该让整条记录读不出来。
+fn u32_from_i64(value: i64) -> rusqlite::Result<u32> {
+    u32::try_from(value.clamp(0, i64::from(u32::MAX))).map_err(|_| rusqlite::Error::InvalidQuery)
 }

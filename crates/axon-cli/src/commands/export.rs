@@ -309,6 +309,8 @@ fn memory_record_view(record: &MemorySqliteRecord) -> ExportMemoryRecordView {
         updated_at_ms: record.updated_at_ms,
         confidence_basis_points: record.confidence_basis_points,
         importance_basis_points: record.importance_basis_points,
+        success_count: record.success_count,
+        fail_count: record.fail_count,
         vector_indexed: record.vector_id.is_some(),
     }
 }

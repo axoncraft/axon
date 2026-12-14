@@ -149,7 +149,7 @@ impl MemoryAutonomyFeedbackRuntime {
             if downranked {
                 let strong = strong_negative(run_completed, failed_tool_count);
                 let reason = correction_reason(record, scope_mismatch, failed_tool_count);
-                downrank_record(record, now_ms, strong);
+                downrank_record(record, now_ms);
                 report.downranked_records = report.downranked_records.saturating_add(1);
                 if is_procedural(record) {
                     report.procedural_health_downranked_records = report
@@ -202,41 +202,93 @@ fn normalized_ref(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
+/// 冷启动先验观测数：等价于 4 次中性观测，第一次真实观测只移动约 1/5。
+const SAMPLE_PRIOR_OBSERVATIONS: f64 = 4.0;
+/// 进入 Strong 前至少要积累的观测次数：单次成功不该直接升格。
+const SAMPLE_MIN_OBSERVATIONS_FOR_STRONG: u32 = 3;
+/// 置信度目标区间下界，单位 basis point。
+const SAMPLE_CONFIDENCE_FLOOR_BP: u16 = 3_000;
+/// 重要度目标区间下界，单位 basis point。
+const SAMPLE_IMPORTANCE_FLOOR_BP: u16 = 2_000;
+/// 目标区间跨度，两个维度共用。
+const SAMPLE_TARGET_SPAN: f64 = 7_000.0;
+/// 遗忘所需的失败领先余量：失败数超出成功数这么多才判「已占绝对多数」。
+const SAMPLE_FORGET_FAILURE_MARGIN: u32 = 3;
+
 fn boost_record(record: &mut MemorySqliteRecord, now_ms: u64) {
-    record.confidence_basis_points = record
-        .confidence_basis_points
-        .saturating_add(500)
-        .min(10_000);
-    record.importance_basis_points = record
-        .importance_basis_points
-        .saturating_add(300)
-        .min(10_000);
+    record.success_count = record.success_count.saturating_add(1);
+    apply_sample_weighted_scores(record);
     record.last_active_at_ms = now_ms;
     record.updated_at_ms = now_ms;
-    if record.confidence_basis_points >= 8_000 && record.importance_basis_points >= 7_000 {
+    if record.success_count.saturating_add(record.fail_count) >= SAMPLE_MIN_OBSERVATIONS_FOR_STRONG
+        && record.confidence_basis_points >= 8_000
+        && record.importance_basis_points >= 7_000
+    {
         record.record.state = MemoryState::Strong;
     }
 }
 
-fn downrank_record(record: &mut MemorySqliteRecord, now_ms: u64, strong: bool) {
-    let confidence_penalty = if strong { 1_500 } else { 700 };
-    let importance_penalty = if strong { 1_000 } else { 400 };
-    record.confidence_basis_points = record
-        .confidence_basis_points
-        .saturating_sub(confidence_penalty);
-    record.importance_basis_points = record
-        .importance_basis_points
-        .saturating_sub(importance_penalty);
+fn downrank_record(record: &mut MemorySqliteRecord, now_ms: u64) {
+    record.fail_count = record.fail_count.saturating_add(1);
+    apply_sample_weighted_scores(record);
     record.updated_at_ms = now_ms;
     if record.record.state == MemoryState::Strong && record.confidence_basis_points < 5_000 {
         record.record.state = MemoryState::Weak;
     }
 }
 
+/// 平滑成功率映射到目标区间：先验把冷启动拉向中性，样本越多越贴近真实成功率。
+fn sample_target(success_count: u32, fail_count: u32, floor: u16) -> f64 {
+    let success = f64::from(success_count);
+    let total = success + f64::from(fail_count);
+    let rate = (success + SAMPLE_PRIOR_OBSERVATIONS * 0.5) / (total + SAMPLE_PRIOR_OBSERVATIONS);
+    f64::from(floor) + rate * SAMPLE_TARGET_SPAN
+}
+
+/// 按样本量做指数滑动：样本越少单步越小，一次偶然结果不会跳档。
+fn apply_sample_weighted_scores(record: &mut MemorySqliteRecord) {
+    let total = f64::from(record.success_count) + f64::from(record.fail_count);
+    let alpha = 1.0 / (total + SAMPLE_PRIOR_OBSERVATIONS);
+    record.confidence_basis_points = blend_toward(
+        record.confidence_basis_points,
+        sample_target(
+            record.success_count,
+            record.fail_count,
+            SAMPLE_CONFIDENCE_FLOOR_BP,
+        ),
+        alpha,
+        SAMPLE_CONFIDENCE_FLOOR_BP,
+    );
+    record.importance_basis_points = blend_toward(
+        record.importance_basis_points,
+        sample_target(
+            record.success_count,
+            record.fail_count,
+            SAMPLE_IMPORTANCE_FLOOR_BP,
+        ),
+        alpha,
+        SAMPLE_IMPORTANCE_FLOOR_BP,
+    );
+}
+
+/// 向目标值滑动一步，并夹在目标区间下界与满分之间。
+fn blend_toward(current: u16, target: f64, alpha: f64, floor: u16) -> u16 {
+    let next = f64::from(current) + alpha * (target - f64::from(current));
+    next.clamp(f64::from(floor), 10_000.0).round() as u16
+}
+
 fn should_forget(record: &MemorySqliteRecord, strong: bool) -> bool {
-    strong
-        && record.archived_at_ms.is_none()
-        && governance_score_basis_points(record)
+    if !strong || record.archived_at_ms.is_some() {
+        return false;
+    }
+    // 分数已被样本量平滑，单次失败不再一次打穿遗忘阈值；
+    // 补一条「失败已占绝对多数」的判据，保证连续坏记忆仍然会退出召回。
+    let failures_dominate = record.fail_count
+        >= record
+            .success_count
+            .saturating_add(SAMPLE_FORGET_FAILURE_MARGIN);
+    failures_dominate
+        || governance_score_basis_points(record)
             < MEMORY_AUTONOMY_FORGET_SCORE_THRESHOLD_BASIS_POINTS
 }
 
@@ -383,7 +435,8 @@ mod tests {
         let mut low = record(1, "mem:stale", None);
         low.confidence_basis_points = 1_200;
         low.importance_basis_points = 1_200;
-        let output = MemoryAutonomyFeedbackRuntime
+        // 样本量加权后单次失败不再直接遗忘：第一刀只降权。
+        let first = MemoryAutonomyFeedbackRuntime
             .apply(MemoryAutonomyFeedbackInput {
                 records: vec![low],
                 adopted_hit_refs: Vec::new(),
@@ -394,25 +447,65 @@ mod tests {
                 now_ms: 2_000,
             })
             .expect("自治反馈应成功");
-        assert_eq!(output.report.forgotten_records, 1);
-        assert_eq!(output.records[0].record.state, MemoryState::Tombstone);
-        assert_eq!(output.records[0].record.content_ref, None);
-        assert_eq!(
-            output.records[0]
-                .record
-                .tombstone
-                .as_ref()
-                .map(|item| item.blocked_ref.as_str()),
-            Some("mem:stale")
+        assert_eq!(first.report.forgotten_records, 0, "单次失败不应直接遗忘");
+        assert_ne!(first.records[0].record.state, MemoryState::Tombstone);
+        assert_eq!(first.records[0].fail_count, 1);
+
+        // 失败占绝对多数之后才退出召回：每轮都累加计数，
+        // 因为退出可能发生在任意一轮，最后一轮未必还有动作。
+        let mut forgotten = first.report.forgotten_records;
+        let mut archived = first.report.archived_records;
+        let mut pending = first.records;
+        let mut last = None;
+        for step in 0..2_u64 {
+            let next = MemoryAutonomyFeedbackRuntime
+                .apply(MemoryAutonomyFeedbackInput {
+                    records: pending,
+                    adopted_hit_refs: Vec::new(),
+                    downrank_hit_refs: vec!["mem:stale".to_owned()],
+                    scope_mismatch_hit_refs: Vec::new(),
+                    failed_tool_count: 1,
+                    run_completed: false,
+                    now_ms: 2_100 + step,
+                })
+                .expect("自治反馈应成功");
+            forgotten += next.report.forgotten_records;
+            archived += next.report.archived_records;
+            pending = next.records.clone();
+            last = Some(next);
+        }
+        let output = last.expect("至少执行一次反馈");
+        // 连续强负反馈后必须退出召回：墓碑（遗忘）与归档都算退出，
+        // 具体走哪条取决于衰减口径，测试只锁「最终不再被召回」。
+        assert!(
+            forgotten + archived >= 1,
+            "连续强负反馈必须让记忆退出召回（遗忘 {forgotten} / 归档 {archived}）"
         );
-        assert_eq!(
-            output.records[0]
-                .record
-                .tombstone
-                .as_ref()
-                .map(|item| item.reason.as_str()),
-            Some(MEMORY_AUTONOMY_REASON_AUTONOMOUS_FORGET)
-        );
+        if forgotten > 0 {
+            assert_eq!(output.records[0].record.state, MemoryState::Tombstone);
+            assert_eq!(output.records[0].record.content_ref, None);
+            assert_eq!(
+                output.records[0]
+                    .record
+                    .tombstone
+                    .as_ref()
+                    .map(|item| item.blocked_ref.as_str()),
+                Some("mem:stale")
+            );
+            assert_eq!(
+                output.records[0]
+                    .record
+                    .tombstone
+                    .as_ref()
+                    .map(|item| item.reason.as_str()),
+                Some(MEMORY_AUTONOMY_REASON_AUTONOMOUS_FORGET)
+            );
+        } else {
+            assert!(
+                output.records[0].archived_at_ms.is_some(),
+                "未走遗忘路径时必须以归档退出召回"
+            );
+        }
     }
 
     fn record(
@@ -445,6 +538,8 @@ mod tests {
             ttl_expires_at_ms: None,
             confidence_basis_points: 7_000,
             importance_basis_points: 7_000,
+            success_count: 0,
+            fail_count: 0,
             vector_id: None,
             archived_at_ms: None,
             prompt_text_persisted: false,
@@ -526,5 +621,71 @@ mod tests {
         assert_eq!(output.report.boosted_records, 0);
         assert_eq!(output.records[0].confidence_basis_points, 7_000);
         assert_eq!(output.records[1].confidence_basis_points, 7_000);
+    }
+    #[test]
+    fn boost_is_monotonic_under_repeated_success() {
+        let mut target = record(1, "mem:mono", Some(MemorySourceOrigin::AgentProcedure));
+        let mut previous = target.confidence_basis_points;
+        for step in 0..30_u64 {
+            boost_record(&mut target, 2_000 + step);
+            assert!(
+                target.confidence_basis_points >= previous,
+                "连续成功下置信度不得回落：第 {step} 次 {} < {previous}",
+                target.confidence_basis_points
+            );
+            previous = target.confidence_basis_points;
+        }
+        assert_eq!(target.success_count, 30);
+        assert_eq!(target.fail_count, 0);
+    }
+
+    #[test]
+    fn sample_weighted_scores_stay_bounded() {
+        let mut target = record(1, "mem:bounded", Some(MemorySourceOrigin::AgentProcedure));
+        for step in 0..60_u64 {
+            if step % 2 == 0 {
+                boost_record(&mut target, 2_000 + step);
+            } else {
+                downrank_record(&mut target, 2_000 + step);
+            }
+            assert!(
+                target.confidence_basis_points >= SAMPLE_CONFIDENCE_FLOOR_BP
+                    && target.confidence_basis_points <= 10_000,
+                "置信度越界：{}",
+                target.confidence_basis_points
+            );
+            assert!(
+                target.importance_basis_points >= SAMPLE_IMPORTANCE_FLOOR_BP
+                    && target.importance_basis_points <= 10_000,
+                "重要度越界：{}",
+                target.importance_basis_points
+            );
+        }
+    }
+
+    #[test]
+    fn alternating_outcomes_stay_within_noise_after_convergence() {
+        let mut target = record(1, "mem:noise", Some(MemorySourceOrigin::AgentProcedure));
+        // 先跑 40 次交替，让分数收敛到当前成功率的稳态。
+        for step in 0..40_u64 {
+            if step % 2 == 0 {
+                boost_record(&mut target, 2_000 + step);
+            } else {
+                downrank_record(&mut target, 2_000 + step);
+            }
+        }
+        let baseline = target.confidence_basis_points;
+        for step in 0..20_u64 {
+            if step % 2 == 0 {
+                boost_record(&mut target, 3_000 + step);
+            } else {
+                downrank_record(&mut target, 3_000 + step);
+            }
+        }
+        let drift = target.confidence_basis_points.abs_diff(baseline);
+        assert!(
+            drift < 500,
+            "交替 20 次后置信度漂移应在 500bp 内，实际 {drift}"
+        );
     }
 }

@@ -317,6 +317,8 @@ fn sqlite_record(
         ttl_expires_at_ms,
         confidence_basis_points: input.candidate.confidence_basis_points,
         importance_basis_points: input.importance_basis_points,
+        success_count: 0,
+        fail_count: 0,
         vector_id,
         archived_at_ms: None,
         prompt_text_persisted: false,

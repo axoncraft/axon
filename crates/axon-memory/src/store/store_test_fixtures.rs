@@ -39,6 +39,8 @@ pub(crate) fn scoped_record(
         ttl_expires_at_ms: None,
         confidence_basis_points: 9_000,
         importance_basis_points: 8_000,
+        success_count: 0,
+        fail_count: 0,
         vector_id: None,
         archived_at_ms: None,
         prompt_text_persisted: false,

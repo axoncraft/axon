@@ -112,6 +112,10 @@ pub struct MemorySqliteRecord {
     pub confidence_basis_points: u16,
     /// 重要度，单位 basis point。
     pub importance_basis_points: u16,
+    /// 正向采纳成功样本数：升降权按样本量加权时作为观测次数。
+    pub success_count: u32,
+    /// 采纳后失败样本数：升降权按样本量加权时作为观测次数。
+    pub fail_count: u32,
     /// 向量索引 ID；无 embedding 时为 None。
     pub vector_id: Option<i64>,
     /// 归档时间；None 表示活跃。

@@ -74,6 +74,8 @@ pub(super) struct ExportMemoryRecordView {
     pub(super) updated_at_ms: u64,
     pub(super) confidence_basis_points: u16,
     pub(super) importance_basis_points: u16,
+    pub(super) success_count: u32,
+    pub(super) fail_count: u32,
     pub(super) vector_indexed: bool,
 }
 

@@ -14,11 +14,11 @@ const UPSERT_MEMORY_RECORD_SQL: &str = r"
         source_session_id, source_cell_id, memory_summary, evidence_ref,
         tombstone_blocked_ref, tombstone_reason, namespace_ref, repo_ref, user_ref,
         vector_id, created_at_ms, updated_at_ms, last_active_at_ms, ttl_expires_at_ms,
-        confidence_basis_points, importance_basis_points, archived_at_ms,
-        prompt_text_persisted, raw_payload_persisted, remote_write_allowed
+        confidence_basis_points, importance_basis_points, success_count, fail_count,
+        archived_at_ms, prompt_text_persisted, raw_payload_persisted, remote_write_allowed
     ) VALUES (
         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-        ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+        ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
     )
     ON CONFLICT(memory_id) DO UPDATE SET
         candidate_id = excluded.candidate_id,
@@ -41,6 +41,8 @@ const UPSERT_MEMORY_RECORD_SQL: &str = r"
         ttl_expires_at_ms = excluded.ttl_expires_at_ms,
         confidence_basis_points = excluded.confidence_basis_points,
         importance_basis_points = excluded.importance_basis_points,
+        success_count = excluded.success_count,
+        fail_count = excluded.fail_count,
         archived_at_ms = excluded.archived_at_ms,
         prompt_text_persisted = excluded.prompt_text_persisted,
         raw_payload_persisted = excluded.raw_payload_persisted,
@@ -80,6 +82,8 @@ pub(crate) fn upsert_record_on_connection(
                 optional_i64_from_u64(record.ttl_expires_at_ms)?,
                 i64::from(record.confidence_basis_points),
                 i64::from(record.importance_basis_points),
+                i64::from(record.success_count),
+                i64::from(record.fail_count),
                 optional_i64_from_u64(record.archived_at_ms)?,
                 sqlite_bool(record.prompt_text_persisted),
                 sqlite_bool(record.raw_payload_persisted),
