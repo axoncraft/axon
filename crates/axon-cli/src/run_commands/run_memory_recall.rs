@@ -94,7 +94,24 @@ pub(super) fn prepare_memory_recall_for_run(
     scope: RunMemoryScopeEvent,
     performance: Option<&dyn TurnPerformanceRecorder>,
 ) -> PreparedMemoryRecall {
+    let recall_started = std::time::Instant::now();
     let Ok(orchestrator) = init_memory_orchestrator(config_path, config) else {
+        // 不可用也要留一行：否则「这条链路从来没跑过」与「跑了但没命中」无法区分。
+        crate::runtime_memory_metrics::record_recall(
+            config_path,
+            crate::runtime_memory_metrics::MemoryRecallSample {
+                sampled_at_ms: crate::runtime_memory_metrics::current_ms(),
+                pid: std::process::id(),
+                status: MEMORY_RECALL_STATUS_SKIPPED.to_owned(),
+                query_chars: u32::try_from(prompt.chars().count()).unwrap_or(u32::MAX),
+                hit_count: 0,
+                prompt_injected_count: 0,
+                top_score_basis_points: 0,
+                elapsed_ms: u64::try_from(recall_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                hit_ref_fingerprints: Vec::new(),
+                namespace: "memory-scope:unknown".to_owned(),
+            },
+        );
         return skipped("memory orchestrator unavailable");
     };
 
@@ -163,6 +180,31 @@ pub(super) fn prepare_memory_recall_for_run(
         &scoped_records,
         embedding_status,
         reason,
+    );
+
+    // 认知遥测：只登记形状与计数，不落查询正文与记忆内容；失败只告警。
+    crate::runtime_memory_metrics::record_recall(
+        config_path,
+        crate::runtime_memory_metrics::MemoryRecallSample {
+            sampled_at_ms: crate::runtime_memory_metrics::current_ms(),
+            pid: std::process::id(),
+            status: status.to_owned(),
+            query_chars: u32::try_from(prompt.chars().count()).unwrap_or(u32::MAX),
+            hit_count: u32::try_from(event.hit_count).unwrap_or(u32::MAX),
+            prompt_injected_count: u32::try_from(
+                event.trace.iter().filter(|hit| hit.prompt_injected).count(),
+            )
+            .unwrap_or(u32::MAX),
+            top_score_basis_points: event
+                .trace
+                .iter()
+                .map(|hit| hit.score_basis_points)
+                .max()
+                .unwrap_or(0),
+            elapsed_ms: u64::try_from(recall_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            hit_ref_fingerprints: crate::runtime_memory_metrics::limited_refs(&event.hit_refs),
+            namespace: event.scope.namespace.clone(),
+        },
     );
 
     PreparedMemoryRecall {

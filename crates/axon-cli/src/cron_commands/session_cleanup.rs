@@ -78,6 +78,9 @@ pub(crate) struct SessionCleanupReport {
     pub(crate) deleted_temp_entry_count: usize,
     pub(crate) deleted_mcp_schema_cache_count: usize,
     pub(crate) deleted_archive_file_count: usize,
+    /// 回收的 workspace 搜索索引目录数（dry-run 为预计值）。
+    #[serde(default)]
+    pub(crate) deleted_search_index_count: usize,
     /// 被重写为「会话头 + 压缩快照 + 最近窗口」的 thread 数。
     pub(crate) rewritten_thread_count: usize,
     /// 窗口重写移出 thread 文件的轮次数。
@@ -317,6 +320,7 @@ fn apply_file_cleanup_counts(report: &mut SessionCleanupReport, counts: FileClea
     report.deleted_temp_entry_count = counts.temp_entries;
     report.deleted_mcp_schema_cache_count = counts.mcp_schema_rows;
     report.deleted_archive_file_count = counts.archive_files;
+    report.deleted_search_index_count = counts.search_index_entries;
 }
 
 #[path = "session_cleanup_files.rs"]

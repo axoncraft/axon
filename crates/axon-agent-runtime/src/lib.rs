@@ -581,6 +581,7 @@ pub use runtime_limits::{
     MAILBOX_DELIVERY_RETRY_MAX_BACKOFF, MAILBOX_HYDRATE_BATCH_LIMIT, MAILBOX_MESSAGE_MAX_CHARS,
     MAILBOX_MESSAGE_RETENTION, SHELL_ARTIFACT_DIR_NAME, SHELL_ARTIFACT_FILE_SUFFIX,
 };
+pub use search_index::{SEARCH_INDEX_DIRECTORY, SEARCH_INDEX_FILE};
 pub use semantic_commit::{
     ChangePattern, CommitScope, SemanticCommit, SemanticCommitType, generate_semantic_commit,
     generate_short_commit,
