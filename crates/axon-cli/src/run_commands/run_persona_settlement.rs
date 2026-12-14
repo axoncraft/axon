@@ -8,7 +8,7 @@ use axon_domain::DisclosurePolicy;
 use axon_persona::{
     PersonaEvent, TurnFinalStatus, TurnSettledInput, UserAffect,
     domain::scene_frame::Audience,
-    infrastructure::{PersonaStore, persona_store_path},
+    infrastructure::{PersonaStore, SettlementOutcome, persona_store_path},
 };
 
 /// 一轮的结算输入。
@@ -70,15 +70,17 @@ pub(super) fn settle_persona_turn(input: &PersonaSettlementInput<'_>) {
             advice.fatigue, advice.cause
         ));
     }
+    // 评估器判定优先：有模型给出的疲劳档时不再用规则层兜底。
+    let model_fatigue = input
+        .user_fatigue
+        .and_then(axon_persona::FatigueLevel::parse);
+    let resolved_fatigue = model_fatigue.or_else(|| rule_fatigue(rule_advice.as_ref()));
     let event = PersonaEvent::TurnSettled(TurnSettledInput {
         final_status: input.final_status,
         user_affect: input
             .user_affect
             .map_or(UserAffect::Unknown, UserAffect::parse),
-        fatigue_level: input
-            .user_fatigue
-            .and_then(axon_persona::FatigueLevel::parse)
-            .or_else(|| rule_fatigue(rule_advice.as_ref())),
+        fatigue_level: resolved_fatigue,
         persona_drift_bp: input.persona_drift_bp.unwrap_or(0),
         drift_reason: input.drift_reason.map(ToOwned::to_owned),
         now_ms: axon_time::unix_now_ms(),
@@ -93,10 +95,58 @@ pub(super) fn settle_persona_turn(input: &PersonaSettlementInput<'_>) {
         input.assistant_part_id,
         input.final_status,
     );
-    match store.settle(&owner, &event, Audience::Private, &idempotency_key) {
-        Ok(outcome) => axon_logger::debug(&format!("persona_settlement: {outcome:?}")),
-        Err(error) => axon_logger::warning(&format!("persona_settlement: {error}")),
-    }
+    // 先结算再登记遥测：样本里带上结算结果，失败轮与重放轮才能与正常轮区分。
+    let settlement = match store.settle(&owner, &event, Audience::Private, &idempotency_key) {
+        Ok(outcome) => {
+            let label = match &outcome {
+                SettlementOutcome::Applied { .. } => "applied",
+                SettlementOutcome::AlreadyApplied => "alreadyApplied",
+                SettlementOutcome::Unchanged => "unchanged",
+            };
+            axon_logger::debug(&format!("persona_settlement: {outcome:?}"));
+            label
+        }
+        Err(error) => {
+            axon_logger::warning(&format!("persona_settlement: {error}"));
+            "failed"
+        }
+    };
+    // 认知遥测：登记评估器标签、规则层建议与结算结果，全部取自已有字段，不额外推断。
+    crate::runtime_affect_metrics::record(
+        input.config_path,
+        crate::runtime_affect_metrics::AffectSample {
+            sampled_at_ms: crate::runtime_affect_metrics::current_ms(),
+            pid: std::process::id(),
+            final_status: final_status_label(input.final_status).to_owned(),
+            settlement: settlement.to_owned(),
+            affect_label: input.user_affect.unwrap_or_default().to_owned(),
+            fatigue_label: input.user_fatigue.unwrap_or_default().to_owned(),
+            affect_sequence_len: u32::try_from(
+                input
+                    .signals
+                    .map_or(0, |signals| signals.affect_sequence.len()),
+            )
+            .unwrap_or(u32::MAX),
+            affect_sequence_tail: crate::runtime_affect_metrics::sequence_tail(
+                input
+                    .signals
+                    .map(|signals| signals.affect_sequence.as_slice()),
+            ),
+            rule_fatigue: rule_advice
+                .as_ref()
+                .map(|advice| fatigue_label(advice.fatigue).to_owned())
+                .unwrap_or_default(),
+            rule_cause: rule_advice
+                .as_ref()
+                .map(|advice| advice.cause.clone())
+                .unwrap_or_default(),
+            resolved_fatigue: resolved_fatigue
+                .map(|level| level.as_token().to_owned())
+                .unwrap_or_default(),
+            resolved_from_model: model_fatigue.is_some(),
+            persona_drift_bp: input.persona_drift_bp.unwrap_or(0),
+        },
+    );
     // 发布受 24 小时限频保护：窗口内直接返回 None，不会额外写库。
     match store.publish_style_if_due(&owner, axon_time::unix_now_ms()) {
         Ok(Some(revision)) => axon_logger::debug(&format!(
@@ -227,6 +277,24 @@ fn rule_fatigue(
         axon_agent_runtime::FatigueAdvice::Light => Some(axon_persona::FatigueLevel::Low),
         axon_agent_runtime::FatigueAdvice::Normal => Some(axon_persona::FatigueLevel::Normal),
         axon_agent_runtime::FatigueAdvice::Heavy => Some(axon_persona::FatigueLevel::High),
+    }
+}
+
+/// 终态标签；遥测只落稳定小写记号，不落 Debug 输出。
+fn final_status_label(status: TurnFinalStatus) -> &'static str {
+    match status {
+        TurnFinalStatus::Completed => "completed",
+        TurnFinalStatus::Failed => "failed",
+        TurnFinalStatus::Interrupted => "interrupted",
+    }
+}
+
+/// 规则层精力档的稳定记号。
+fn fatigue_label(advice: axon_agent_runtime::FatigueAdvice) -> &'static str {
+    match advice {
+        axon_agent_runtime::FatigueAdvice::Light => "light",
+        axon_agent_runtime::FatigueAdvice::Normal => "normal",
+        axon_agent_runtime::FatigueAdvice::Heavy => "heavy",
     }
 }
 

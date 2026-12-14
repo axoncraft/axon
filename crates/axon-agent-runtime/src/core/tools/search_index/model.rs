@@ -7,8 +7,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub(crate) const INDEX_FORMAT_VERSION: u32 = 1;
-pub(crate) const SEARCH_INDEX_DIRECTORY: &str = "search-index";
-pub(crate) const SEARCH_INDEX_FILE: &str = "index.json";
+/// workspace 索引目录名（位于运行态 `data` 根之下）。
+pub const SEARCH_INDEX_DIRECTORY: &str = "search-index";
+/// 单个 workspace 索引的文件名。
+pub const SEARCH_INDEX_FILE: &str = "index.json";
 pub(crate) const SEARCH_INDEX_MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
 pub(crate) const SEARCH_INDEX_MAX_INDEXED_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const SEARCH_INDEX_MIN_WORKSPACE_FILES: usize = 16;

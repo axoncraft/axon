@@ -22,6 +22,7 @@ mod trigram;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) use manager::{IndexQuery, SearchIndexManager};
+pub use model::{SEARCH_INDEX_DIRECTORY, SEARCH_INDEX_FILE};
 
 static GLOBAL_MANAGER: OnceLock<Arc<SearchIndexManager>> = OnceLock::new();
 

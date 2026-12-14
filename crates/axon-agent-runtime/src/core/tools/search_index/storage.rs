@@ -1,7 +1,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
@@ -76,12 +76,20 @@ fn replace_file(temporary: &PathBuf, target: &PathBuf) -> io::Result<()> {
 fn index_path(key: &IndexKey) -> Option<PathBuf> {
     let config_path = axon_config::ConfigLoader::default_user_config_path().ok()?;
     let runtime_root = axon_config::runtime_axon_root_path(&config_path).ok()?;
-    Some(
-        runtime_root
-            .join(SEARCH_INDEX_DIRECTORY)
-            .join(key_directory_name(key))
-            .join(SEARCH_INDEX_FILE),
-    )
+    Some(index_file_path(&runtime_root, key))
+}
+
+/// 索引文件的固定位置：`<runtime_root>/data/search-index/<key hash>/index.json`。
+///
+/// 索引是运行态缓存，落盘位置与日志、遥测同在 `data` 根下；
+/// 运行根只保留配置、身份与 skills 这类需要长期留存的内容。
+/// 该路径同时决定保留期清理的扫描根，改动必须两边同步。
+fn index_file_path(runtime_root: &Path, key: &IndexKey) -> PathBuf {
+    runtime_root
+        .join(axon_config::AXON_RUNTIME_DATA_DIR)
+        .join(SEARCH_INDEX_DIRECTORY)
+        .join(key_directory_name(key))
+        .join(SEARCH_INDEX_FILE)
 }
 
 fn key_directory_name(key: &IndexKey) -> String {
@@ -99,7 +107,7 @@ fn checksum(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{STORED_INDEX_CHECKSUM_SEPARATOR, checksum, decode};
+    use super::{STORED_INDEX_CHECKSUM_SEPARATOR, checksum, decode, index_file_path};
     use crate::search_index::model::{
         FileFingerprint, INDEX_FORMAT_VERSION, IndexKey, IndexSnapshot, IndexedFile,
         SEARCH_INDEX_SCHEMA_VERSION, TrigramKey,
@@ -175,5 +183,22 @@ mod tests {
         let decoded = decode(&encoded(&snapshot), &IndexKey::new(root, false, true)).unwrap();
 
         assert_eq!(decoded.path_of(7), Some("src/lib.rs"));
+    }
+
+    #[test]
+    fn index_file_lives_under_runtime_data_directory() {
+        let key = IndexKey::new(
+            std::path::Path::new("E:/axon-search-index-test"),
+            false,
+            true,
+        );
+        let path = index_file_path(std::path::Path::new("E:/axon-root"), &key);
+        let text = path.to_string_lossy().replace('\\', "/");
+
+        assert!(
+            text.starts_with("E:/axon-root/data/search-index/"),
+            "索引必须落在 <root>/data/search-index 下，清理任务按同一路径扫描：{text}"
+        );
+        assert!(text.ends_with("/index.json"));
     }
 }

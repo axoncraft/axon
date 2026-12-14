@@ -80,10 +80,14 @@ pub mod providers_http_adapter;
 /// 网关扩展路由的装配：各路由族的唯一组合点。
 mod route_handler_registry;
 mod run_commands;
+#[path = "runtime/affect_metrics.rs"]
+mod runtime_affect_metrics;
 #[path = "runtime/capability_routing.rs"]
 mod runtime_capability_routing;
 #[path = "runtime/memory_consolidation.rs"]
 mod runtime_memory_consolidation;
+#[path = "runtime/memory_metrics.rs"]
+mod runtime_memory_metrics;
 #[path = "runtime/paths.rs"]
 mod runtime_paths;
 #[path = "runtime/persona_context.rs"]
