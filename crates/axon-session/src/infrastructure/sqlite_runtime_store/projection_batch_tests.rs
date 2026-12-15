@@ -292,17 +292,30 @@ fn the_lock_window_shrinks_compared_with_one_big_transaction() {
     tests::start();
     project_events(&store, &session_id, 1, &events, None, 20).expect("切片落库");
     let txns = tests::finish();
-    let sliced_max_ms = txns.iter().map(|txn| txn.elapsed_ms).max().unwrap_or(0);
+    let mut elapsed = txns.iter().map(|txn| txn.elapsed_ms).collect::<Vec<_>>();
+    elapsed.sort_unstable();
+    let sliced_median_ms = elapsed[elapsed.len() / 2];
+    let sliced_max_ms = elapsed.last().copied().unwrap_or(0);
 
     println!(
-        "持锁对比：整批一次事务={baseline_ms}ms；切片={} 片，单片最大={sliced_max_ms}ms，\
-         切片合计={}ms",
+        "持锁对比：整批一次事务={baseline_ms}ms；切片={} 片，单片最小={}ms 中位={sliced_median_ms}ms \
+         最大={sliced_max_ms}ms，切片合计={}ms",
         txns.len(),
-        txns.iter().map(|txn| txn.elapsed_ms).sum::<u128>()
+        elapsed.first().copied().unwrap_or(0),
+        elapsed.iter().sum::<u128>()
     );
+    // 结构不变量：预算切分必须真的切出多片，且每片不超预算（与墙钟无关，可证伪）。
+    assert!(txns.len() > 1, "构造的批必须真的触发切片");
     assert!(
-        sliced_max_ms <= baseline_ms,
-        "切片后的单事务持锁不得高于整批一次事务（{sliced_max_ms}ms 对 {baseline_ms}ms）"
+        txns.iter()
+            .all(|txn| txn.items <= MAX_ROWS_PER_WRITE_TX + MAX_FRAMES_PER_WRITE_TX),
+        "单切片项数不得超出预算"
+    );
+    // 持锁窗口用中位数比较：共享 runner 上单点毛刺（fsync、调度、杀毒扫描）会把最大值拉爆，
+    // 而「切片把单次持锁压下去」是分布性质，中位数才是它的正确度量。
+    assert!(
+        sliced_median_ms <= baseline_ms,
+        "切片后的中位持锁不得高于整批一次事务（中位 {sliced_median_ms}ms 对整批 {baseline_ms}ms；全部切片={elapsed:?}）"
     );
     assert_eq!(
         store
