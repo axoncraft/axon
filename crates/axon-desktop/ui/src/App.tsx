@@ -49,6 +49,7 @@ import { useConnectionProbe } from '@axon/ui-core/useConnectionProbe';
 import { composerHasDraft } from '@axon/ui-core/composerDraft';
 import { OnboardingWindow } from './components/onboarding/OnboardingWindow';
 import { notifyDesktopReady, useWindowDynamicSurfaces } from './windowSurfaces';
+import { useCompanionIslandBridge } from './useCompanionIslandBridge';
 import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 
 /*
@@ -58,24 +59,13 @@ import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
  * 业务数据仍由各视图自行从后端读取，壳层不做缓存也不维护第二份事实。
  */
 
-/**
- * 工作区与会话清单的静默刷新间隔。
- *
- * 会话可能由其它渠道产生（例如 TUI 新开一条），界面必须能自己发现。整份清单只有
- * 这一条定时器（侧栏不再自建一条），刷新全程不显示加载态、失败也不打扰用户，
- * 由下一次连接探活统一报连接问题。
- */
+/** 工作区与会话清单的静默刷新间隔（全壳层唯一一份定时器）。 */
 const SESSION_REFRESH_MS = 15000;
 /** 侧栏折叠组合键。 */
 const SIDEBAR_TOGGLE_KEY = 'b';
 /** 设置弹窗组合键。 */
 const SETTINGS_KEY = ',';
-/**
- * 窗口窄于此值时侧栏自动收成 56px 图标轨。
- *
- * 桌面端没有响应式断点可用（整窗就是一屏），因此窗口宽度是唯一的外形事实：
- * 低于这条线时中间内容列已经放不下 280 + 320 两根栏，收起侧栏比压扁正文更可读。
- */
+/** 窗口窄于此值时侧栏自动收成 56px 图标轨。 */
 const AUTO_COLLAPSE_WIDTH = 1024;
 
 export const App: React.FC = () => {
@@ -486,6 +476,12 @@ export const App: React.FC = () => {
     setIsSettingsOpen(true);
   }, []);
 
+  const { heroPendingQuestion } = useCompanionIslandBridge({
+    workspaces, activeWorkspace, selection, sessionTitle: selectedSession?.title ?? null,
+    sessionRuntime, health, configRevision, onSelectSession: selectSession, onOpenSettingsAt: openSettingsAt,
+    onWorkspacesChange: workspaceFeed.setWorkspaces, onRefreshWorkspaces: workspaceFeed.retry,
+  });
+
   /** 命令面板候选：清单与动作由 `paletteItems` 独占，壳层只注入依赖。 */
   const paletteItems = useMemo(
     () =>
@@ -502,14 +498,7 @@ export const App: React.FC = () => {
     [connection.snapshot, openSettingsAt, selectSession, workspaces],
   );
 
-
-  /**
-   * 接收会话视图上报的运行态事实。
-   *
-   * 值没变就保留原引用：上报方每轮都会新建一个事实对象，照单全收地换引用会让
-   * App 每轮重渲染，而重渲染又让上报方的回调换引用、再次上报，形成自激循环。
-   * 这里按值比较后返回原引用，React 会直接跳过这次更新，循环因此断开。
-   */
+  /** 接收会话视图上报的运行态事实（按值比较防止自激循环）。 */
   const applyRuntimeFacts = useCallback((facts: SessionRuntimeFacts) => {
     setSessionRuntime((previous) => (sameRuntimeFacts(previous, facts) ? previous : facts));
   }, []);
@@ -629,6 +618,7 @@ export const App: React.FC = () => {
               onRuntimeFacts={applyRuntimeFacts}
               originBar={originBarFor(selection, setCurrentTab, selectSession)}
               mcp={mcp}
+              heroPendingQuestion={heroPendingQuestion}
             />
           </ErrorBoundary>
         )}

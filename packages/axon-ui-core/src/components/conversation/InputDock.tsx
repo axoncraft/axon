@@ -197,6 +197,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     partial: voice.partial,
     phase: voice.phase,
     cancel: voice.cancel,
+    start: voice.toggle,
     captionSink: voiceCaptionSink,
     phaseSink: voicePhaseSink,
     stopToken: voiceStopToken,

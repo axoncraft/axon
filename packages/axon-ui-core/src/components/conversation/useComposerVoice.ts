@@ -77,6 +77,7 @@ export function useComposerVoice({
   reasoningEffort,
   maxRecordingMs = MAX_RECORDING_MS,
   autoStartOnConfirm = true,
+  keepAliveOnBlur = false,
 }: ComposerVoiceOptions): ComposerVoice {
   const [phase, setPhase] = React.useState<VoicePhase>('idle');
   const [partial, setPartial] = React.useState('');
@@ -547,9 +548,10 @@ export function useComposerVoice({
   });
 
   /*
-   * 任意活跃态下 Esc / window.blur / visibilitychange (hidden) 立即关闭麦克风并落回 idle。
+   * 任意活跃态下 Esc / window.blur / visibilitychange (hidden) 立即关闭麦克风并落回 idle；
+   * 独立灵动岛免提通话传入 keepAliveOnBlur 后，切到其他桌面窗口仍保持通话，仅 Esc/结束键收线。
    */
-  useVoiceWindowGuards(active || phase !== 'idle', closeToIdle);
+  useVoiceWindowGuards(active || phase !== 'idle', closeToIdle, keepAliveOnBlur);
 
   autoFinishRef.current = () => {
     if (!activeRef.current || phaseRef.current !== 'listening') return;

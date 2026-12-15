@@ -14,6 +14,7 @@ import type { McpHeaderReading } from '@axon/ui-core/conversation/mcpReading';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { ROW_ICON_COLUMN, ROW_STATE } from './SidebarRows';
 import { ConnectionCapsule } from './ConnectionCapsule';
+import { SidebarPartnerRow } from './SidebarPartnerRow';
 import { UpdateHint } from './UpdateHint';
 
 interface SidebarFooterProps {
@@ -34,6 +35,11 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   onOpenConnection,
 }) => (
   <div className="shrink-0 px-3 py-2 space-y-1">
+    <SidebarPartnerRow
+      onOpenPersonaSettings={() => {
+        window.dispatchEvent(new CustomEvent('axon:open-settings-section', { detail: 'soul' }));
+      }}
+    />
     <ConnectionCapsule
       onManage={onOpenConnection}
       mcpReading={mcpReading}

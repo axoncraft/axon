@@ -88,11 +88,16 @@ const READ_COMMANDS: ReadonlySet<string> = new Set([
   'document_catalog',
   'document_read',
   'input_history_list',
+  'island_get_state',
+  'island_get_wake_status',
   'mcp_list',
+  'persona_assets',
   'persona_portrait',
+  'persona_portrait_file',
   'persona_summary',
   'secret_status_of',
   'skills_list',
+  'voice_active_owner',
 ]);
 
 /** 该命令的读取超时；null 表示不设超时。 */

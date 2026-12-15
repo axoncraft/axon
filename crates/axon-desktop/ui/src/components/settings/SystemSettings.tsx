@@ -5,7 +5,8 @@ import { ThemeCardPicker } from '@axon/ui-core/components/settings/ThemeCardPick
 import * as ipc from '@axon/ui-core/ipc';
 import { applyTheme } from '@axon/ui-core/theme';
 import { AlertCircleIcon } from '@axon/ui-core/icons';
-import type { ThemeId } from '@axon/ui-core/types';
+import type { IslandCapability, IslandPreferences, ThemeId } from '@axon/ui-core/types';
+import { IslandSettingsSection } from './IslandSettingsSection';
 import { ShortcutsDialog } from './ShortcutsDialog';
 
 /*
@@ -26,6 +27,8 @@ export const SystemSettings: React.FC = () => {
   /** 快捷键速查弹窗是否打开。 */
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeId | null>(null);
+  const [island, setIsland] = useState<IslandPreferences | null>(null);
+  const [islandCapability, setIslandCapability] = useState<IslandCapability | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,13 +39,28 @@ export const SystemSettings: React.FC = () => {
         if (cancelled) return;
         setNotifications(value.notificationsEnabled);
         setTheme(value.theme);
+        if (value.island !== undefined) setIsland(value.island);
+        if (value.islandCapability !== undefined) setIslandCapability(value.islandCapability);
       })
       .catch((failure: unknown) => {
         if (cancelled) return;
         setError(failure instanceof Error ? failure.message : '读取系统设置失败');
       });
+
+    let unlisten: (() => void) | null = null;
+    void ipc
+      .listenIslandPreferencesChanged((next) => {
+        if (!cancelled) setIsland(next);
+      })
+      .then((dispose) => {
+        if (cancelled) dispose();
+        else unlisten = dispose;
+      })
+      .catch(() => undefined);
+
     return () => {
       cancelled = true;
+      unlisten?.();
     };
   }, []);
 
@@ -123,7 +141,11 @@ export const SystemSettings: React.FC = () => {
         <div className="px-3.5 py-3 hairline-b border-border-hairline">
           <ToggleField
             label="消息通知"
-            description="轮次结束时发送系统通知，标题区分完成、失败与已中断；关闭后不再发送"
+            description={
+              islandCapability?.supported !== false && island?.enabled === true
+                ? '已开启桌面灵动岛：后台消息改为灵动岛轻提示与提示音送达；关闭后不再提醒'
+                : '轮次结束时发送系统通知，标题区分完成、失败与已中断；关闭后不再发送'
+            }
             control={
               notifications === null ? (
                 <Text tone="tertiary" size="xs">
@@ -142,6 +164,13 @@ export const SystemSettings: React.FC = () => {
 
         <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       </Panel>
+
+      <IslandSettingsSection
+        island={island}
+        capability={islandCapability}
+        onChange={setIsland}
+        onError={setError}
+      />
     </div>
   );
 };

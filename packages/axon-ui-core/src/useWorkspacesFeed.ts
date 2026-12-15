@@ -35,6 +35,52 @@ export interface WorkspacesFeed {
   retry: () => Promise<string | null>;
 }
 
+/** 判断两份工作区与会话清单快照是否内容完全一致（避免无变化轮询触发整树重渲染）。 */
+export function sameWorkspacesSnapshot(
+  left: readonly WorkspaceItem[],
+  right: readonly WorkspaceItem[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.path !== b.path ||
+      a.active !== b.active ||
+      a.removable !== b.removable ||
+      a.sessions.length !== b.sessions.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < a.sessions.length; j += 1) {
+      const sa = a.sessions[j];
+      const sb = b.sessions[j];
+      if (
+        sa.id !== sb.id ||
+        sa.title !== sb.title ||
+        sa.destination !== sb.destination ||
+        sa.audience !== sb.audience ||
+        sa.interaction_count !== sb.interaction_count ||
+        sa.created_at !== sb.created_at ||
+        sa.updated_at !== sb.updated_at ||
+        sa.running !== sb.running ||
+        sa.archived !== sb.archived ||
+        sa.pinned !== sb.pinned ||
+        sa.pending !== sb.pending ||
+        sa.draft !== sb.draft ||
+        sa.channel !== sb.channel ||
+        sa.pending_question_count !== sb.pending_question_count
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function useWorkspacesFeed({
   connected,
   refreshOn,
@@ -46,18 +92,34 @@ export function useWorkspacesFeed({
   /** 连接结论与读取函数都经 ref 取当下值：它们换引用不该重启定时器。 */
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
+  /** 单飞并发锁：避免慢网关时 15s 轮询与手动刷新并发堆叠。 */
+  const inFlightRef = useRef<Promise<string | null> | null>(null);
+  /** 窗口隐藏至托盘时降频（跳过偶数拍），恢复可见时立刻补刷一次。 */
+  const hiddenSkipRef = useRef(false);
 
   const load = useCallback(async (reportFailure: boolean): Promise<string | null> => {
     if (!connectedRef.current()) return null;
+    if (inFlightRef.current !== null && !reportFailure) {
+      return inFlightRef.current;
+    }
+    const task = (async (): Promise<string | null> => {
+      try {
+        const next = await ipc.fetchWorkspaces();
+        setWorkspaces((previous) => (sameWorkspacesSnapshot(previous, next) ? previous : next));
+        setLoaded(true);
+        setError(null);
+        return null;
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : '读取工作区失败';
+        if (reportFailure) setError(message);
+        return message;
+      }
+    })();
+    inFlightRef.current = task;
     try {
-      setWorkspaces(await ipc.fetchWorkspaces());
-      setLoaded(true);
-      setError(null);
-      return null;
-    } catch (failure) {
-      const message = failure instanceof Error ? failure.message : '读取工作区失败';
-      if (reportFailure) setError(message);
-      return message;
+      return await task;
+    } finally {
+      if (inFlightRef.current === task) inFlightRef.current = null;
     }
   }, []);
 
@@ -71,10 +133,30 @@ export function useWorkspacesFeed({
     void refreshRef.current();
   }, [refreshOn]);
 
-  // 静默轮询：只换数据，不动界面状态，因此不会打断正在输入或翻历史的用户。
+  // 静默轮询：内容未变时不换数组引用（零重渲染），窗口隐藏时降频至 2x 间隔并在恢复可见时立即补刷。
   useEffect(() => {
-    const timer = window.setInterval(() => void refreshRef.current(), intervalMs);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        hiddenSkipRef.current = !hiddenSkipRef.current;
+        if (hiddenSkipRef.current) return;
+      }
+      void refreshRef.current();
+    }, intervalMs);
+    const onVisibility = (): void => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        hiddenSkipRef.current = false;
+        void refreshRef.current();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, [intervalMs]);
 
   return { workspaces, loaded, error, setWorkspaces, retry };

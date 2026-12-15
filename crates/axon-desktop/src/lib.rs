@@ -9,6 +9,12 @@ pub mod automation;
 pub mod catalog;
 /// 剪贴板：原生通道读写，不经网页剪贴板权限。
 pub mod clipboard;
+/// 独立系统级桌面灵动岛浮窗宿主管控。
+pub mod companion_island;
+/// 独立系统级桌面灵动岛跨窗口 IPC 与状态槽。
+pub mod companion_island_ipc;
+/// 桌面灵动岛跨平台能力探测与逻辑像素几何计算。
+pub mod companion_island_platform;
 /// 连接档案：端点解析、状态分层、凭据存储与探活。
 pub mod connection;
 /// 会话：提交、订阅与历史索引。
@@ -100,6 +106,12 @@ use automation::{
 };
 use catalog::{provider_profile_remove, provider_profile_upsert};
 use clipboard::{clipboard_read_text, clipboard_write_text};
+use companion_island::{
+    island_begin_drag, island_get_state, island_get_wake_status, island_notify_ready,
+    island_notify_session_changed, island_open_main, island_play_audio_fallback,
+    island_set_surface, island_set_voice_active, island_sync_state, island_sync_wake_status,
+    island_test_notification, island_trigger_wake_call, persona_notify_updated,
+};
 use connection::commands::{
     connection_complete_onboarding, connection_delete_profile, connection_rename_profile,
     connection_retry_probe, connection_save_profile, connection_set_session_secret,
@@ -120,9 +132,10 @@ use conversation::{
     conversation_watch_notifications, conversation_watch_turns,
 };
 use desktop_preferences::{
-    desktop_preferences, desktop_remember_view, desktop_set_composer_model,
-    desktop_set_composer_reasoning_effort, desktop_set_notifications,
-    desktop_set_sidebar_collapsed, desktop_set_theme,
+    desktop_preferences, desktop_remember_view, desktop_reset_island_position,
+    desktop_set_composer_model, desktop_set_composer_reasoning_effort,
+    desktop_set_island_preferences, desktop_set_notifications, desktop_set_sidebar_collapsed,
+    desktop_set_theme,
 };
 use discovery::discover_models;
 use documents::{
@@ -141,7 +154,7 @@ use location::{
     location_test_provider,
 };
 use mcp_runtime::{mcp_runtime_refresh, mcp_runtime_status};
-use persona::{persona_portrait, persona_summary};
+use persona::{persona_assets, persona_portrait, persona_portrait_file, persona_summary};
 use picker::pick_directory;
 use pricing::{
     pricing_auto_sync, pricing_delete_rule, pricing_recalculate, pricing_rules, pricing_save_rule,
@@ -162,7 +175,9 @@ use updater::{
     desktop_update_inspect_restart, desktop_update_install, desktop_update_state,
 };
 use usage::{usage_diagnostics, usage_distribution, usage_events, usage_overview, usage_realtime};
-use voice::{voice_audio, voice_cancel, voice_playback_drained, voice_start, voice_stop};
+use voice::{
+    voice_active_owner, voice_audio, voice_cancel, voice_playback_drained, voice_start, voice_stop,
+};
 use voice_permission::{voice_microphone_status, voice_open_microphone_settings};
 use workspace::{
     session_create, session_draft, session_rename, session_reorder, session_set_archived,
@@ -328,7 +343,12 @@ pub fn run() {
             let emit_handle = app.handle().clone();
             let batcher =
                 conversation::stream_batch::StreamBatcher::start(Arc::new(move |batch| {
-                    let _ = emit_handle.emit(conversation::stream::CONVERSATION_EVENT, batch);
+                    // 会话流帧只属于主工作台：定向投递避免向独立灵动岛 WebView 空转反序列化。
+                    let _ = emit_handle.emit_to(
+                        "main",
+                        conversation::stream::CONVERSATION_EVENT,
+                        batch,
+                    );
                 }));
             let notify_handle = app.handle().clone();
             conversation::stream::shared().install_emitter(Arc::new(move |event| {
@@ -346,6 +366,8 @@ pub fn run() {
             window_state::install(app.handle());
             // 兜底呈现：前端首帧就绪信号与 350ms 超时，两条路只会显示一次。
             window_state::install_show_gate(app.handle());
+            // 独立系统级桌面灵动岛浮窗：按持久化偏好与平台能力按需创建。
+            companion_island::install(app.handle());
             desktop_shell::install_global_shortcut(app.handle());
             updater::init(app.handle().clone());
             Ok(())
@@ -388,6 +410,7 @@ pub fn run() {
             voice_stop,
             voice_cancel,
             voice_playback_drained,
+            voice_active_owner,
             voice_microphone_status,
             voice_open_microphone_settings,
             location_status,
@@ -413,7 +436,9 @@ pub fn run() {
             document_read,
             document_write,
             persona_summary,
+            persona_assets,
             persona_portrait,
+            persona_portrait_file,
             secret_status_of,
             secret_set,
             secret_clear,
@@ -505,7 +530,23 @@ pub fn run() {
             desktop_set_theme,
             desktop_set_composer_model,
             desktop_set_composer_reasoning_effort,
+            desktop_set_island_preferences,
+            desktop_reset_island_position,
             desktop_remember_view,
+            island_notify_ready,
+            island_set_surface,
+            island_begin_drag,
+            island_trigger_wake_call,
+            island_sync_state,
+            island_get_state,
+            island_set_voice_active,
+            island_sync_wake_status,
+            island_get_wake_status,
+            island_notify_session_changed,
+            persona_notify_updated,
+            island_open_main,
+            island_test_notification,
+            island_play_audio_fallback,
             window_state::desktop_notify_ready,
             usage_overview,
             usage_distribution,

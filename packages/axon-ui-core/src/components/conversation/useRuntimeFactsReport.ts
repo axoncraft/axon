@@ -16,6 +16,7 @@ import {
   isActiveSubagent,
   type SessionRuntimeFacts,
 } from '../../conversation/runtimeFacts';
+import { deriveTurnProgress, publishTurnProgress } from '../../conversation/turnProgress';
 import type { ConversationController, SessionSelection } from '../../conversation/useConversation';
 import type { JobRow, SubagentRow } from '../../conversation/transcript';
 import { useLiveJobIds } from './useLiveJobIds';
@@ -116,6 +117,27 @@ export function useRuntimeFactsReport({
     onRuntimeFacts,
     selectedSessionId,
     stopRunning,
+  ]);
+
+  /* 将实时轮次阶段、工具意图与流式节选推送至非响应式轻总线，零主窗外框重渲染。 */
+  const canInterruptTurn = conversation.sessionFacts?.canInterrupt !== false;
+  React.useEffect(() => {
+    publishTurnProgress(
+      deriveTurnProgress({
+        sessionId: settling ? null : selectedSessionId,
+        turns: conversation.state.turns,
+        working: conversation.working,
+        loadingHistory: conversation.loadingHistory,
+        canInterrupt: canInterruptTurn,
+      }),
+    );
+  }, [
+    canInterruptTurn,
+    conversation.loadingHistory,
+    conversation.state.turns,
+    conversation.working,
+    selectedSessionId,
+    settling,
   ]);
 
   return { openSubagentSession, sessionGoals, activeJobs, liveJobIds };

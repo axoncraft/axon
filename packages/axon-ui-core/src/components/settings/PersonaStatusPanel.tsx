@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircleIcon, RetryIcon, SpinnerIcon } from '../../icons';
 import { IconButton } from '../ui/controls';
-import type { PersonaPortrait, PersonaRule, PersonaSummary } from '../../personaTypes';
+import type { PersonaRule, PersonaSummary } from '../../personaTypes';
+import {
+  ensurePersonaProfileLoaded,
+  invalidatePersonaProfileCache,
+  usePersonaProfile,
+} from '../../personaAssets';
+import { LivingPortrait } from '../persona/LivingPortrait';
 import * as ipc from '../../ipc';
 import { Banner, Chip, EmptyHint, ListRow, LoadingState, Panel, Text } from '../ui/surfaces';
 
@@ -101,19 +107,24 @@ const describeRule = (rule: PersonaRule): string => {
   return `${scope || '默认场景'}：${voice || '继承基线'}`;
 };
 
-export const PersonaStatusPanel: React.FC = () => {
+export interface PersonaStatusPanelProps {
+  /** 外部递增令牌：保存 SOUL.md 后递增以即时重载人格结论与视觉资产。 */
+  refreshToken?: number;
+}
+
+export const PersonaStatusPanel: React.FC<PersonaStatusPanelProps> = ({ refreshToken = 0 }) => {
+  const personaProfile = usePersonaProfile();
   const [summary, setSummary] = useState<PersonaSummary | null>(null);
-  const [portrait, setPortrait] = useState<PersonaPortrait | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefresh = false) => {
     setLoading(true);
-    // 形象与人格互不阻塞：没有形象也要能把人格数据读出来。
-    void ipc
-      .personaPortrait()
-      .then(setPortrait)
-      .catch(() => setPortrait(null));
+    if (forceRefresh) {
+      invalidatePersonaProfileCache();
+      void ensurePersonaProfileLoaded(true);
+      void ipc.personaNotifyUpdated().catch(() => undefined);
+    }
     try {
       setSummary(await ipc.personaSummary());
       setError('');
@@ -125,8 +136,8 @@ export const PersonaStatusPanel: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(refreshToken > 0);
+  }, [load, refreshToken]);
 
   const soul = summary?.soul;
   const voice = soul?.voice;
@@ -148,18 +159,22 @@ export const PersonaStatusPanel: React.FC = () => {
       ) : (
         <>
           <ListRow className="py-4 items-start gap-4">
-            {portrait === null ? (
-              <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-[12px] bg-surface-sunken">
+            {personaProfile.visuals.baseUrl === null ? (
+              <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-full bg-surface-sunken hairline border-border">
                 <Text tone="tertiary" size="xs">
                   未放置形象
                 </Text>
               </div>
             ) : (
-              <img
-                alt="人格形象"
-                src={`data:${portrait.mime};base64,${portrait.base64}`}
-                className="h-28 w-28 shrink-0 rounded-[12px] object-cover"
-              />
+              <div className="p-1 rounded-full bg-surface hairline border-border shadow-lift shrink-0">
+                <LivingPortrait
+                  visuals={personaProfile.visuals}
+                  name={soul?.identity?.name ?? personaProfile.name}
+                  size="xl"
+                  mood="idle"
+                  showStatusDot
+                />
+              </div>
             )}
             <div className="flex-1 min-w-0 space-y-2">
               <div className="flex items-start justify-between gap-3">
@@ -176,7 +191,11 @@ export const PersonaStatusPanel: React.FC = () => {
                     </Text>
                   )}
                 </div>
-                <IconButton label={loading ? '正在刷新人设' : '刷新人设'} disabled={loading} onClick={() => void load()}>
+                <IconButton
+                  label={loading ? '正在刷新人设' : '刷新人设'}
+                  disabled={loading}
+                  onClick={() => void load(true)}
+                >
                   {loading ? <SpinnerIcon size={14} className="state-spinner" /> : <RetryIcon size={14} />}
                 </IconButton>
               </div>

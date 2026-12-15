@@ -8,7 +8,11 @@ import React from 'react';
  * - window.blur 与 document.visibilitychange (hidden) 防止切窗或最小化后麦克风滞留开启。
  */
 
-export function useVoiceWindowGuards(engaged: boolean, onClose: () => void): void {
+export function useVoiceWindowGuards(
+  engaged: boolean,
+  onClose: () => void,
+  keepAliveOnBlur = false,
+): void {
   const closeRef = React.useRef(onClose);
   closeRef.current = onClose;
 
@@ -24,11 +28,11 @@ export function useVoiceWindowGuards(engaged: boolean, onClose: () => void): voi
     };
 
     const handleBlur = () => {
-      closeRef.current();
+      if (!keepAliveOnBlur) closeRef.current();
     };
 
     const handleVisibility = () => {
-      if (document.hidden) closeRef.current();
+      if (document.hidden && !keepAliveOnBlur) closeRef.current();
     };
 
     window.addEventListener('keydown', handleKeyDown, { capture: true });
@@ -39,5 +43,5 @@ export function useVoiceWindowGuards(engaged: boolean, onClose: () => void): voi
       window.removeEventListener('blur', handleBlur);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [engaged]);
+  }, [engaged, keepAliveOnBlur]);
 }

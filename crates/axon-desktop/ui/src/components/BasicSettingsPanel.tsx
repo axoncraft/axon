@@ -71,6 +71,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
   const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
+  const [soulRefreshToken, setSoulRefreshToken] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -307,10 +308,14 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
 
                       {section === 'soul' && (
                         <div className="space-y-3">
-                          <PersonaStatusPanel />
+                          <PersonaStatusPanel refreshToken={soulRefreshToken} />
                           <DocumentEditor
                             documentId="soul"
                             placeholder="写下 Axon 的人设与长期偏好"
+                            onSaved={() => {
+                              setSoulRefreshToken((value) => value + 1);
+                              onConfigChanged?.();
+                            }}
                           />
                         </div>
                       )}

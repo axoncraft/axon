@@ -24,6 +24,7 @@ use axon_config::ConfigLoader;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::profile::BackendProfile;
+use crate::island_prefs::IslandPreferences;
 use crate::state::{PendingSession, RegisteredWorkspace};
 
 use super::store_migration::{migrate_from_v1, warn_if_v1_returned};
@@ -91,6 +92,8 @@ pub struct ClientLayer {
     pub previous_profile_id: Option<String>,
     /// 已完成的引导版本；0 表示尚未完成。
     pub onboarding_version: u32,
+    /// 桌面灵动岛浮窗与语音唤醒词偏好。
+    pub island: IslandPreferences,
 }
 
 impl Default for ClientLayer {
@@ -107,6 +110,7 @@ impl Default for ClientLayer {
             last_profile_id: None,
             previous_profile_id: None,
             onboarding_version: 0,
+            island: IslandPreferences::default(),
         }
     }
 }

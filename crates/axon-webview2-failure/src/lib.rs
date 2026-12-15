@@ -116,6 +116,70 @@ pub fn is_trusted_app_origin(uri: &str) -> bool {
     false
 }
 
+/// 注册窗口级麦克风权限静默放行处理器（仅对本地受信任源生效，避免弹出浏览器式权限栏）。
+#[cfg(windows)]
+fn attach_microphone_permission_handler(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, ICoreWebView2PermissionRequestedEventArgs3,
+    };
+    use webview2_com::{PermissionRequestedEventHandler, take_pwstr};
+    use windows_core::{Interface, PWSTR};
+
+    let permission_handler = PermissionRequestedEventHandler::create(Box::new(|_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut kind = COREWEBVIEW2_PERMISSION_KIND(0);
+        if unsafe { args.PermissionKind(&mut kind) }.is_err()
+            || kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+        {
+            return Ok(());
+        }
+        let mut raw_uri = PWSTR::null();
+        let uri = if unsafe { args.Uri(&mut raw_uri) }.is_ok() {
+            take_pwstr(raw_uri)
+        } else {
+            String::new()
+        };
+        if is_trusted_app_origin(&uri) {
+            let _ = unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW) };
+            if let Ok(third) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                let _ = unsafe { third.SetSavesInProfile(true) };
+            }
+        }
+        Ok(())
+    }));
+    let mut permission_token = 0i64;
+    // SAFETY: 处理器在窗口存活期间由 WebView2 持有，事件令牌无需保存。
+    let _ = unsafe { core.add_PermissionRequested(&permission_handler, &mut permission_token) };
+}
+
+/// 仅为辅助 WebView 窗口（如独立系统级桌面灵动岛）安装本地源麦克风静默放行。
+///
+/// 不接管进程失败跳转，避免辅助浮窗被重定向到主工作台兜底页。
+#[cfg(windows)]
+pub fn install_media_permission(window: &tauri::WebviewWindow) -> bool {
+    window
+        .with_webview(move |webview| {
+            let controller = webview.controller();
+            // SAFETY: 控制器由 WebView2 在窗口回调期提供，仅用于当前窗口的权限处理器注册。
+            let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+                return;
+            };
+            attach_microphone_permission_handler(&core);
+        })
+        .is_ok()
+}
+
+/// 非 Windows 平台没有 WebView2 权限栏：安全返回 false。
+#[cfg(not(windows))]
+pub fn install_media_permission(_window: &tauri::WebviewWindow) -> bool {
+    false
+}
+
 /// 安装失败接管：关闭内置错误页，并在进程失败时回调。
 ///
 /// 返回 true 表示接管请求已提交到界面线程（`with_webview` 是异步派发，这里无法给出
@@ -127,9 +191,7 @@ where
 {
     use std::sync::Arc;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
-        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -139,11 +201,10 @@ where
         COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
         COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED,
         COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED,
-        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE,
-        ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2ProcessFailedEventArgs2,
+        COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE, ICoreWebView2ProcessFailedEventArgs2,
     };
-    use webview2_com::{PermissionRequestedEventHandler, ProcessFailedEventHandler, take_pwstr};
-    use windows_core::{Interface, PWSTR};
+    use webview2_com::ProcessFailedEventHandler;
+    use windows_core::Interface;
 
     /// 把 WebView2 的失败类别映射成出事进程。
     fn classify(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> FailureKind {
@@ -231,37 +292,7 @@ where
             let mut token = 0i64;
             // SAFETY: 处理器在窗口存活期间一直被 WebView2 持有，事件令牌无需保存。
             let _ = unsafe { core.add_ProcessFailed(&handler, &mut token) };
-
-            let permission_handler =
-                PermissionRequestedEventHandler::create(Box::new(|_sender, args| {
-                    let Some(args) = args else {
-                        return Ok(());
-                    };
-                    let mut kind = COREWEBVIEW2_PERMISSION_KIND(0);
-                    if unsafe { args.PermissionKind(&mut kind) }.is_err()
-                        || kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-                    {
-                        return Ok(());
-                    }
-                    let mut raw_uri = PWSTR::null();
-                    let uri = if unsafe { args.Uri(&mut raw_uri) }.is_ok() {
-                        take_pwstr(raw_uri)
-                    } else {
-                        String::new()
-                    };
-                    if is_trusted_app_origin(&uri) {
-                        let _ = unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW) };
-                        if let Ok(third) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()
-                        {
-                            let _ = unsafe { third.SetSavesInProfile(true) };
-                        }
-                    }
-                    Ok(())
-                }));
-            let mut permission_token = 0i64;
-            // SAFETY: 注册窗口级麦克风权限静默放行处理器，避免弹出浏览器式权限栏。
-            let _ =
-                unsafe { core.add_PermissionRequested(&permission_handler, &mut permission_token) };
+            attach_microphone_permission_handler(&core);
         })
         .is_ok()
 }

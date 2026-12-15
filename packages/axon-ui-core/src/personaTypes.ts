@@ -57,11 +57,16 @@ export interface PersonaSummary {
   database: { ready: boolean; schema: string; bytes: number };
 }
 
-/** 形象资产：网关返回的 PNG 的 Base64 视图。 */
+/** 形象资产：网关返回的图片（PNG / WebP）的 Base64 视图。 */
 export interface PersonaPortrait {
   file: string;
   mime: string;
   base64: string;
+}
+
+/** 人格目录可用图片文件名清单。 */
+export interface PersonaAssetsResponse {
+  files: string[];
 }
 
 /** 一条场景规则：声明在什么场景下把表达基线改到哪。 */

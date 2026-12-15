@@ -2,6 +2,8 @@ import React from 'react';
 import { AlertCircleIcon, MicrophoneIcon } from '../../icons';
 import type { ComposerPermissionPrompt, ComposerVoice } from './useComposerVoice';
 import type { VoicePhase } from '../../speech/voiceProtocol';
+import { usePersonaProfile } from '../../personaAssets';
+import { LivingPortrait, type LivingPortraitMood } from '../persona/LivingPortrait';
 import { VoiceWave } from './VoiceWave';
 import { VoiceHoldPrompt } from './VoiceHoldProgress';
 import { Banner, Chip, StateDot, type ChipTone } from '../ui/surfaces';
@@ -90,10 +92,19 @@ const PHASE_VIEW: Record<Exclude<VoicePhase, 'idle'>, PhasePresentation> = {
   },
 };
 
+function portraitMoodForVoice(phase: Exclude<VoicePhase, 'idle'>): LivingPortraitMood {
+  if (phase === 'speaking') return 'speaking';
+  if (phase === 'listening') return 'listening';
+  if (phase === 'interrupted') return 'attention';
+  return 'thinking';
+}
+
 /**
  * 输入坞内部的语音声学舞台；待机且未在蓄力时不渲染，不占任何高度。
  */
 export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) => {
+  const persona = usePersonaProfile(voice.phase !== 'idle');
+
   if (voice.phase === 'idle') {
     return <VoiceHoldPrompt progress={voice.holdProgress} />;
   }
@@ -102,6 +113,7 @@ export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) 
   const partial = (voice.partial ?? '').trim();
   const hasPartial = voice.phase === 'listening' && partial.length > 0;
   const waveActive = voice.phase === 'listening' || voice.phase === 'speaking';
+  const hasPortrait = persona.visuals.baseUrl !== null;
   const headline =
     hasPartial
       ? partial
@@ -117,26 +129,36 @@ export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) 
       className="popover-up-in bg-surface-sunken/45 hairline-b border-border-hairline"
     >
       <div className="flex min-w-0 items-center gap-3 px-3.5 py-2.5">
-        {/* 左段：32x32 圆形声学徽章，聆听与播报态带柔和脉冲环与实测声波。 */}
-        <span
-          aria-hidden="true"
-          className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${view.orbClass}`}
-        >
-          {view.ringClass !== null && (
-            <span
-              className={`voice-orb-ring pointer-events-none absolute inset-0 rounded-full border ${view.ringClass}`}
-            />
-          )}
-          {view.glyph === 'wave' ? (
-            <VoiceWave active={waveActive} size="sm" />
-          ) : view.glyph === 'spin-accent' ? (
-            <StateDot state="ongoing" tone="accent" />
-          ) : view.glyph === 'spin-neutral' ? (
-            <StateDot state="ongoing" tone="default" />
-          ) : (
-            <span className="h-2 w-2 rounded-full bg-current" />
-          )}
-        </span>
+        {/* 左段：有形象资产时展示 32x32 活态头像（电平驱动口型与脉冲环），无资产时回落至声学徽章。 */}
+        {hasPortrait ? (
+          <LivingPortrait
+            visuals={persona.visuals}
+            name={persona.name || 'Axon'}
+            size="sm"
+            mood={portraitMoodForVoice(voice.phase)}
+            audioReactive={waveActive}
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${view.orbClass}`}
+          >
+            {view.ringClass !== null && (
+              <span
+                className={`voice-orb-ring pointer-events-none absolute inset-0 rounded-full border ${view.ringClass}`}
+              />
+            )}
+            {view.glyph === 'wave' ? (
+              <VoiceWave active={waveActive} size="sm" />
+            ) : view.glyph === 'spin-accent' ? (
+              <StateDot state="ongoing" tone="accent" />
+            ) : view.glyph === 'spin-neutral' ? (
+              <StateDot state="ongoing" tone="default" />
+            ) : (
+              <span className="h-2 w-2 rounded-full bg-current" />
+            )}
+          </span>
+        )}
 
         {/* 中段：单一状态焦点（语义胶囊 + 实时转写或简洁行动句）。 */}
         <div className="flex min-w-0 flex-1 items-center gap-2">

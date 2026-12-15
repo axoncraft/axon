@@ -103,7 +103,8 @@ struct EventSink(tauri::AppHandle);
 impl TerminalSink for EventSink {
     fn output(&self, id: &str, bytes: &[u8]) {
         for chunk in bytes.chunks(MAX_CHUNK_BYTES) {
-            let _ = self.0.emit(
+            let _ = self.0.emit_to(
+                "main",
                 TERMINAL_OUTPUT_EVENT,
                 OutputFrame {
                     id: id.to_string(),
@@ -114,7 +115,8 @@ impl TerminalSink for EventSink {
     }
 
     fn exited(&self, id: &str, code: Option<u32>, closed: bool) {
-        let _ = self.0.emit(
+        let _ = self.0.emit_to(
+            "main",
             TERMINAL_EXIT_EVENT,
             ExitFrame {
                 id: id.to_string(),

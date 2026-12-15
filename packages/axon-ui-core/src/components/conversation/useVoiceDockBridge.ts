@@ -16,6 +16,8 @@ export interface VoiceDockBridgeOptions {
   phase?: VoicePhase;
   /** 收线：与 Esc、窗口失焦走同一条 closeToIdle。 */
   cancel: () => void;
+  /** 从首屏或不支持灵动岛的平台回落启动输入坞语音对话（仅待机时触发）。 */
+  start?: () => void;
   /** 对端的字幕 store；没有对端时省略。 */
   captionSink?: (text: string) => void;
   /** 对端的阶段 store；没有对端时省略。 */
@@ -28,6 +30,7 @@ export function useVoiceDockBridge({
   partial,
   phase,
   cancel,
+  start,
   captionSink,
   phaseSink,
   stopToken = 0,
@@ -55,9 +58,22 @@ export function useVoiceDockBridge({
   const stopTokenRef = useRef(stopToken);
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
+  const startRef = useRef(start);
+  startRef.current = start;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   useEffect(() => {
     if (stopToken === stopTokenRef.current) return;
     stopTokenRef.current = stopToken;
     cancelRef.current();
   }, [stopToken]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStartVoice = (): void => {
+      if (phaseRef.current === 'idle') startRef.current?.();
+    };
+    window.addEventListener('axon:start-composer-voice', onStartVoice);
+    return () => window.removeEventListener('axon:start-composer-voice', onStartVoice);
+  }, []);
 }

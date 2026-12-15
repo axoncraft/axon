@@ -235,7 +235,8 @@ Authorization: Bearer <token>
 | 方法与路径 | 用途 |
 |---|---|
 | `GET /api/v1/persona/summary` | 返回 `soul`（内核解析结论）、`owner`、`state`（无状态时为 null）、`transitions`（最近 10 条）、`style`（已发布习得风格）与 `database`（库状态与体积）。人格库不存在时如实报告未创建，不创建文件 |
-| `GET /api/v1/persona/portrait/<file>.png` | 读取 `~/.axon/persona/` 下的形象资产，返回 `{"file","mime","base64"}`；只接受该目录内的 `.png`，越界或缺失一律 404 |
+| `GET /api/v1/persona/assets` | 返回 `{"files":[...]}`，列出 `~/.axon/persona/` 下按字母排序的一级 `.png` / `.webp` 形象与差分图层文件名；目录不存在时返回空数组 |
+| `GET /api/v1/persona/portrait/<file>` | 读取 `~/.axon/persona/` 下的形象资产，返回 `{"file","mime","base64"}`；只接受单段 `.png` 或 `.webp` 文件名，越界、嵌套路径或缺失一律 404 |
 
 MCP 运行态（报文体为 `{"cwd": "<工作区路径>"}`，`cwd` 缺省时用 daemon 声明的工作区）：
 

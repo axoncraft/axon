@@ -371,6 +371,28 @@ pub fn persona_portrait() -> Result<Value, String> {
     axon_client_core::persona::persona_portrait()
 }
 
+/// 列出网关人格目录下的可用图片文件名（`.png` / `.webp`）。
+///
+/// # Errors
+///
+/// 网关不可达或响应非法时返回错误。
+#[tauri::command(async)]
+pub fn persona_assets() -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::persona::persona_assets()
+}
+
+/// 按安全文件名读取人格目录下的指定形象资产（`.png` / `.webp`）。
+///
+/// # Errors
+///
+/// 文件名不合法、网关不可达或资产不存在时返回错误。
+#[tauri::command(async)]
+pub fn persona_portrait_file(file: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::persona::persona_portrait_file(&file)
+}
+
 /// 返回空本地文档目录（移动端不提供本地编辑器打开动作）。
 #[tauri::command(async)]
 pub fn document_catalog() -> Vec<Value> {

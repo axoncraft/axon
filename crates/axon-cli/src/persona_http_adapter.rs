@@ -216,6 +216,7 @@ impl GatewayHttpRouteHandler for PersonaHttpAdapter {
             .collect::<Vec<_>>();
         match (method, parts.as_slice()) {
             ("GET", ["summary"]) => Some(GatewayHttpResponse::json(200, &self.summary())),
+            ("GET", ["assets"]) => Some(self.assets()),
             ("GET", ["portrait", name @ ..]) => Some(self.portrait(name)),
             _ => None,
         }
@@ -223,22 +224,64 @@ impl GatewayHttpRouteHandler for PersonaHttpAdapter {
 }
 
 impl PersonaHttpAdapter {
-    /// 读取形象资产：只暴露 `persona/` 下的白名单图片，避免任意路径读取。
+    /// 列出人格目录下的图片资产清单（仅暴露 `.png` / `.webp` 一级文件名）。
+    fn assets(&self) -> GatewayHttpResponse {
+        let dir = self.axon_root.join("persona");
+        let mut files = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_file() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+                    continue;
+                };
+                if portrait_mime(&name).is_some() {
+                    files.push(name);
+                }
+            }
+        }
+        files.sort();
+        GatewayHttpResponse::json(200, &json!({ "files": files }))
+    }
+
+    /// 读取形象资产：只暴露 `persona/` 下白名单图片（`.png` / `.webp`），避免任意路径读取。
     fn portrait(&self, rest: &[&str]) -> GatewayHttpResponse {
-        let name = rest.join("/");
-        if name.is_empty() || name.contains("..") || !name.ends_with(".png") {
+        if rest.len() != 1 {
             return GatewayHttpResponse::json(404, &json!({"error": "portrait_not_found"}));
         }
-        let path = self.axon_root.join("persona").join(&name);
+        let name = rest[0];
+        let Some(mime) = portrait_mime(name) else {
+            return GatewayHttpResponse::json(404, &json!({"error": "portrait_not_found"}));
+        };
+        if name.contains("..") || name.contains('/') || name.contains('\\') {
+            return GatewayHttpResponse::json(404, &json!({"error": "portrait_not_found"}));
+        }
+        let path = self.axon_root.join("persona").join(name);
         let Ok(bytes) = std::fs::read(&path) else {
             return GatewayHttpResponse::json(404, &json!({"error": "portrait_not_found"}));
         };
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        GatewayHttpResponse::json(
-            200,
-            &json!({"file": name, "mime": "image/png", "base64": encoded}),
-        )
+        GatewayHttpResponse::json(200, &json!({"file": name, "mime": mime, "base64": encoded}))
+    }
+}
+
+/// 校验并返回形象图片的 MIME 类型；仅允许单文件 `.png` 或 `.webp`。
+fn portrait_mime(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name.starts_with('.') {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 
@@ -304,6 +347,7 @@ mod tests {
         for path in [
             "/api/v1/persona/portrait/missing.png",
             "/api/v1/persona/portrait/../config.toml",
+            "/api/v1/persona/portrait/nested/art.png",
             "/api/v1/persona/portrait/character.md",
         ] {
             let response = adapter
@@ -311,5 +355,56 @@ mod tests {
                 .expect("路由必须命中");
             assert_eq!(response.status, 404, "{path}");
         }
+    }
+
+    #[test]
+    fn assets_route_lists_sorted_png_and_webp_only() {
+        let root = axon_test_support::test_temp_dir();
+        let dir = root.path().join("persona");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("overlay-eye-closed.webp"), b"RIFF").unwrap();
+        std::fs::write(dir.join("avatar-base.webp"), b"RIFF").unwrap();
+        std::fs::write(dir.join("art-halfbody.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(dir.join("character.md"), b"# bio").unwrap();
+        std::fs::write(dir.join(".hidden.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        let adapter = PersonaHttpAdapter::new(root.path().to_path_buf());
+
+        let response = adapter
+            .handle_request("GET", "/api/v1/persona/assets", None, b"")
+            .expect("路由必须命中");
+        assert_eq!(response.status, 200);
+        let parsed: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            parsed["files"],
+            json!([
+                "art-halfbody.png",
+                "avatar-base.webp",
+                "overlay-eye-closed.webp"
+            ])
+        );
+
+        let webp = adapter
+            .handle_request(
+                "GET",
+                "/api/v1/persona/portrait/avatar-base.webp",
+                None,
+                b"",
+            )
+            .expect("webp 路由必须命中");
+        assert_eq!(webp.status, 200);
+        let webp_body: Value = serde_json::from_slice(&webp.body).unwrap();
+        assert_eq!(webp_body["mime"], "image/webp");
+    }
+
+    #[test]
+    fn assets_route_returns_empty_when_dir_missing() {
+        let root = axon_test_support::test_temp_dir();
+        let adapter = PersonaHttpAdapter::new(root.path().to_path_buf());
+        let response = adapter
+            .handle_request("GET", "/api/v1/persona/assets", None, b"")
+            .expect("路由必须命中");
+        assert_eq!(response.status, 200);
+        let parsed: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(parsed["files"], json!([]));
     }
 }

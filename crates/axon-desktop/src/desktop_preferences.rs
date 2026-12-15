@@ -3,8 +3,11 @@
 //! 这些偏好只服务桌面外壳自身（托盘、通知、主题），不属于 Agent 运行配置，
 //! 因此落在桌面状态文件里，而不是 `config.toml`。
 
+use axon_client_core::island_prefs::IslandPreferences;
 use serde::{Deserialize, Serialize};
 
+use crate::companion_island;
+use crate::companion_island_platform::IslandCapability;
 use crate::connection::Runtime;
 use crate::state::{DesktopState, load_state, save_state};
 
@@ -46,6 +49,8 @@ fn snapshot(state: &DesktopState, runtime: &Runtime) -> DesktopPreferences {
         last_workspace_dir: client.last_workspace_dir,
         last_session_id: client.last_session_id,
         expanded_workspace_ids: client.expanded_workspace_ids,
+        island: runtime.island_preferences(),
+        island_capability: companion_island::capability(),
     }
 }
 
@@ -69,6 +74,10 @@ pub struct DesktopPreferences {
     pub last_session_id: Option<String>,
     /// 侧栏展开着的工作区标识。
     pub expanded_workspace_ids: Vec<String>,
+    /// 独立系统级桌面灵动岛与唤醒词偏好。
+    pub island: IslandPreferences,
+    /// 当前平台的独立浮窗能力探测结论。
+    pub island_capability: IslandCapability,
 }
 
 /// Tauri IPC 命令：记下「上次看到哪」。
@@ -139,7 +148,9 @@ pub fn desktop_set_theme(theme: String) -> Result<DesktopPreferences, String> {
         Some(normalized.clone())
     };
     save_state(&state)?;
-    crate::window_effects::update_window_material_mode(normalized == THEME_OBSIDIAN);
+    let is_dark = normalized == THEME_OBSIDIAN;
+    crate::window_effects::update_window_material_mode(is_dark);
+    companion_island::sync_theme(&normalized, is_dark);
     Ok(snapshot(&state, runtime))
 }
 
@@ -173,9 +184,46 @@ pub fn desktop_set_composer_reasoning_effort(effort: String) -> Result<DesktopPr
     Ok(snapshot(&state, runtime))
 }
 
+/// Tauri IPC 命令：更新独立系统级桌面灵动岛与唤醒词偏好并即时生效。
+///
+/// # Errors
+///
+/// 状态文件只读或写盘失败。
+#[tauri::command(async)]
+pub fn desktop_set_island_preferences(
+    island: IslandPreferences,
+) -> Result<DesktopPreferences, String> {
+    let runtime = crate::connection::runtime();
+    let saved = runtime.set_island_preferences(island)?;
+    companion_island::apply_preferences(&saved);
+    let state = load_state();
+    Ok(snapshot(&state, runtime))
+}
+
+/// Tauri IPC 命令：把灵动岛复位到当前停靠边的居中位置。
+///
+/// # Errors
+///
+/// 状态文件只读或写盘失败。
+#[tauri::command(async)]
+pub fn desktop_reset_island_position() -> Result<DesktopPreferences, String> {
+    let runtime = crate::connection::runtime();
+    let _ = companion_island::reset_position()?;
+    let state = load_state();
+    Ok(snapshot(&state, runtime))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_capability() -> IslandCapability {
+        IslandCapability {
+            supported: true,
+            platform: "windows".to_owned(),
+            reason: None,
+        }
+    }
 
     #[test]
     fn preference_snapshot_uses_camel_case_keys() {
@@ -188,6 +236,8 @@ mod tests {
             last_workspace_dir: Some("C:/Users/tester/.axon".to_string()),
             last_session_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string()),
             expanded_workspace_ids: vec!["workspace-a".to_string()],
+            island: IslandPreferences::default(),
+            island_capability: test_capability(),
         })
         .expect("序列化");
         assert_eq!(value["notificationsEnabled"], true);
@@ -199,6 +249,8 @@ mod tests {
         assert_eq!(value["lastWorkspaceDir"], "C:/Users/tester/.axon");
         assert_eq!(value["lastSessionId"], "01ARZ3NDEKTSV4RRFFQ69G5FAV");
         assert_eq!(value["expandedWorkspaceIds"][0], "workspace-a");
+        assert_eq!(value["island"]["edge"], "top");
+        assert_eq!(value["islandCapability"]["supported"], true);
     }
 
     #[test]
@@ -213,6 +265,8 @@ mod tests {
             last_workspace_dir: None,
             last_session_id: None,
             expanded_workspace_ids: Vec::new(),
+            island: IslandPreferences::default(),
+            island_capability: test_capability(),
         })
         .expect("序列化");
         assert!(value["composerModel"].is_null());

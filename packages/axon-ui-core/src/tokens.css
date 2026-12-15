@@ -80,6 +80,12 @@
   --color-inverse: #202024;
   --color-inverse-secondary: #D4D4D8;
   --color-surface-tint: #EFEFF1;
+  /* 人格形象座舱与独立系统级灵动岛表面（见 docs/design/workbench-design-system.md §17.1）。 */
+  --color-portrait-bg: #F4F5F7;
+  --color-portrait-ring: rgba(15, 17, 21, 0.08);
+  --color-island-surface: rgba(255, 255, 255, 0.94);
+  --color-island-panel: rgba(252, 252, 253, 0.97);
+  --color-island-border: rgba(15, 17, 21, 0.10);
 
   /* 用量看板图表色板：底板与轨道同步采用中性浅灰，消除图表发蓝感。 */
   --color-chart-input: #2563EB;
@@ -239,6 +245,11 @@ html[data-theme='obsidian'] {
   --color-inverse: #222938;
   --color-inverse-secondary: #B4BECE;
   --color-surface-tint: #1E2430;
+  --color-portrait-bg: #1C2029;
+  --color-portrait-ring: rgba(255, 255, 255, 0.12);
+  --color-island-surface: rgba(23, 27, 34, 0.94);
+  --color-island-panel: rgba(20, 24, 31, 0.97);
+  --color-island-border: rgba(255, 255, 255, 0.10);
 
   --color-chart-input: #528BFF;
   --color-chart-cache-read: #365B9E;
@@ -276,6 +287,9 @@ html[data-theme='obsidian'] {
     inset 0 -1px 0 rgba(255, 255, 255, 0.04);
   --elevation-modal: 0 0 0 1px rgba(255, 255, 255, 0.10), 0 28px 72px 0 rgba(0, 0, 0, 0.68),
     0 10px 28px 0 rgba(0, 0, 0, 0.45);
+  /* 独立灵动岛浮窗精密投影：顶部镜面高光加紧凑漫反射，扩散半径收敛在 18px 透明安全边距内不裁切。 */
+  --elevation-island: 0 1px 0 0 rgba(255, 255, 255, 0.09) inset, 0 2px 6px 0 rgba(0, 0, 0, 0.44),
+    0 10px 20px -4px rgba(0, 0, 0, 0.62);
   /* 暗夜物理背光按键：顶部亮棱加底部暗棱，电光蓝从扁平色块变成精密发光键帽。 */
   --elevation-button-primary: 0 1px 0 0 rgba(255, 255, 255, 0.22) inset,
     0 -1px 0 0 rgba(0, 0, 0, 0.30) inset, 0 1px 3px 0 rgba(0, 0, 0, 0.45);
@@ -307,6 +321,8 @@ html[data-theme='obsidian'] {
     inset -1px -1px 2px rgba(255, 255, 255, 0.94);
   --elevation-modal: 0 0 0 1px rgba(24, 24, 27, 0.09), 0 24px 64px 0 rgba(24, 24, 27, 0.16),
     0 8px 24px 0 rgba(24, 24, 27, 0.07);
+  --elevation-island: 0 1px 0 0 rgba(255, 255, 255, 0.96) inset, 0 2px 6px 0 rgba(24, 24, 27, 0.08),
+    0 8px 18px -4px rgba(24, 24, 27, 0.14);
   /* 主按钮：合同要求的 16% 顶部微高光（纸白）。 */
   --elevation-button-primary: 0 1px 0 0 rgba(255, 255, 255, 0.16) inset, 0 1px 2px 0 rgba(24, 24, 27, 0.14);
 
@@ -559,6 +575,10 @@ body,
 
 .shadow-modal {
   box-shadow: var(--elevation-modal);
+}
+
+.shadow-island {
+  box-shadow: var(--elevation-island);
 }
 
 /*
@@ -1441,6 +1461,372 @@ summary:focus-visible {
   .voice-orb-ring,
   .waiting-heartbeat-bar {
     display: none;
+  }
+}
+
+/*
+ * 活态头像（L2/L1 共用）：
+ * - 静息态（idle）零持续动画、零 GPU 合成开销；
+ * - 仅在聆听/思考/播报等语义相位做一次性弹簧微姿态（transform）与 28ms 差分图层柔和叠化（opacity）；
+ * - 仅有单张立绘无差分图层时，活跃通话/思考态启用轻量呼吸（.living-portrait-motion），减弱动效下静默定格。
+ */
+.living-portrait-stage {
+  transform-origin: 50% 62%;
+  transition: transform 240ms var(--ease-spring-smooth);
+}
+
+.living-portrait-stage[data-mood='listening'] {
+  transform: rotate(-1.2deg) scale(1.02);
+}
+
+.living-portrait-stage[data-mood='thinking'] {
+  transform: translate3d(0, 1px, 0) rotate(0.8deg);
+}
+
+.living-portrait-stage[data-mood='speaking'],
+.living-portrait-stage[data-mood='attention'] {
+  transform: scale(1.015);
+}
+
+.living-portrait-overlay {
+  transition: opacity 28ms linear;
+}
+
+@keyframes living-portrait-breathe-anim {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  50% {
+    transform: translate3d(0, -1px, 0) scale(1.014);
+  }
+}
+
+.living-portrait-motion {
+  animation: living-portrait-breathe-anim 3.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .living-portrait-stage {
+    transition: none;
+    transform: none;
+  }
+
+  .living-portrait-overlay {
+    transition: none;
+  }
+
+  .living-portrait-motion {
+    animation: none;
+  }
+}
+
+/*
+ * 独立系统级灵动岛窗口透明底板：窗口本身由宿主开启 transparent，前端去底色以透出桌面。
+ */
+html[data-surface='island'],
+html[data-surface='island'] body {
+  background: transparent;
+  cursor: default;
+}
+
+@keyframes island-panel-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.968);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.island-panel-in {
+  transform-origin: top center;
+  animation: island-panel-enter 160ms var(--ease-spring-smooth) both;
+}
+
+.island-panel-in[data-edge='bottom'] {
+  transform-origin: bottom center;
+}
+
+.island-panel-in[data-edge='left'] {
+  transform-origin: left center;
+}
+
+.island-panel-in[data-edge='right'] {
+  transform-origin: right center;
+}
+
+/*
+ * 极限吸边唤出微动画：鼠标移入屏边感应区时，胶囊沿停靠边平滑滑出至待命态。
+ */
+@keyframes island-peek-top {
+  from {
+    opacity: 0.4;
+    transform: translateY(-6px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes island-peek-bottom {
+  from {
+    opacity: 0.4;
+    transform: translateY(6px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes island-peek-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-6px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes island-peek-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(6px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.island-peek-in {
+  transform-origin: top center;
+  animation: island-peek-top 180ms var(--ease-spring-smooth) both;
+}
+
+.island-peek-in[data-edge='bottom'] {
+  transform-origin: bottom center;
+  animation-name: island-peek-bottom;
+}
+
+.island-peek-in[data-edge='left'] {
+  transform-origin: left center;
+  animation-name: island-peek-left;
+}
+
+.island-peek-in[data-edge='right'] {
+  transform-origin: right center;
+  animation-name: island-peek-right;
+}
+
+/*
+ * 灵动岛接收系统消息的微动画族：严格限定 transform 与 opacity，零布局属性重排。
+ * - 卡片本体沿停靠边方向轻柔弹出并带极克制的弹性落位；
+ * - 外圈语义脉冲环在 18px 阴影安全边距内单次外扩消散，绝不裁切；
+ * - 肖像轻点头、文案错峰淡入与底部 scaleX 计时细线悬停即暂停。
+ */
+@keyframes island-notice-enter-top {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.93);
+  }
+
+  62% {
+    opacity: 1;
+    transform: translateY(1.5px) scale(1.015);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes island-notice-enter-bottom {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.93);
+  }
+
+  62% {
+    opacity: 1;
+    transform: translateY(-1.5px) scale(1.015);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes island-notice-enter-left {
+  0% {
+    opacity: 0;
+    transform: translateX(-10px) scale(0.93);
+  }
+
+  62% {
+    opacity: 1;
+    transform: translateX(2px) scale(1.015);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes island-notice-enter-right {
+  0% {
+    opacity: 0;
+    transform: translateX(10px) scale(0.93);
+  }
+
+  62% {
+    opacity: 1;
+    transform: translateX(-2px) scale(1.015);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes island-notice-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(0.955);
+  }
+}
+
+@keyframes island-notice-pulse {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.985);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.032);
+  }
+}
+
+@keyframes island-notice-avatar-nod {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.88);
+  }
+
+  58% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes island-notice-copy-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes island-notice-timer {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.island-notice-in {
+  transform-origin: top center;
+  animation: island-notice-enter-top 340ms var(--ease-spring-tactile) both;
+}
+
+.island-notice-in[data-edge='bottom'] {
+  transform-origin: bottom center;
+  animation-name: island-notice-enter-bottom;
+}
+
+.island-notice-in[data-edge='left'] {
+  transform-origin: left center;
+  animation-name: island-notice-enter-left;
+}
+
+.island-notice-in[data-edge='right'] {
+  transform-origin: right center;
+  animation-name: island-notice-enter-right;
+}
+
+.island-notice-out {
+  animation: island-notice-exit 130ms var(--ease-spring-exit) both;
+}
+
+.island-notice-pulse {
+  animation: island-notice-pulse 560ms var(--ease-spring-smooth) both;
+}
+
+.island-notice-avatar {
+  animation: island-notice-avatar-nod 340ms var(--ease-spring-tactile) both;
+}
+
+.island-notice-copy {
+  animation: island-notice-copy-in 220ms var(--ease-spring-smooth) 65ms both;
+}
+
+.island-notice-timer {
+  transform-origin: left center;
+  animation: island-notice-timer 6500ms linear both;
+}
+
+.island-alert-card:hover .island-notice-timer {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island-panel-in,
+  .island-peek-in,
+  .island-notice-in,
+  .island-notice-out,
+  .island-notice-pulse,
+  .island-notice-avatar,
+  .island-notice-copy,
+  .island-notice-timer {
+    animation: none;
+  }
+
+  .island-notice-pulse {
+    opacity: 0;
   }
 }
 

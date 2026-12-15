@@ -3,12 +3,20 @@ import ReactDOM from 'react-dom/client';
 import { createTauriHostBridge, registerHostBridge } from '@axon/ui-core/hostBridge';
 import { syncThemeFromBackend } from '@axon/ui-core/theme';
 import { App } from './App';
+import { CompanionIslandApp } from './island/CompanionIslandApp';
 import { TextSelectionMenuHost } from './components/ui/TextSelectionMenuHost';
 import './tokens.css';
 
 const tauriBridge = createTauriHostBridge();
 if (tauriBridge !== null) {
   registerHostBridge(tauriBridge);
+}
+
+const isIslandSurface =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('surface') === 'island';
+if (isIslandSurface) {
+  document.documentElement.dataset.surface = 'island';
 }
 
 /*
@@ -28,7 +36,13 @@ void syncThemeFromBackend();
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <App />
-    <TextSelectionMenuHost />
+    {isIslandSurface ? (
+      <CompanionIslandApp />
+    ) : (
+      <>
+        <App />
+        <TextSelectionMenuHost />
+      </>
+    )}
   </React.StrictMode>
 );

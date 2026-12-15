@@ -110,7 +110,7 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "voice_cancel" => {
-            crate::voice::voice_cancel(optional_string("reason"))?;
+            axon_client_core::voice::voice_cancel(optional_string("reason"))?;
             Ok(Value::Null)
         }
         "voice_playback_drained" => {
@@ -119,7 +119,7 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok())
                 .unwrap_or(0);
-            crate::voice::voice_playback_drained(epoch)?;
+            axon_client_core::voice::voice_playback_drained(epoch)?;
             Ok(Value::Null)
         }
         "voice_tts" => {
@@ -668,6 +668,12 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         )?)
         .map_err(stringify)?),
         other => {
+            if let Some(handled) = crate::persona::dispatch_dev_command(other, args) {
+                return handled;
+            }
+            if let Some(handled) = crate::companion_island::dispatch_dev_command(other, args) {
+                return handled;
+            }
             if let Some(handled) = crate::location::dispatch_dev_command(other, args) {
                 return handled;
             }

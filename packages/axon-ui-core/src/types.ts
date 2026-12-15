@@ -375,6 +375,23 @@ export interface DocumentText {
   exists: boolean;
 }
 
+import type {
+  IslandCapability,
+  IslandEdge,
+  IslandNotificationPayload,
+  IslandNotificationSound,
+  IslandNotificationTone,
+  IslandPreferences,
+} from './islandTypes';
+export type {
+  IslandCapability,
+  IslandEdge,
+  IslandNotificationPayload,
+  IslandNotificationSound,
+  IslandNotificationTone,
+  IslandPreferences,
+};
+
 /** 界面主题标识。纸白（paper）是默认，黑曜石（obsidian）为可选暗色主题。 */
 export type ThemeId = 'paper' | 'obsidian';
 
@@ -396,6 +413,10 @@ export interface DesktopPreferences {
   lastSessionId?: string | null;
   /** 侧栏展开着的工作区标识；启动时据此恢复展开态。 */
   expandedWorkspaceIds?: string[];
+  /** 独立系统级桌面灵动岛与唤醒词偏好。 */
+  island?: IslandPreferences;
+  /** 当前平台的独立浮窗支持结论。 */
+  islandCapability?: IslandCapability;
 }
 
 /** 问答结算回执。 */

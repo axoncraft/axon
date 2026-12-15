@@ -121,8 +121,10 @@ pub fn connection_switch_profile(
 ///
 /// 状态文件只读或写盘失败。
 #[tauri::command]
-pub fn connection_complete_onboarding() -> Result<ConnectionSnapshot, String> {
-    actions::connection_complete_onboarding()
+pub fn connection_complete_onboarding(app: tauri::AppHandle) -> Result<ConnectionSnapshot, String> {
+    let snapshot = actions::connection_complete_onboarding()?;
+    crate::companion_island::refresh_visibility(&app);
+    Ok(snapshot)
 }
 
 /// 跳过引导：进入未连接态，但不白屏、不崩。
@@ -131,8 +133,10 @@ pub fn connection_complete_onboarding() -> Result<ConnectionSnapshot, String> {
 ///
 /// 状态文件只读或写盘失败。
 #[tauri::command]
-pub fn connection_skip_onboarding() -> Result<ConnectionSnapshot, String> {
-    actions::connection_skip_onboarding()
+pub fn connection_skip_onboarding(app: tauri::AppHandle) -> Result<ConnectionSnapshot, String> {
+    let snapshot = actions::connection_skip_onboarding()?;
+    crate::companion_island::refresh_visibility(&app);
+    Ok(snapshot)
 }
 
 /// 启动期消费失败记录并回滚档案。

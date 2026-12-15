@@ -44,6 +44,8 @@ export interface ComposerVoiceOptions {
   model?: string;
   /** 主会话异步委派的显式推理强度（可选）。 */
   reasoningEffort?: string | null;
+  /** 独立浮窗免提通话：窗口失焦时不自动挂断，仍可通过 Esc 或挂断键结束。 */
+  keepAliveOnBlur?: boolean;
 }
 
 export interface ComposerVoice {

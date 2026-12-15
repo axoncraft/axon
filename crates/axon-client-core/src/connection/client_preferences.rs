@@ -2,6 +2,7 @@
 
 use super::store::ClientLayer;
 use super::{Runtime, persist};
+use crate::island_prefs::IslandPreferences;
 
 impl Runtime {
     /// 当前客户端侧栏折叠偏好；空值表示用户尚未手动表态。
@@ -53,6 +54,26 @@ impl Runtime {
     pub fn set_composer_reasoning_effort(&self, effort: Option<&str>) -> Result<(), String> {
         let pick = normalize_pick(effort);
         self.update_client_layer(|client| client.composer_reasoning_effort = pick)
+    }
+
+    /// 读取桌面灵动岛与唤醒词偏好（返回归一化后的副本）。
+    #[must_use]
+    pub fn island_preferences(&self) -> IslandPreferences {
+        self.read().document.client.island.clone().normalized()
+    }
+
+    /// 持久化桌面灵动岛与唤醒词偏好，不重置连接探活事实。
+    ///
+    /// # Errors
+    ///
+    /// 只读状态或写盘失败。
+    pub fn set_island_preferences(
+        &self,
+        prefs: IslandPreferences,
+    ) -> Result<IslandPreferences, String> {
+        let normalized = prefs.normalized();
+        self.update_client_layer(|client| client.island = normalized.clone())?;
+        Ok(normalized)
     }
 
     /// 只改客户端层的一个字段。

@@ -22,6 +22,11 @@ import { useRailLayout } from '../../sidebarRight/useRailLayout';
 import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
 import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
 import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
+import {
+  startHeroVoiceCall,
+  useIslandQuestionReconcile,
+  type HeroPendingQuestionTarget,
+} from '../../useCompanionIslandBridge';
 import type { ConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
 import { changedFilesOf, lastRunningTurnIndex, workingLineOf } from '@axon/ui-core/conversation/transcript';
 import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
@@ -75,6 +80,8 @@ export interface ConversationViewProps {
    * 实例由外壳持有，因此重载一次之后侧栏读数与输入坞回执读的是同一份结论。
    */
   mcp: ConversationMcp;
+  /** 跨会话汇总的待确认问题入口（供首屏迎候台直达）。 */
+  heroPendingQuestion?: HeroPendingQuestionTarget | null;
 }
 
 export const ConversationView: React.FC<ConversationViewProps> = ({
@@ -85,6 +92,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   onRuntimeFacts,
   originBar = null,
   mcp,
+  heroPendingQuestion = null,
 }) => {
   // 车道选择归一化成订阅目标：控制器本身与子代理会话视图共用同一个 hook。
   const target = React.useMemo(
@@ -302,12 +310,11 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     selection?.sessionId ?? null,
   );
 
-  /*
-   * 右侧栏的两个入口键：工作区文件与新建终端。
-   *
-   * 沿用既有工作台产品的键位（工作区文件在桌面宿主里带 Alt，避免与浏览器/系统的打印键撞车；
-   * 新建终端用 Ctrl+`，与主流终端产品一致）。绑定挂在窗口上：面板收起时也要能一键唤起。
-   */
+  useIslandQuestionReconcile(selection?.sessionId ?? null, () =>
+    conversationRef.current.reconcileQuestions(),
+  );
+
+  /* 右侧栏快捷键：工作区文件（Ctrl+Alt+P）与新建终端（Ctrl+`）。 */
   useRailShortcuts(
     () => rail.openPage('files'),
     () => rail.newTerminal(),
@@ -526,7 +533,37 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                   挂在「正文 + 输入坞」整列上而不是正文舞台内，
                   首屏的重心因此不随输入坞长高而上跳。
                 */}
-                <ConversationCover cover={cover} content={coverContent} />
+                <ConversationCover
+                  cover={cover}
+                  content={coverContent}
+                  hero={{
+                    workspaceName: workspace?.name ?? null,
+                    pendingQuestionCount: conversation.activeQuestion
+                      ? 1
+                      : (heroPendingQuestion?.count ?? 0),
+                    onQuickPrompt:
+                      workspace !== null || selection !== null
+                        ? (prompt) => {
+                            setFollowToken((value) => value + 1);
+                            submitFromHero(
+                              prompt,
+                              [],
+                              '',
+                              explicitModel,
+                              explicitReasoningEffort,
+                            );
+                          }
+                        : undefined,
+                    onStartVoiceCall: startHeroVoiceCall,
+                    busy: creating || conversation.submitting,
+                    onOpenPendingQuestion: conversation.activeQuestion
+                      ? () => {
+                          setQuestionReopenToken((value) => value + 1);
+                          conversation.reconcileQuestions();
+                        }
+                      : heroPendingQuestion?.open,
+                  }}
+                />
               </>
 
             {/*

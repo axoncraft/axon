@@ -110,9 +110,20 @@ export async function readVoiceRuntime(): Promise<VoiceRuntime | null> {
   }
 }
 
-/** 就绪探针的短缓存：按下麦克风的热路径上不再多打一次 HTTP 往返。 */
+/** 就绪探针缓存：可用结果缓存 30 秒，不可用结果仅短缓 3 秒便于配置保存后即时生效。 */
 const VOICE_RUNTIME_TTL_MS = 30_000;
+const VOICE_RUNTIME_NEGATIVE_TTL_MS = 3_000;
 let runtimeCache: { at: number; value: VoiceRuntime } | null = null;
+
+/** 主动失效语音就绪缓存（如保存语音配置后立即重载唤醒状态）。 */
+export function invalidateVoiceRuntimeCache(): void {
+  runtimeCache = null;
+}
+
+function isRuntimeCacheFresh(entry: { at: number; value: VoiceRuntime }, now: number): boolean {
+  const ttl = entry.value.available ? VOICE_RUNTIME_TTL_MS : VOICE_RUNTIME_NEGATIVE_TTL_MS;
+  return now - entry.at < ttl;
+}
 
 /**
  * 读取语音提供方就绪状态（带短缓存）。
@@ -122,7 +133,7 @@ let runtimeCache: { at: number; value: VoiceRuntime } | null = null;
  */
 export async function readVoiceRuntimeCached(): Promise<VoiceRuntime | null> {
   const now = Date.now();
-  if (runtimeCache !== null && now - runtimeCache.at < VOICE_RUNTIME_TTL_MS) {
+  if (runtimeCache !== null && isRuntimeCacheFresh(runtimeCache, now)) {
     return runtimeCache.value;
   }
   const value = await readVoiceRuntime();
@@ -133,7 +144,7 @@ export async function readVoiceRuntimeCached(): Promise<VoiceRuntime | null> {
 /** 空闲预热：把就绪结论提前取回来，不阻塞界面、失败静默。 */
 export function prewarmVoiceRuntime(): void {
   const now = Date.now();
-  if (runtimeCache !== null && now - runtimeCache.at < VOICE_RUNTIME_TTL_MS) return;
+  if (runtimeCache !== null && isRuntimeCacheFresh(runtimeCache, now)) return;
   void readVoiceRuntime().then((value) => {
     if (value !== null) runtimeCache = { at: Date.now(), value };
   });

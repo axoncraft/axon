@@ -18,11 +18,14 @@ interface DocumentEditorProps {
   documentId: string;
   /** 编辑区占位文案。 */
   placeholder: string;
+  /** 保存成功后的联动回调（如刷新人格画像与通知独立灵动岛）。 */
+  onSaved?: () => void;
 }
 
 export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   documentId,
   placeholder,
+  onSaved,
 }) => {
   const [content, setContent] = useState('');
   const [saved, setSaved] = useState('');
@@ -56,6 +59,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       await ipc.documentWrite(documentId, content);
       setSaved(content);
       setError(null);
+      onSaved?.();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '写入文档失败');
     } finally {

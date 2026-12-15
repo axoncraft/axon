@@ -123,7 +123,7 @@ impl DesktopUpdater {
             .app_handle
             .clone();
         if let Some(handle) = app {
-            let _ = handle.emit(DESKTOP_UPDATE_EVENT, snapshot);
+            let _ = handle.emit_to("main", DESKTOP_UPDATE_EVENT, snapshot);
         }
     }
 

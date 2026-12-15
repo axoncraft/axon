@@ -19,6 +19,7 @@ use crate::release_channel::UpdateCheckDto;
 
 /// 托盘菜单项标识。
 const MENU_SHOW: &str = "tray-show";
+const MENU_TOGGLE_ISLAND: &str = "tray-toggle-island";
 const MENU_CHECK_UPDATE: &str = "tray-check-update";
 const MENU_QUIT: &str = "tray-quit";
 /// 托盘标识：主题切换后要靠它取回托盘换菜单。
@@ -105,6 +106,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_QUIT => app.exit(0),
             MENU_SHOW => show_main_window(app),
+            MENU_TOGGLE_ISLAND => crate::companion_island::toggle_from_tray(app),
             MENU_CHECK_UPDATE => check_updates_from_tray(app),
             _ => {}
         })
@@ -130,9 +132,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let handle = window.clone();
         window.on_window_event(move |event| match event {
-            // 关闭按钮收进托盘，只有托盘菜单的「退出」才真正结束进程；隐藏前主动停止语音会话。
+            // 关闭按钮收进托盘，只有托盘菜单的「退出」才真正结束进程；
+            // 只停归属主窗口的语音会话，独立灵动岛免提通话不受影响。
             WindowEvent::CloseRequested { api, .. } => {
-                crate::voice::stop_active_session();
+                crate::voice::stop_session_for_owner(MAIN_WINDOW);
                 api.prevent_close();
                 let _ = handle.hide();
             }
@@ -183,6 +186,18 @@ fn build_tray_menu(app: &AppHandle, icons: &'static TrayIcons) -> tauri::Result<
     let quit = tray_item(app, MENU_QUIT, "退出", icons.quit)?;
     let gap_before_update = PredefinedMenuItem::separator(app)?;
     let gap_before_quit = PredefinedMenuItem::separator(app)?;
+    if crate::companion_island::capability().supported {
+        let toggle_island = tray_item(app, MENU_TOGGLE_ISLAND, "显示 / 隐藏灵动岛", icons.show)?;
+        let items: [&dyn IsMenuItem<tauri::Wry>; 6] = [
+            &show,
+            &toggle_island,
+            &gap_before_update,
+            &check_update,
+            &gap_before_quit,
+            &quit,
+        ];
+        return Menu::with_items(app, &items);
+    }
     let items: [&dyn IsMenuItem<tauri::Wry>; 5] = [
         &show,
         &gap_before_update,
@@ -239,7 +254,7 @@ fn check_updates_from_tray(app: &AppHandle) {
             | crate::updater::UpdatePhase::Ready
             | crate::updater::UpdatePhase::Installing => {
                 show_main_window(&handle);
-                let _ = handle.emit(crate::updater::OPEN_UPDATE_DIALOG_EVENT, ());
+                let _ = handle.emit_to(MAIN_WINDOW, crate::updater::OPEN_UPDATE_DIALOG_EVENT, ());
             }
             crate::updater::UpdatePhase::Error => {
                 let body = if snap.hint.is_empty() {
@@ -343,7 +358,7 @@ pub fn install_global_shortcut(app: &AppHandle) {
 /// 唤回窗口并把焦点交给输入坞。
 fn focus_composer(app: &AppHandle) {
     show_main_window(app);
-    if let Err(error) = app.emit(FOCUS_COMPOSER_EVENT, ()) {
+    if let Err(error) = app.emit_to(MAIN_WINDOW, FOCUS_COMPOSER_EVENT, ()) {
         eprintln!("Axon 聚焦输入坞事件下发失败：{error}");
     }
 }
@@ -371,7 +386,8 @@ fn open_pending_session(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    if let Err(error) = app.emit(
+    if let Err(error) = app.emit_to(
+        MAIN_WINDOW,
         crate::session_context::SESSION_OPEN_EVENT,
         serde_json::json!({ "sessionId": session_id }),
     ) {
@@ -421,17 +437,25 @@ pub fn notify_turn_finished(app: &AppHandle, event: &StreamEvent) {
         .and_then(|window| window.is_focused().ok())
         .unwrap_or(false);
     let foreground = visible && focused;
-    // 界面标识先推：它不受通知开关与窗口状态影响，前台它就是通知的替代品。
-    let _ = app.emit(
-        SESSION_ACTIVITY_EVENT,
-        serde_json::json!({
-            "id": notice.id,
-            "status": notice.status,
-            "title": notice.title,
-            "sessionId": session_id,
-            "foreground": foreground,
-        }),
-    );
+    // 界面标识定向推送：始终送达主窗口，仅在灵动岛窗口存活时补发，避免无效跨窗广播。
+    let payload = serde_json::json!({
+        "id": notice.id,
+        "status": notice.status,
+        "title": notice.title,
+        "sessionId": session_id,
+        "foreground": foreground,
+    });
+    let _ = app.emit_to(MAIN_WINDOW, SESSION_ACTIVITY_EVENT, payload.clone());
+    if app
+        .get_webview_window(crate::companion_island::ISLAND_WINDOW_LABEL)
+        .is_some()
+    {
+        let _ = app.emit_to(
+            crate::companion_island::ISLAND_WINDOW_LABEL,
+            SESSION_ACTIVITY_EVENT,
+            payload,
+        );
+    }
 
     if foreground || !notifications_enabled() {
         return;
@@ -440,6 +464,31 @@ pub fn notify_turn_finished(app: &AppHandle, event: &StreamEvent) {
     let Some((title, body)) = notification_copy(&notice, session_title) else {
         return;
     };
+    let (kind, tone) = if notice.status.starts_with("question_") {
+        ("question", "warning")
+    } else if notice.status == "failed" {
+        ("turn", "danger")
+    } else if notice.status == "interrupted" {
+        ("turn", "warning")
+    } else {
+        ("turn", "ok")
+    };
+    // 开启桌面灵动岛时由灵动岛接管系统通知，避免再额外弹出操作系统原生通知框。
+    if crate::companion_island::deliver_notification(
+        app,
+        crate::companion_island::IslandNotificationInput {
+            kind: kind.to_owned(),
+            tone: tone.to_owned(),
+            title: title.clone(),
+            body: body.clone(),
+            session_id: (!session_id.is_empty()).then(|| session_id.to_owned()),
+            action: None,
+            settings_section: None,
+            silent: false,
+        },
+    ) {
+        return;
+    }
     /*
      * 通知点击没有直接回调：桌面端拿不到插件的点击事件，但点击必然让窗口重新获得焦点，
      * 这一刻是同一个事实。只在真的发出通知时记下，普通聚焦不会把人带到无关会话上。

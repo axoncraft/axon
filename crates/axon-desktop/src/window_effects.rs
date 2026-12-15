@@ -102,7 +102,10 @@ pub fn watch_maximized<R: Runtime>(window: &WebviewWindow<R>) {
         if last.swap(maximized, Ordering::Relaxed) == maximized {
             return;
         }
-        if let Err(error) = handle.app_handle().emit(MAXIMIZED_EVENT, maximized) {
+        if let Err(error) = handle
+            .app_handle()
+            .emit_to(MAIN_WINDOW, MAXIMIZED_EVENT, maximized)
+        {
             eprintln!("Axon 最大化状态事件下发失败：{error}");
         }
     });

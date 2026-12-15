@@ -1,7 +1,7 @@
 import React from 'react';
 import type { CoverFace } from '../../conversation/stage';
 import { Z_CONTENT_OVERLAY } from './chatChrome';
-import { ConversationHero } from './ConversationHero';
+import { ConversationHero, type ConversationHeroProps } from './ConversationHero';
 import { ConversationOpening } from './ConversationOpening';
 
 /*
@@ -22,9 +22,11 @@ export interface ConversationCoverProps {
   cover: CoverFace;
   /** 淡出期间保持上一份内容，避免叠化时先塌成空画布。 */
   content: 'hero' | 'skeleton';
+  /** 首屏迎候台上下文与快捷入口（可选）。 */
+  hero?: ConversationHeroProps;
 }
 
-export const ConversationCover: React.FC<ConversationCoverProps> = ({ cover, content }) => (
+export const ConversationCover: React.FC<ConversationCoverProps> = ({ cover, content, hero }) => (
   <div
     data-conversation-stage="cover"
     data-cover={cover}
@@ -37,8 +39,8 @@ export const ConversationCover: React.FC<ConversationCoverProps> = ({ cover, con
     {content === 'skeleton' ? (
       <ConversationOpening />
     ) : (
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center">
-        <ConversationHero />
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center pb-24">
+        <ConversationHero {...hero} interactive={cover === 'hero'} />
       </div>
     )}
   </div>

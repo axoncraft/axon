@@ -8,6 +8,9 @@
          磁盘是事实源，这里只读 localStorage 镜像，启动后由前端再校正一次。 -->
     <script>
       try {
+        if (new URLSearchParams(window.location.search).get('surface') === 'island') {
+          document.documentElement.setAttribute('data-surface', 'island');
+        }
         var cached = window.localStorage.getItem('axon.theme');
         if (cached === 'obsidian') {
           document.documentElement.setAttribute('data-theme', cached);
