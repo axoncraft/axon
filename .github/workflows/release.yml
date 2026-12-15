@@ -200,7 +200,13 @@ jobs:
           fi
 
       - name: CLI doctor smoke
-        run: cargo run -p axon-cli -- doctor --check provider
+        shell: bash
+        run: |
+          # 直接跑发布产物：cargo run 会为 debug profile 全量重编译（实测白花 16-24 分钟/架构），
+          # 且验的不是真正要发布的二进制。
+          BIN="target/${{ matrix.target }}/release/axon"
+          if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
+          "${BIN}" doctor --check provider
 
       # ── Unix 打包：后端与桌面端分开出包 ──────
       - name: 打包 tar.gz（Unix）
