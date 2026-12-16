@@ -12,6 +12,7 @@ members = [
     "crates/axon-shell-assoc",
     "crates/axon-fs-walk",
     "crates/axon-config",
+    "crates/axon-proxy",
     "crates/axon-env",
     "crates/axon-geolocation",
     "crates/axon-tui-runtime",

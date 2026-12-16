@@ -10,6 +10,7 @@ axon-agent-runtime = { path = "../axon-agent-runtime" }
 axon-config = { path = "../axon-config" }
 axon-domain = { path = "../axon-domain" }
 axon-logger = { path = "../axon-logger" }
+axon-proxy = { path = "../axon-proxy", features = ["tokio-net"] }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 eventsource-stream = "0.2.3"
 futures-util = { workspace = true, features = ["sink"] }

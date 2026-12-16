@@ -66,6 +66,7 @@ impl SyncHttpTransport for DefaultSyncHttpTransport {
         let url_owned = url.to_owned();
         tokio::task::spawn_blocking(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder()
+                .proxy(axon_proxy::ureq_support::proxy())
                 .timeout_global(Some(timeout))
                 .build()
                 .into();

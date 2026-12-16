@@ -1,4 +1,7 @@
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use axon_config::{AxonConfig, ModelConfig, ProviderConfig, provider_credential};
 use axon_domain::AxonResult;
@@ -285,11 +288,11 @@ fn send_memory_embedding_http_request(
         .map_err(|error| format!("Memory embedding 响应读取失败：{error}"))
 }
 
-fn memory_embedding_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn memory_embedding_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         ensure_rustls_crypto_provider();
-        ureq::Agent::config_builder().build().into()
+        ureq::Agent::config_builder().proxy(proxy).build().into()
     })
 }
 

@@ -145,11 +145,12 @@ impl Channel {
 }
 
 /// 共享 GitHub API `ureq::Agent`（复用连接池，强制 HTTPS 与平台根证书）。
-pub(super) fn github_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+pub(super) fn github_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         axon_rustls_provider::ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_global(Some(REQUEST_TIMEOUT))
             .https_only(true)
             .http_status_as_error(false)
@@ -164,11 +165,12 @@ pub(super) fn github_agent() -> &'static ureq::Agent {
 }
 
 /// 共享 GitHub 大文件下载 `ureq::Agent`（空闲读超时 + 强制 HTTPS + 平台根证书）。
-pub(super) fn github_download_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+pub(super) fn github_download_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         axon_rustls_provider::ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_connect(Some(DOWNLOAD_CONNECT_TIMEOUT))
             .timeout_recv_response(Some(DOWNLOAD_RECV_HEADER_TIMEOUT))
             .timeout_per_read(Some(DOWNLOAD_RECV_IDLE_TIMEOUT))

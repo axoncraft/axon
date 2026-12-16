@@ -3,7 +3,10 @@
 mod amap;
 mod tencent;
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use crate::{
     GeocodeProvider, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress, ReverseGeocodeError, coords,
@@ -48,11 +51,11 @@ impl std::fmt::Debug for GeocodeCredentials {
     }
 }
 
-static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-
-fn shared_http_agent() -> &'static ureq::Agent {
-    SHARED_HTTP_AGENT.get_or_init(|| {
+fn shared_http_agent() -> ureq::Agent {
+    static HTTP_AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&HTTP_AGENT, |proxy| {
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .http_status_as_error(false)
             .tls_config(
                 ureq::tls::TlsConfig::builder()

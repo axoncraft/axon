@@ -172,11 +172,13 @@ impl DashscopeAsrTransport {
         );
         ensure_rustls_crypto_provider();
         let socket = self.runtime.block_on(async {
-            let (mut socket, _) =
-                tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
-                    .await
-                    .map_err(|_| TransportError::Timeout)?
-                    .map_err(|error| TransportError::Write(format!("识别握手失败：{error}")))?;
+            let (mut socket, _) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                axon_proxy::tokio_net::connect_websocket(request, None, false, None),
+            )
+            .await
+            .map_err(|_| TransportError::Timeout)?
+            .map_err(|error| TransportError::Write(format!("识别握手失败：{error}")))?;
             tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Text(run_task.into())))
                 .await
                 .map_err(|_| TransportError::Timeout)?

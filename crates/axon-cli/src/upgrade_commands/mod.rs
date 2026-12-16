@@ -242,6 +242,7 @@ fn api_agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(axon_proxy::ureq_support::proxy())
             .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
             .https_only(!cfg!(test))
             .http_status_as_error(false)
@@ -260,6 +261,7 @@ fn download_agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(axon_proxy::ureq_support::proxy())
             .timeout_connect(Some(Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS)))
             .timeout_recv_response(Some(Duration::from_secs(DOWNLOAD_HEADER_TIMEOUT_SECS)))
             .timeout_per_read(Some(Duration::from_secs(DOWNLOAD_IDLE_TIMEOUT_SECS)))

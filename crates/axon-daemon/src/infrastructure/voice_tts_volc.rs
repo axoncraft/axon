@@ -131,10 +131,12 @@ type WsStream = futures_util::stream::SplitStream<
 pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>, TtsError> {
     let request = build_request(cfg)?;
     ensure_rustls_crypto_provider();
-    let connected =
-        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
-            .await
-            .map_err(|_| TtsError::Timeout)?;
+    let connected = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        axon_proxy::tokio_net::connect_websocket(request, None, false, None),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?;
     let (socket, _) = connected.map_err(|_| TtsError::Transport)?;
     let (mut sink, mut stream) = socket.split();
 

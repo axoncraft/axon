@@ -1,0 +1,33 @@
+[package]
+name = "axon-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+percent-encoding = "2"
+tokio = { workspace = true, optional = true, features = ["io-util", "net", "time"] }
+tokio-tungstenite = { workspace = true, optional = true }
+url = { workspace = true }
+ureq = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[features]
+default = []
+tokio-net = ["dep:base64", "dep:tokio", "dep:tokio-tungstenite"]
+ureq = ["dep:ureq"]
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures-util = { workspace = true, features = ["sink"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

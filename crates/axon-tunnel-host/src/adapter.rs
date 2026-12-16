@@ -325,7 +325,7 @@ async fn run_single_relay_connection(
         .max_frame_size(Some(MAX_RELAY_PACKET_LEN));
     let connect_fut = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::connect_async_tls_with_config(
+        axon_proxy::tokio_net::connect_websocket(
             relay_url,
             Some(ws_config),
             false,

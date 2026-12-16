@@ -251,6 +251,7 @@ fn execute_discover(
 
     ensure_rustls_crypto_provider();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(axon_proxy::ureq_support::proxy())
         .timeout_global(Some(REQUEST_TIMEOUT))
         .http_status_as_error(false)
         .build()

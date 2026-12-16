@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
@@ -39,11 +39,12 @@ pub enum DownloadError {
     },
 }
 
-fn github_download_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn github_download_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         axon_rustls_provider::ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_recv_response(Some(RECV_HEADER_TIMEOUT))
             .timeout_per_read(Some(RECV_IDLE_TIMEOUT))

@@ -240,8 +240,11 @@ impl VolcAsrTransport {
         let connected = self
             .runtime
             .block_on(async {
-                tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
-                    .await
+                tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    axon_proxy::tokio_net::connect_websocket(request, None, false, None),
+                )
+                .await
             })
             .map_err(|_| TransportError::Timeout)?
             .map_err(|error| TransportError::Write(format!("识别握手失败：{error}")))?;

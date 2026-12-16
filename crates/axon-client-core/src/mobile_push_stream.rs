@@ -318,7 +318,7 @@ async fn connect_stream(
         };
         let connect_fut = tokio::time::timeout(
             config.connect_timeout,
-            tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector)),
+            axon_proxy::tokio_net::connect_websocket(request, None, false, Some(connector)),
         );
         tokio::select! {
             changed = cancel_rx.changed() => {

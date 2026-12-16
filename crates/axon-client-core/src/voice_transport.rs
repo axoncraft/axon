@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_tls_with_config};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::connection::endpoint::TUNNEL_SCHEME_PREFIX;
 use crate::gateway;
@@ -131,7 +131,7 @@ async fn connect_direct(url: &str) -> Result<(VoiceSender, VoiceReceiver), Strin
     let connector = tls_connector()?;
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        connect_async_tls_with_config(request, None, false, Some(connector)),
+        axon_proxy::tokio_net::connect_websocket(request, None, false, Some(connector)),
     )
     .await;
     let (socket, _) = match connected {

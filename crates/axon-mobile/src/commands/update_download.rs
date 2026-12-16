@@ -45,10 +45,11 @@ fn active_cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-fn shared_http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn shared_http_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_recv_response(Some(RECV_HEADER_TIMEOUT))
             .timeout_per_read(Some(RECV_IDLE_TIMEOUT))

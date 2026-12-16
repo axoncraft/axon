@@ -449,7 +449,7 @@ axon setup --non-interactive --clear-websocket-url --clear-api-key
 | `DASHSCOPE_API_KEY` | 阿里百炼（DashScope 双向流式 ASR / TTS 与多模态） |
 | `AXON_LOG_LEVEL` | 日志级别：`trace` / `debug` / `info` / `warn` / `error`（`trace` 等价 `debug`），优先于 `[agent].log_level` |
 | `AXON_LOG_FILE` | 日志输出文件路径；设置后固定写该文件，不再按日期滚动，留空则滚动写入 `<root>/data/logs/axon-<日期>.log` |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | 代理配置 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 出站 HTTP(S) 代理；环境变量优先，Windows 未配置环境变量时自动读取系统代理 |
 | `AXON_CONTEXT_COMPRESSION_THRESHOLD` | 上下文自动压缩阈值（0.0 到 1.0） |
 | `AXON_SESSION_AUTOSAVE_INTERVAL` | 会话自动保存间隔（秒） |
 | `AXON_PROCESS_RLIMIT_FSIZE_BYTES` | 子进程单文件大小上限（字节），`off` 或 `0` 表示不限制 |
@@ -458,6 +458,8 @@ axon setup --non-interactive --clear-websocket-url --clear-api-key
 | `AXON_PROCESS_RLIMIT_AS_BYTES` | 子进程地址空间上限（字节），默认不限制 |
 | `AXON_CLIENT_ROOT` | 桌面端客户端数据根，覆盖默认的 `$HOME/.axon-desktop`；不得指向后端运行时根之内 |
 | `AXON_RUNTIME_ROOT` | 后端运行时根，覆盖默认的 `$HOME/.axon`；只影响后端与草稿历史定位 |
+
+出站 HTTP(S) 与 WebSocket（`ws` / `wss`）请求按 `HTTP_PROXY` / `HTTPS_PROXY` → `ALL_PROXY` → Windows 系统代理的顺序选择代理；`NO_PROXY` 非空时作为绕过列表，否则沿用 Windows 的代理例外列表。Windows 系统代理以 500ms 进程内缓存按需刷新，运行中的 daemon 与桌面端无需重启即可跟随系统代理的开关与端口变化（约半秒内生效）；回环地址（`localhost` / `127.0.0.1` / `::1`）始终直连。WebSocket 经 HTTP CONNECT 隧道转发，暂仅支持 `http://` 代理地址；系统代理中的 SOCKS 项暂不启用。
 
 ### 两个根互不推导
 

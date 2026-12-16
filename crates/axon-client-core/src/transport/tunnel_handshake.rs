@@ -97,7 +97,7 @@ async fn connect_via_single_relay(
         .max_frame_size(Some(MAX_RELAY_PACKET_LEN));
     let (ws_stream, _) = tokio::time::timeout(
         CONNECT_STEP_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(req, Some(ws_config), false, connector),
+        axon_proxy::tokio_net::connect_websocket(req, Some(ws_config), false, connector),
     )
     .await
     .map_err(|_| TransportError::Timeout {

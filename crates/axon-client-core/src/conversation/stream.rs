@@ -321,12 +321,7 @@ async fn run_subscription(
     // 不是下行契约）。库自带的兜底上限仍在，用于挡住失控的对端。
     let outcome = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(
-            request,
-            None,
-            false,
-            Some(tls_connector()?),
-        ),
+        axon_proxy::tokio_net::connect_websocket(request, None, false, Some(tls_connector()?)),
     )
     .await
     .map_err(|_| "连接会话事件流超时".to_string())?

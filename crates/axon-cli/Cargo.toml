@@ -36,6 +36,7 @@ axon-mcp-runtime = { path = "../axon-mcp-runtime" }
 axon-protocol = { path = "../axon-protocol" }
 axon-provider-transport = { path = "../axon-provider-transport" }
 axon-process = { path = "../axon-process" }
+axon-proxy = { path = "../axon-proxy", features = ["ureq"] }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 axon-session = { path = "../axon-session" }
 axon-session-runtime = { path = "../axon-session-runtime" }

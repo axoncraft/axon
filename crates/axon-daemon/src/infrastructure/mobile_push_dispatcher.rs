@@ -7,7 +7,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -115,7 +115,6 @@ pub struct MobilePushDispatcher {
     key_store: Option<Arc<GatewayKeyStore>>,
     inbox: Option<Arc<MobilePushInbox>>,
     config: Arc<RwLock<MobilePushDispatcherConfig>>,
-    agent: ureq::Agent,
     dedup: Mutex<NoticeDedupRing>,
     worker_tx: Mutex<mpsc::SyncSender<PushNoticeCandidate>>,
 }
@@ -145,24 +144,11 @@ impl MobilePushDispatcher {
         key_store: Option<Arc<GatewayKeyStore>>,
         inbox: Option<Arc<MobilePushInbox>>,
     ) -> Arc<Self> {
-        axon_rustls_provider::ensure_rustls_crypto_provider();
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(HTTP_DELIVERY_TIMEOUT))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .new_agent();
         let shared_config = Arc::new(RwLock::new(config));
         let (tx, rx) = mpsc::sync_channel::<PushNoticeCandidate>(WORKER_QUEUE_CAPACITY);
         let worker_store = Arc::clone(&store);
         let worker_key_store = key_store.clone();
         let worker_config = Arc::clone(&shared_config);
-        let worker_agent = agent.clone();
         let _ = thread::Builder::new()
             .name("axon-mobile-push-worker".to_owned())
             .spawn(move || {
@@ -174,13 +160,14 @@ impl MobilePushDispatcher {
                     if !current_config.enabled {
                         continue;
                     }
+                    let agent = delivery_agent();
                     let devices = worker_store.list_devices_for_dispatch();
                     for device in devices {
                         if !is_device_owner_active(worker_key_store.as_deref(), &device) {
                             continue;
                         }
                         let outcome =
-                            deliver_to_device(&worker_agent, &current_config, &device, &candidate);
+                            deliver_to_device(&agent, &current_config, &device, &candidate);
                         if !outcome.ok {
                             axon_logger::warning(&format!(
                                 "[mobile-push] 投递失败 device={} provider={} err={}",
@@ -198,7 +185,6 @@ impl MobilePushDispatcher {
             key_store,
             inbox,
             config: shared_config,
-            agent,
             dedup: Mutex::new(NoticeDedupRing::default()),
             worker_tx: Mutex::new(tx),
         })
@@ -333,7 +319,7 @@ impl MobilePushDispatcher {
                         error: Some("批量测试推送已达总超时上限，已跳过后续设备".to_owned()),
                     };
                 }
-                deliver_to_device(&self.agent, &config_snapshot, device, &candidate)
+                deliver_to_device(&delivery_agent(), &config_snapshot, device, &candidate)
             })
             .collect();
         (notice_id, inbox_seq, outcomes)
@@ -416,6 +402,25 @@ impl SessionEventObserver for MobilePushDispatcher {
             dedup.remove(&notice_id);
         }
     }
+}
+
+fn delivery_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
+        axon_rustls_provider::ensure_rustls_crypto_provider();
+        ureq::Agent::config_builder()
+            .proxy(proxy)
+            .timeout_global(Some(HTTP_DELIVERY_TIMEOUT))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent()
+    })
 }
 
 fn deliver_to_device(

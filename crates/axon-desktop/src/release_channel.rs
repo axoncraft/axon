@@ -10,7 +10,7 @@
 //! 同源）；未配置时不伪造结论，只把「缺凭据」讲清楚，并在必要时指出配置方式。
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axon_config::ConfigLoader;
@@ -135,11 +135,12 @@ pub fn github_info() -> GithubInfoDto {
 }
 
 /// 共享 GitHub API `ureq::Agent`（强制 HTTPS 与平台根证书，复用连接池）。
-pub(crate) fn github_api_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+pub(crate) fn github_api_agent() -> ureq::Agent {
+    static AGENT: OnceLock<Mutex<Option<(String, ureq::Agent)>>> = OnceLock::new();
+    axon_proxy::ureq_support::cached_agent(&AGENT, |proxy| {
         axon_rustls_provider::ensure_rustls_crypto_provider();
         ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_global(Some(REQUEST_TIMEOUT))
             .https_only(!cfg!(test))
             .http_status_as_error(false)

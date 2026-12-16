@@ -10,6 +10,7 @@ axon-config = { path = "../axon-config" }
 axon-domain = { path = "../axon-domain" }
 axon-memory = { path = "../axon-memory" }
 axon-logger = { path = "../axon-logger" }
+axon-proxy = { path = "../axon-proxy", features = ["ureq"] }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 ureq.workspace = true
 sha2.workspace = true

@@ -234,28 +234,29 @@ pub(crate) async fn handle_websocket_stream(
         }
     }
 
-    let (ws_stream, _) = match tokio_tungstenite::connect_async(ws_req).await {
-        Ok(pair) => pair,
-        Err(error) => {
-            let err_head = StreamHttpResponseHead {
-                status: classify_ws_error_status(&error),
-                headers: Vec::new(),
-            };
-            if let Ok(payload) = serde_json::to_vec(&err_head) {
-                let _ = outbound_tx
-                    .send(MuxFrame {
-                        kind: FrameKind::OpenStream,
-                        priority,
-                        flags: 0,
-                        stream_id,
-                        payload,
-                    })
-                    .await;
+    let (ws_stream, _) =
+        match axon_proxy::tokio_net::connect_websocket(ws_req, None, false, None).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                let err_head = StreamHttpResponseHead {
+                    status: classify_ws_error_status(&error),
+                    headers: Vec::new(),
+                };
+                if let Ok(payload) = serde_json::to_vec(&err_head) {
+                    let _ = outbound_tx
+                        .send(MuxFrame {
+                            kind: FrameKind::OpenStream,
+                            priority,
+                            flags: 0,
+                            stream_id,
+                            payload,
+                        })
+                        .await;
+                }
+                send_reset(&outbound_tx, stream_id).await;
+                return;
             }
-            send_reset(&outbound_tx, stream_id).await;
-            return;
-        }
-    };
+        };
 
     let ack = StreamHttpResponseHead {
         status: 101,

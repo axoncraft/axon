@@ -201,26 +201,49 @@ fn env_file_token(name: &str) -> Option<String> {
 /// 时整体清空重建，避免长跑进程无界增长（连接池本来也会在空闲后自然过期）。
 #[must_use]
 pub fn http_agent(timeout: Duration) -> ureq::Agent {
-    static AGENTS: Mutex<Option<HashMap<u64, ureq::Agent>>> = Mutex::new(None);
+    static AGENTS: Mutex<Option<HashMap<u64, (String, ureq::Agent)>>> = Mutex::new(None);
     const AGENT_BUCKET_MS: u64 = 250;
     const MAX_AGENT_BUCKETS: usize = 8;
     let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
     let key = millis.div_ceil(AGENT_BUCKET_MS).max(1);
     let bucketed = Duration::from_millis(key.saturating_mul(AGENT_BUCKET_MS));
+    let snapshot = axon_proxy::ProxySnapshot::cached();
     let mut cache = AGENTS.lock().unwrap_or_else(PoisonError::into_inner);
     let agents = cache.get_or_insert_with(HashMap::new);
     if !agents.contains_key(&key) && agents.len() >= MAX_AGENT_BUCKETS {
         agents.clear();
     }
+    if agents
+        .get(&key)
+        .is_none_or(|(cached, _)| cached != snapshot.fingerprint())
+    {
+        // 持锁后重新取缓存快照：代理切换期间并发调用时，避免旧快照覆盖新缓存。
+        let latest = axon_proxy::ProxySnapshot::cached();
+        if agents
+            .get(&key)
+            .is_none_or(|(cached, _)| cached != latest.fingerprint())
+        {
+            let proxy = axon_proxy::ureq_support::proxy_for_snapshot(&latest);
+            agents.insert(
+                key,
+                (
+                    latest.fingerprint().to_owned(),
+                    build_http_agent(bucketed, proxy),
+                ),
+            );
+        }
+    }
     agents
-        .entry(key)
-        .or_insert_with(|| build_http_agent(bucketed))
+        .get(&key)
+        .expect("刚刷新代理指纹的 Agent 必在缓存中")
+        .1
         .clone()
 }
 
 /// 建一个新的 Agent；只由 [`http_agent`] 的缓存填充调用。
-fn build_http_agent(timeout: Duration) -> ureq::Agent {
+fn build_http_agent(timeout: Duration, proxy: Option<ureq::Proxy>) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(proxy)
         .timeout_global(Some(timeout))
         // 非 2xx 也交回响应对象：网关拒绝请求时会在响应体里给出原因，
         // 把状态码当异常抛出会丢掉这句话，用户只能看到一句无法行动的状态码。

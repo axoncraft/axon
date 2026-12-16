@@ -20,6 +20,7 @@ axon models --help
 
 - `AXON_FILTER_STRATEGY`：`auto` / `minimal` / `aggressive`，控制 `read_file` 的结构化省略强度；启用省略时对应页面不产生 Hashline 快照（折叠区不可编辑，需按完整页重读）。
 - **生效范围（实测）**：`axon run` 的回合由守护进程执行，因此运行期环境变量只设在当前 shell 里对 `axon run` **不生效**；需要写入 `~/.axon/.env`（守护进程的启动环境）并 `axon daemon restart`，才会随新一轮的工具 schema 与上下文下发。
+- `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`：出站 HTTP(S) 与 WebSocket 代理；环境变量按上述生效范围加载，Windows 未设置环境变量时自动读取系统代理（Internet Settings，500ms 进程内缓存，约半秒内生效），系统代理开关或端口变化无需重启 daemon；WebSocket 经 HTTP CONNECT 走 `http://` 代理，回环地址始终直连。
 
 ## Skill 与 MCP
 

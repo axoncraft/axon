@@ -72,6 +72,7 @@ impl NotifyClient {
         payload: Option<&Value>,
     ) -> Result<Value, String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(axon_proxy::ureq_support::proxy())
             .timeout_global(Some(REQUEST_TIMEOUT))
             .http_status_as_error(false)
             .build()

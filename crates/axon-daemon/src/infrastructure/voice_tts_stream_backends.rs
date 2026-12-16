@@ -404,11 +404,13 @@ impl BackendPool {
         }
         let req = build_volc_request(cfg).map_err(|_| ())?;
         ensure_rustls_crypto_provider();
-        let (socket, _) =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
-                .await
-                .map_err(|_| ())?
-                .map_err(|_| ())?;
+        let (socket, _) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            axon_proxy::tokio_net::connect_websocket(req, None, false, None),
+        )
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
         let (mut sink, mut stream) = socket.split();
         send_with_timeout(&mut sink, Message::Binary(start_connection_frame().into())).await?;
         await_volc_event(&mut stream, EVENT_CONNECTION_STARTED, EVENT_WAIT_TIMEOUT).await?;
@@ -422,11 +424,13 @@ impl BackendPool {
         }
         let req = build_ds_request(cfg).map_err(|_| ())?;
         ensure_rustls_crypto_provider();
-        let (socket, _) =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
-                .await
-                .map_err(|_| ())?
-                .map_err(|_| ())?;
+        let (socket, _) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            axon_proxy::tokio_net::connect_websocket(req, None, false, None),
+        )
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
         *warm = Some(socket);
         Ok(())
     }

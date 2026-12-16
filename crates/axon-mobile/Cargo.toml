@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 axon-client-core = { path = "../axon-client-core" }
+axon-proxy = { path = "../axon-proxy", features = ["ureq"] }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 base64 = { workspace = true }
 hex = { workspace = true }

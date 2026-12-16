@@ -117,6 +117,7 @@ fn query_live_tunnel_status(
     let target = bind_to_connect_addr(http_bind);
     let url = format!("http://{target}/api/v1/tunnel/status");
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(axon_proxy::ureq_support::proxy())
         .timeout_global(Some(Duration::from_secs(2)))
         .http_status_as_error(false)
         .build()

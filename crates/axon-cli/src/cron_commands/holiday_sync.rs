@@ -51,6 +51,7 @@ pub(crate) fn sync_years(years: &[i32]) -> Vec<(i32, Result<YearSyncOutcome, Str
     }
     ensure_rustls_crypto_provider();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(axon_proxy::ureq_support::proxy())
         .timeout_global(Some(HTTP_TIMEOUT))
         .build()
         .into();

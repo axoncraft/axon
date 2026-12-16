@@ -17,6 +17,7 @@ axon-persona = { path = "../axon-persona" }
 axon-process = { path = "../axon-process" }
 axon-prompts = { path = "../axon-prompts" }
 axon-protocol = { path = "../axon-protocol" }
+axon-proxy = { path = "../axon-proxy", features = ["tokio-net", "ureq"] }
 axon-session = { path = "../axon-session" }
 axon-session-runtime = { path = "../axon-session-runtime" }
 axon-voice = { path = "../axon-voice" }

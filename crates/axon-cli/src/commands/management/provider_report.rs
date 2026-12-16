@@ -39,6 +39,7 @@ impl ProviderTestReport {
         let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
         ensure_rustls_crypto_provider();
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(axon_proxy::ureq_support::proxy())
             .timeout_global(Some(Duration::from_millis(PROVIDER_TEST_TIMEOUT_MS)))
             .http_status_as_error(false)
             .build()

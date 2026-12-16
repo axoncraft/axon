@@ -83,11 +83,13 @@ fn dashscope_rate(speech_rate: i32) -> f64 {
 pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Vec<u8>, TtsError> {
     let request = build_request(cfg)?;
     ensure_rustls_crypto_provider();
-    let (mut socket, _) =
-        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
-            .await
-            .map_err(|_| TtsError::Timeout)?
-            .map_err(|_| TtsError::Transport)?;
+    let (mut socket, _) = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        axon_proxy::tokio_net::connect_websocket(request, None, false, None),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?
+    .map_err(|_| TtsError::Transport)?;
 
     const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
     const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);

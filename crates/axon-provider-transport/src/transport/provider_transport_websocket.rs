@@ -8,14 +8,11 @@ use axon_config::provider_credential;
 use axon_domain::{AxonError, AxonResult};
 use axon_rustls_provider::ensure_rustls_crypto_provider;
 use tokio::sync::Mutex;
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{
-        Message,
-        client::IntoClientRequest,
-        error::Error as TungsteniteError,
-        http::{HeaderName, HeaderValue},
-    },
+use tokio_tungstenite::tungstenite::{
+    Message,
+    client::IntoClientRequest,
+    error::Error as TungsteniteError,
+    http::{HeaderName, HeaderValue},
 };
 use url::Url;
 
@@ -511,7 +508,12 @@ async fn connect_socket(
     timeout: Duration,
 ) -> AxonResult<ProviderWebSocketPump> {
     ensure_rustls_crypto_provider();
-    match tokio::time::timeout(timeout, connect_async(request)).await {
+    match tokio::time::timeout(
+        timeout,
+        axon_proxy::tokio_net::connect_websocket(request, None, false, None),
+    )
+    .await
+    {
         Ok(Ok((socket, _))) => Ok(ProviderWebSocketPump::new(socket)),
         Ok(Err(TungsteniteError::Http(response))) => Err(AxonError::provider_transport(
             "provider websocket 握手失败",

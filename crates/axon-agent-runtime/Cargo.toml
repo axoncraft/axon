@@ -22,6 +22,7 @@ axon-patch-model = { path = "../axon-patch-model" }
 axon-protocol = { path = "../axon-protocol" }
 axon-output-filter = { path = "../axon-output-filter" }
 axon-process = { path = "../axon-process" }
+axon-proxy = { path = "../axon-proxy" }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 axon-time = { path = "../axon-time" }
 ed25519-dalek.workspace = true
