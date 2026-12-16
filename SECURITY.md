@@ -17,6 +17,8 @@ Axon 以稳定 launcher 加不可变版本树发布，安全修复只进入当�
 
 https://github.com/axoncraft/axon/security/advisories/new
 
+若无法使用 GitHub 私密入口，也可直接发邮件至 [ai.axoncraft@gmail.com](mailto:ai.axoncraft@gmail.com)。
+
 报告中请尽量包含：
 
 - 受影响的版本（`axon --version` 输出）与操作系统

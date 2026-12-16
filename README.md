@@ -20,6 +20,16 @@ Axon 不是又一个聊天窗口。它把**会话、记忆、人格、工具与�
 
 它也不把你锁在某一块屏幕上。桌面工作台、手机与平板、终端全屏界面、无头命令行，只是四个入口，背后是同一个助理、同一份上下文、同一套权限边界。
 
+<p align="center">
+  <img src="docs/images/axon-desktop-paper.png" alt="Axon Desktop 桌面工作台（纸白主题）" width="920">
+  <br>
+  <sub>Axon Desktop 纸白工作台：流式代码改动、记忆写入提示、倒计时交互式问答卡与右侧资源面板同屏协同。</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/axoncraft/axon/releases/download/v0.0.13/axon-promo-1080p.mp4"><strong>▶ 观看 2 分半完整真机演示视频（1080p MP4）</strong></a>
+</p>
+
 ## 为什么值得深入了解
 
 | 常见的割裂 | Axon 的做法 |
@@ -41,15 +51,42 @@ Axon 不是又一个聊天窗口。它把**会话、记忆、人格、工具与�
 
 > 会话来源只标注在轮次上，不切割会话本身：桌面先聊两轮，手机再接一轮，终端里打开同一条会话，历史都在。
 
+<p align="center">
+  <img src="docs/images/axon-tui-cli.png" alt="Axon 全屏终端 TUI 与无头命令行 CLI" width="920">
+  <br>
+  <sub>左侧为 Ratatui 全屏终端 TUI（实时状态读数与流式输出），右侧为无头 CLI（多模型清单、外部事件接入、JSON 管道输出与手机扫码配对）。</sub>
+</p>
+
 ## 核心能力
 
 ### 桌面工作台：会话、文件与终端在同一屏
 
-多工作区与独立任务会话，实时流式 Token 投影，交互式问答卡片（超时自动挂起，随时补答唤醒），文件预览与系统应用打开，集成终端，以及目标看板、记忆管理、用量与延迟诊断、模型与 MCP 可视化设置。黑白极简、高信息密度，长时间工作不吵。
+多工作区与独立任务会话，实时流式 Token 投影，交互式问答卡片（超时自动挂起，随时补答唤醒），文件预览与系统应用打开，集成终端，以及目标看板、记忆管理、用量与延迟诊断、模型与 MCP 可视化设置。支持纸白与黑曜石双主题瞬切，以及常驻屏边的独立系统级桌面灵动岛，长时间工作不吵。
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/axon-desktop-obsidian.png" alt="Axon Desktop 黑曜石深色主题" width="100%">
+      <br>
+      <sub>黑曜石深色主题与交互式问答倒计时预警</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/axon-desktop-island.png" alt="独立系统级桌面灵动岛" width="100%">
+      <br>
+      <sub>独立系统级桌面灵动岛：常驻屏边、实时进度与快捷回复</sub>
+    </td>
+  </tr>
+</table>
 
 ### Axon Mobile：把工作台装进口袋
 
-面向 Android 与 iOS/iPadOS 的原生遥控客户端。一次性扫码配对，可切局域网直连、公网 HTTPS 或零配置内网穿透；手机不跑模型推理，也不直连运行数据，全部读写经网关。支持流式阅读、图片分享、连续语音双脑对话、目标与记忆看板、离线系统推送与深链直达，手机、折叠屏与平板三档自适应布局。详见 [Axon Mobile 移动端](./docs/mobile.md)。
+面向 Android 与 iOS/iPadOS 的原生遥控客户端。一次性扫码配对，可切局域网直连、公网 HTTPS 或零配置内网穿透；手机不跑模型推理，也不直连运行数据，全部读写经网关。支持流式阅读、图片分享、连续语音双脑对话、目标与记忆看板、离线系统推送与深链直达，手机、折叠屏与平板五态自适应布局。详见 [Axon Mobile 移动端](./docs/mobile.md)。
+
+<p align="center">
+  <img src="docs/images/axon-mobile-adaptive.png" alt="Axon Mobile 手机与平板自适应布局" width="920">
+  <br>
+  <sub>Axon Mobile 手机与平板自适应布局：跨端同步待答确认卡、App 内随身微岛与 3D 记忆时间轮。</sub>
+</p>
 
 ### 语音双脑：嘴里说着，后台办着
 

@@ -14,6 +14,8 @@ Daemon（守护进程）是 Axon 的后台长驻服务。桌面端、移动端�
 
 客户端不自己跑推理：命令行与终端只提交输入并订阅事件流，Provider 调用与任务领取都发生在 Daemon 内。
 
+![定时自动化任务与关联自动化会话看板](./images/axon-automation-cron.png)
+
 ---
 
 ## 2. 服务管理
@@ -63,6 +65,8 @@ axon daemon health      读取当前健康快照
 凭据有两种通道，命中任意一种即通过：`Authorization: Bearer <token>` 请求头，或 URL 查询串 `?api_token=<token>`。查询串通道是为只能填 URL 的发送方准备的（典型是 Jira Server 的 WebHook 配置界面）；由于 token 会出现在 URL 里，它只应在受信内网或反向代理之后使用，并避免在中间层记录完整 URL。密钥管理接口只认请求头，不接受查询串。
 
 以 Jira Server 为例，WebHook 地址填 `http://<axon 主机>:3143/gateway/v1/events/jira/raw?api_token=<token>` 即可，Jira 侧不需要配置任何请求头。
+
+![外部事件 Webhook 受理后自动进入工作台完成排查与归档](./images/axon-external-events.png)
 
 **监听地址与远控参数**
 

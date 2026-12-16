@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Architecture: __ARCH__
 Depends: libc6 (>= 2.31)
-Maintainer: Alex.Z <[REDACTED]>
+Maintainer: Alex.Z <ai.axoncraft@gmail.com>
 Homepage: https://github.com/axoncraft/axon
 Description: Model-routed agentic coding TUI with provider load balancing
  Axon 是一款模型路由与记忆驱动的 Agentic 编码工作台，提供多供应商负载、Memory 自进化、高缓存复用和高准确率工具调用。

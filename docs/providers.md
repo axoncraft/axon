@@ -4,6 +4,10 @@
 
 ## Provider 管理
 
+桌面端与移动端「设置 › 模型」支持可视化管理多供应商渠道、优先级与权重配置，命令行同样提供完整管理入口：
+
+![多供应商模型路由可视化管理面板](./images/axon-providers-routing.png)
+
 ```bash
 axon providers [add|remove|test]
 ```
