@@ -26,9 +26,11 @@ Axon 不是又一个聊天窗口。它把**会话、记忆、人格、工具与�
   <sub>Axon Desktop 纸白工作台：流式代码改动、记忆写入提示、倒计时交互式问答卡与右侧资源面板同屏协同。</sub>
 </p>
 
-<p align="center">
-  <a href="https://github.com/axoncraft/axon/releases/download/v0.0.13/axon-promo-1080p.mp4"><strong>▶ 观看 2 分半完整真机演示视频（1080p MP4）</strong></a>
-</p>
+**2 分半完整真机演示（1080p）**
+
+https://github.com/user-attachments/assets/5aa50dc5-9d90-4b3f-badc-4721c914ffcc
+
+<sub>若所在网络无法加载在线播放器，可直接下载原画：<a href="https://github.com/axoncraft/axon/releases/download/v0.0.13/axon-promo-1080p.mp4">axon-promo-1080p.mp4（GitHub Release）</a></sub>
 
 ## 为什么值得深入了解
 
