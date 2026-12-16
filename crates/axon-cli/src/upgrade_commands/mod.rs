@@ -426,7 +426,31 @@ fn resolve_expected_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Result<
     ))
 }
 
+/// 校验文件通常只有一两 KB，但 release CDN 会偶发 TLS 握手超时、首字节迟迟不到。
+/// 单次请求会把一次网络抖动放大成「升级失败并回滚」，所以这里做有限次短重试；
+/// HTTP 4xx 属于确定性错误（URL 失效、鉴权不足），直接返回，重试只会拖长时间。
 fn fetch_small_checksum_text(url: &str) -> Result<String, String> {
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut attempt = 0;
+    loop {
+        if attempt > 0 {
+            // 300ms、600ms 退避：CDN 抖动通常是秒级，退避太久反而拖慢升级。
+            std::thread::sleep(Duration::from_millis(300 * u64::from(attempt)));
+        }
+        match fetch_small_checksum_text_once(url) {
+            Ok(text) => return Ok(text),
+            Err(error) if error.contains("HTTP 4") => return Err(error),
+            Err(error) => {
+                attempt += 1;
+                if attempt >= MAX_ATTEMPTS {
+                    return Err(format!("{error}（已尝试 {MAX_ATTEMPTS} 次）"));
+                }
+            }
+        }
+    }
+}
+
+fn fetch_small_checksum_text_once(url: &str) -> Result<String, String> {
     validate_upgrade_url(url)?;
     let mut response = api_agent()
         .get(url)

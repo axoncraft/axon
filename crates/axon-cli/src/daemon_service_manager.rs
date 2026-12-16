@@ -27,6 +27,12 @@ const GRACEFUL_STOP_TIMEOUT_MS: u64 = 15_000;
 const PROCESS_START_TIMEOUT_MS: u64 = 60_000;
 #[cfg(any(target_os = "macos", windows))]
 const PROCESS_STOP_POLL_MS: u64 = 100;
+/// 启动后等待 IPC 可用的窗口。进程创建、运行态库打开、IPC 端点 bind 之间存在时间差，
+/// 拿到进程就立刻探活，会把「正在 bind」误判成「启动失败」（Windows 上表现为
+/// os error 2 找不到命名管道），升级时的 daemon restart 会因此整体回滚。
+/// 与进程存活超时分开：存活已由各平台等待逻辑确认，这里只兜住服务可用性的时间差。
+const START_HEALTH_TIMEOUT_MS: u64 = 30_000;
+const START_HEALTH_POLL_MS: u64 = 100;
 
 #[cfg(windows)]
 pub(super) fn current_windows_user_sid() -> Result<String, String> {
@@ -158,11 +164,25 @@ pub(super) fn uninstall(runtime_dir: &Path) -> Result<(), String> {
 
 pub(super) fn start(config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
     start_service(config_path, runtime_dir)?;
-    // 「进程起来了」不等于「服务可用」：pid 文件只证明进程曾活到写出它，IPC bind、运行态库
-    // 打开、网关启动任一步失败都会立刻退出。这里必须再探活一次，失败时把原因带回调用方。
-    super::probe_health(super::DEFAULT_ENDPOINT)
-        .map(|_| ())
-        .map_err(|error| format!("Daemon 进程已启动但健康检查失败：{error}"))
+    wait_for_daemon_health()
+}
+
+/// 「进程起来了」不等于「服务可用」：pid 文件只证明进程曾活到写出它，IPC bind、运行态库
+/// 打开、网关启动任一步还没走完时，探活会直接失败。这里轮询到 deadline，只把最终原因带回
+/// 调用方，避免把「起得慢」当成「起不来」。
+fn wait_for_daemon_health() -> Result<(), String> {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(START_HEALTH_TIMEOUT_MS);
+    loop {
+        let error = match super::probe_health(super::DEFAULT_ENDPOINT) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Daemon 进程已启动但健康检查失败：{error}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(START_HEALTH_POLL_MS));
+    }
 }
 
 fn start_service(_config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {

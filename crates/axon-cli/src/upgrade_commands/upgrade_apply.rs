@@ -212,8 +212,15 @@ fn publish_release(
             let package_root = binary
                 .parent()
                 .ok_or_else(|| "release 二进制缺少父目录".to_owned())?;
-            fs::rename(package_root, release_dir)
-                .map_err(|move_error| format!("发布 release 失败: {move_error}"))
+            fs::rename(package_root, release_dir).or_else(|move_error| {
+                // Windows 上把目录改名进受管 versions 目录，可能被仍持有句柄的旧进程、
+                // 实时扫描或索引服务挡住（表现为 os error 5 拒绝访问），也可能跨卷。
+                // 退回逐文件复制：落地结果一致，且失败时能指到具体目录，
+                // 不用让用户去猜是哪一层被占用。
+                copy_dir_recursive(package_root, release_dir).map_err(|copy_error| {
+                    format!("发布 release 失败: 改名失败({move_error})，复制失败({copy_error})")
+                })
+            })
         })
     {
         let _ = fs::remove_dir_all(&staging);
@@ -240,6 +247,23 @@ fn find_binary_in_dir(dir: &Path) -> Result<PathBuf, String> {
     })
     .map_err(|_| format!("解压后未找到 {binary_name}"))?;
     found.ok_or_else(|| format!("解压后未找到 {binary_name}"))
+}
+
+/// 递归复制目录树。`fs::rename` 在 Windows 上跨卷或目标被持有时会失败，
+/// 这里作为发布 release 的兜底路径：只做复制，不做删除以外的判断。
+fn copy_dir_recursive(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
 }
 
 fn release_binary(release: &Path) -> Result<PathBuf, String> {
@@ -618,6 +642,36 @@ mod tests {
         assert!(verify_archive_sha256(&file, "short").is_err());
         let err = verify_archive_sha256(&file, &"0".repeat(64)).expect_err("不匹配应失败");
         assert!(err.contains("SHA-256 校验失败"));
+    }
+
+    #[test]
+    fn copy_dir_recursive_mirrors_nested_release_tree() {
+        let root = axon_test_support::test_temp_dir();
+        let source = root
+            .path()
+            .join("staging")
+            .join("extract")
+            .join("axon-1.2.3");
+        fs::create_dir_all(source.join("launcher")).expect("创建源目录");
+        fs::write(source.join("axon.exe"), b"cli").expect("写入二进制");
+        fs::write(
+            source.join("launcher").join("axon-launcher.exe"),
+            b"launcher",
+        )
+        .expect("写入 launcher");
+
+        // 兜底路径必须与 rename 落地出同样的树：少一层目录，launcher 与 desktop 都会失联。
+        let target = root.path().join(VERSIONS_DIR).join("1.2.3");
+        copy_dir_recursive(&source, &target).expect("复制 release");
+
+        assert_eq!(
+            fs::read(target.join("axon.exe")).expect("读取二进制"),
+            b"cli"
+        );
+        assert_eq!(
+            fs::read(target.join("launcher").join("axon-launcher.exe")).expect("读取 launcher"),
+            b"launcher"
+        );
     }
 
     fn create_release(releases: &Path, name: &str) -> PathBuf {
