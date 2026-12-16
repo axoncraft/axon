@@ -21,6 +21,7 @@ export interface MobileConversationSheetsProps {
   attachSheetOpen: boolean;
   onCloseAttachSheet: () => void;
   onStartVoice: () => void;
+  onClipboardText?: (text: string) => void;
   previewAddress: string | null;
   onSelectPreviewAddress: (nextAddress: string) => void;
   onClosePreview: () => void;
@@ -54,6 +55,7 @@ export const MobileConversationSheets: React.FC<MobileConversationSheetsProps> =
   attachSheetOpen,
   onCloseAttachSheet,
   onStartVoice,
+  onClipboardText,
   previewAddress,
   onSelectPreviewAddress,
   onClosePreview,
@@ -106,6 +108,7 @@ export const MobileConversationSheets: React.FC<MobileConversationSheetsProps> =
         onAlbum={() => fileInputRef.current?.click()}
         onFile={() => docInputRef.current?.click()}
         onStartVoice={onStartVoice}
+        onClipboardText={onClipboardText}
       />
 
       <MobileFilePreviewSheet

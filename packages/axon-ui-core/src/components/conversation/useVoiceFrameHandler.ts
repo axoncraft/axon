@@ -26,6 +26,7 @@ export interface VoiceFrameContext {
   playerRef: React.MutableRefObject<VoiceStreamPlayer | null>;
   captureRef: React.MutableRefObject<VoiceCapture | null>;
   phaseRef: React.MutableRefObject<VoicePhase>;
+  mutedRef: React.MutableRefObject<boolean>;
   boundSessionIdRef: React.MutableRefObject<string | null>;
   onTurnRef: React.MutableRefObject<
     ((interactionId: string, utterance: string, sessionId?: string) => void) | undefined
@@ -65,6 +66,7 @@ export function useVoiceFrameHandler(ctx: VoiceFrameContext): (frame: VoiceServe
     playerRef,
     captureRef,
     phaseRef,
+    mutedRef,
     boundSessionIdRef,
     onTurnRef,
     mode,
@@ -111,7 +113,9 @@ export function useVoiceFrameHandler(ctx: VoiceFrameContext): (frame: VoiceServe
               return;
             }
             if (mode === 'conversation') {
-              captureRef.current?.setForwarding(true, { flushPreroll: true });
+              if (!mutedRef.current) {
+                captureRef.current?.setForwarding(true, { flushPreroll: true });
+              }
               startElapsed();
             }
           } else if (next === 'thinking' || next === 'speaking') {
@@ -120,7 +124,9 @@ export function useVoiceFrameHandler(ctx: VoiceFrameContext): (frame: VoiceServe
               stopElapsed();
             }
           } else if (next === 'interrupted' && mode === 'conversation' && activeRef.current) {
-            captureRef.current?.setForwarding(true);
+            if (!mutedRef.current) {
+              captureRef.current?.setForwarding(true);
+            }
             startElapsed();
           }
           setPhase(next);
@@ -234,7 +240,9 @@ export function useVoiceFrameHandler(ctx: VoiceFrameContext): (frame: VoiceServe
           if (frame.code === 'submit_rejected') {
             if (mode === 'dictation') settle('idle');
             else {
-              captureRef.current?.setForwarding(true);
+              if (!mutedRef.current) {
+                captureRef.current?.setForwarding(true);
+              }
               setPhase('listening');
               startElapsed();
             }

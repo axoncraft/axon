@@ -133,6 +133,7 @@ export function sameMobileConversationMeta(
     previous.modelLabel === next.modelLabel &&
     previous.working === next.working &&
     previous.inSessionDetail === next.inSessionDetail &&
+    previous.writable === next.writable &&
     previous.goalCount === next.goalCount &&
     previous.goalRunningCount === next.goalRunningCount &&
     previous.subagentCount === next.subagentCount &&

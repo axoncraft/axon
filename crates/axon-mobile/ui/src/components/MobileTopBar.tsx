@@ -28,6 +28,8 @@ export interface MobileTopBarProps {
   windowClass: MobileWindowClass;
   /** 矮屏横屏态：顶栏压缩为 44px 并把指标详情收入右上角图标入口。 */
   shortViewport?: boolean;
+  /** 超窄竖屏（<360px 折叠外屏/分屏）：会话详情且已有角标时避让顶栏电话键，避免挤压标题。 */
+  ultraCompact?: boolean;
   onToggleNav: () => void;
   title: string;
   statusDot: StateDotState;
@@ -85,6 +87,7 @@ const ENTRY_ICON: Record<SessionEntryKey, React.ReactNode> = {
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   windowClass,
   shortViewport = false,
+  ultraCompact = false,
   onToggleNav,
   title,
   statusDot,
@@ -242,7 +245,9 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           <RefreshIcon size={18} />
         </IconButton>
       )}
-      {showSessionBadges && !(inSessionDetail && onReloadSession !== undefined) && onStartCall !== undefined && (
+      {showSessionBadges &&
+        onStartCall !== undefined &&
+        !(ultraCompact && inSessionDetail && (onlyEntry !== null || showMore)) && (
         <IconButton
           label="打电话"
           className="min-w-[44px] min-h-[44px] mobile-pressable"

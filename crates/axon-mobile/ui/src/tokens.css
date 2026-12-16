@@ -163,6 +163,21 @@ html[data-layout-class='compact'] .mobile-stage {
   transition: transform 220ms var(--ease-spring-smooth), opacity 180ms var(--ease-standard);
 }
 
+.mobile-island-in {
+  animation: mobile-island-in 180ms var(--ease-spring-smooth);
+}
+
+@keyframes mobile-island-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 
 /*
  * 通话页：主题适配渐变底板、合成层慢速光晕、满屏顶部渐隐遮罩与微动画。
@@ -251,8 +266,9 @@ html[data-theme='obsidian'] .call-glow {
   animation: call-ring-pulse 2.4s ease-out infinite;
 }
 
-.call-avatar-pulse {
-  animation: call-avatar-pulse 2.2s ease-out infinite;
+.mobile-island-timer {
+  transform-origin: left center;
+  animation: mobile-island-timer 6500ms linear forwards;
 }
 
 .call-stream-dot,
@@ -318,15 +334,12 @@ html[data-theme='obsidian'] .call-glow {
   }
 }
 
-@keyframes call-avatar-pulse {
-  0%,
-  100% {
-    opacity: 0.25;
-    transform: scale(1);
+@keyframes mobile-island-timer {
+  from {
+    transform: scaleX(1);
   }
-  50% {
-    opacity: 0.65;
-    transform: scale(1.06);
+  to {
+    transform: scaleX(0);
   }
 }
 
@@ -341,10 +354,11 @@ html[data-theme='obsidian'] .call-glow {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mobile-island-in,
+  .mobile-island-timer,
   .call-glow,
   .call-caption-in,
   .call-live-ring,
-  .call-avatar-pulse,
   .call-stream-dot,
   .call-stream-cursor,
   .call-thinking-dot {

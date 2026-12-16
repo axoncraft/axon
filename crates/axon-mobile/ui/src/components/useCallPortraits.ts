@@ -1,17 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import * as ipc from '@axon/ui-core/ipc';
+import {
+  ensurePersonaProfileLoaded,
+  invalidatePersonaProfileCache,
+  usePersonaProfile,
+  type PersonaVisualBundle,
+} from '@axon/ui-core/personaAssets';
 import type { PersonaSummary } from '@axon/ui-core/personaTypes';
 import type { WorkspaceItem } from '@axon/ui-core/types';
 
 /*
- * 通话页的人格身份与头像读取。
+ * 移动端人格身份、L2 活态视觉图层与用户头像读取。
  *
- * 1. 名称优先从网关 `/persona/summary` 读取（`soul.identity.name` / `address`），
- *    未就绪时分别兜底为「Axon」与「我」；
- * 2. AI 头像优先调用 `ipc.personaPortrait()`，不强依赖 `.axon` 工作区是否已挂载，
- *    失败后再回退到 `.axon` 工作区候选路径；
- * 3. 用户头像从 `.axon` 工作区 `identity/` 目录下常见文件名按序读取，读不到由视图画首字头像。
+ * 1. 人格名称、角色定位与 L2 差分图层统一复用共享 `usePersonaProfile()`，
+ *    避免与首屏迎候台、输入坞声学舞台重复抓取大图，并自动拥有自然眨眼与口型同步；
+ * 2. 切换远端主机档案（profileKey）或人设配置变更（refreshKey）时立即失效并重刷缓存，
+ *    防止跨主机串台；
+ * 3. 旧版宿主机尚未暴露 `/persona/assets` 且无默认半身像时，继续回退 `.axon` 工作区候选图；
+ * 4. 用户头像从 `.axon` 工作区 `identity/` 目录下常见文件名按序读取，读不到由视图画首字头像。
  */
 
 const PORTRAIT_CANDIDATES = [
@@ -76,10 +83,16 @@ export interface CallPortraitsOptions {
 export interface CallPortraits {
   /** 人格名称：来自 SOUL.md identity.name。 */
   personaName: string;
+  /** 人格角色一句话定位：来自 SOUL.md identity.role。 */
+  personaRole: string;
+  /** 是否配置了有效人格内核。 */
+  personaReady: boolean;
   /** 用户称呼：来自 SOUL.md identity.address。 */
   userName: string;
   /** 通话页 AI 头像 / 形象照 data URL。 */
   portraitUrl: string | null;
+  /** 共享 L2 活态头像图层包（缺差分图时自动无感降级 L1 / 首字徽章）。 */
+  visuals: PersonaVisualBundle;
   /** 通话页用户头像 data URL。 */
   userAvatarUrl: string | null;
 }
@@ -90,66 +103,48 @@ export function useCallPortraits({
   profileKey = '',
   refreshKey = 0,
 }: CallPortraitsOptions): CallPortraits {
-  const [personaName, setPersonaName] = useState(DEFAULT_PERSONA_NAME);
-  const [userName, setUserName] = useState(DEFAULT_USER_NAME);
-  const [portraitUrl, setPortraitUrl] = useState<string | null>(null);
+  const persona = usePersonaProfile(isConnected);
+  const [fallbackPortraitUrl, setFallbackPortraitUrl] = useState<string | null>(null);
   const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
+  const lastCacheKeyRef = useRef<string>('');
+  const lastProfileKeyRef = useRef<string>('');
 
   const axonWorkspace = workspaces.find(
     (ws) => ws.name === '.axon' || ws.path.endsWith('.axon'),
   );
   const workspacePath = axonWorkspace?.path ?? null;
 
-  // 切换主机档案时先清掉上一台主机的名称与头像，防止串台。
+  // 切换主机档案或人设更新时立即失效共享人格缓存，杜绝跨主机串台。
   useEffect(() => {
-    setPersonaName(DEFAULT_PERSONA_NAME);
-    setUserName(DEFAULT_USER_NAME);
-    setPortraitUrl(null);
+    const cacheKey = `${profileKey}:${refreshKey}`;
+    if (lastCacheKeyRef.current === cacheKey) return;
+    const hadPrevious = lastCacheKeyRef.current.length > 0;
+    const profileChanged =
+      lastProfileKeyRef.current.length > 0 && lastProfileKeyRef.current !== profileKey;
+    lastCacheKeyRef.current = cacheKey;
+    lastProfileKeyRef.current = profileKey;
+    setFallbackPortraitUrl(null);
     setUserAvatarUrl(null);
-  }, [profileKey]);
-
-  useEffect(() => {
-    if (!isConnected) return undefined;
-    let cancelled = false;
-    void ipc
-      .personaSummary()
-      .then((summary) => {
-        if (cancelled) return;
-        const resolved = resolveCallNames(summary);
-        setPersonaName(resolved.personaName);
-        setUserName(resolved.userName);
-      })
-      .catch(() => {});
-
-    void (async () => {
-      try {
-        const portrait = await ipc.personaPortrait();
-        if (!cancelled && portrait.base64.length > 0) {
-          const mime = portrait.mime || 'image/png';
-          setPortraitUrl(`data:${mime};base64,${portrait.base64}`);
-          return;
-        }
-      } catch {
-        // 网关未放置默认半身像时，交由下方工作区兜底 effect 尝试读取。
-      }
-      if (!cancelled) setPortraitUrl(null);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    if (hadPrevious) {
+      invalidatePersonaProfileCache({ reset: profileChanged });
+    }
+    if (isConnected) {
+      void ensurePersonaProfileLoaded(hadPrevious);
+    }
   }, [isConnected, profileKey, refreshKey]);
 
   useEffect(() => {
-    if (!isConnected || workspacePath === null || portraitUrl !== null) return undefined;
+    if (!isConnected || workspacePath === null || persona.visuals.baseUrl !== null) {
+      return undefined;
+    }
     let cancelled = false;
     void firstReadable(workspacePath, PORTRAIT_CANDIDATES, () => cancelled).then((fallbackUrl) => {
-      if (!cancelled && fallbackUrl !== null) setPortraitUrl(fallbackUrl);
+      if (!cancelled && fallbackUrl !== null) setFallbackPortraitUrl(fallbackUrl);
     });
     return () => {
       cancelled = true;
     };
-  }, [isConnected, profileKey, refreshKey, workspacePath, portraitUrl]);
+  }, [isConnected, profileKey, refreshKey, workspacePath, persona.visuals.baseUrl]);
 
   useEffect(() => {
     if (!isConnected || workspacePath === null) return undefined;
@@ -162,5 +157,27 @@ export function useCallPortraits({
     };
   }, [isConnected, profileKey, refreshKey, workspacePath]);
 
-  return { personaName, userName, portraitUrl, userAvatarUrl };
+  const visuals = useMemo<PersonaVisualBundle>(() => {
+    if (persona.visuals.baseUrl !== null || fallbackPortraitUrl === null) {
+      return persona.visuals;
+    }
+    return {
+      baseUrl: fallbackPortraitUrl,
+      eyeHalfUrl: null,
+      eyeClosedUrl: null,
+      mouthMidUrl: null,
+      mouthOpenUrl: null,
+      hasL2Overlays: false,
+    };
+  }, [persona.visuals, fallbackPortraitUrl]);
+
+  return {
+    personaName: persona.name || DEFAULT_PERSONA_NAME,
+    personaRole: persona.role,
+    personaReady: persona.ready,
+    userName: persona.address || DEFAULT_USER_NAME,
+    portraitUrl: visuals.baseUrl,
+    visuals,
+    userAvatarUrl,
+  };
 }

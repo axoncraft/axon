@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { loadConnectionState, switchProfile } from '@axon/ui-core/connectionState';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import * as ipc from '@axon/ui-core/ipc';
+import type { SettingsSection } from '@axon/ui-core/types';
 import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 import { resolveEnterSubmits, useEnterToSendMode } from '../layout/enterToSendPref';
 import { dispatchMobileBack, triggerHaptic } from '../layout/nativeBridge';
@@ -12,6 +13,9 @@ import {
 } from '../layout/windowClass';
 import type { MobileConversationMeta } from './MobileConversationView';
 import { sameMobileConversationMeta } from './mobileTopBarEntries';
+import { resetCallControlState } from './callControlStore';
+import { resetCallStream } from './callStream';
+import { useMobileIslandEnabled } from './mobileIslandPrefs';
 import { type MobileNavSection } from './MobileNavDrawer';
 import { MobileWorkspaceLayout } from './MobileWorkspaceLayout';
 import { useMobileWorkspaceLifecycle } from './useMobileWorkspaceLifecycle';
@@ -34,10 +38,86 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [section, setSection] = useState<MobileNavSection>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
+  const [partnerSheetOpen, setPartnerSheetOpen] = useState(false);
   const [incomingCall, setIncomingCall] = useState(false);
-  /** 会话视图把「开始语音」挂进来，顶栏电话键用它触发同一条链路。 */
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [pendingSettingsSection, setPendingSettingsSection] = useState<SettingsSection | null>(null);
+  const [islandEnabled, setIslandEnabled] = useMobileIslandEnabled();
+  /** 会话视图把「开始语音」「收线」「文字插话」挂进来，顶栏、微岛与通话页共用同一条链路。 */
   const voiceStartRef = useRef<(() => void) | null>(null);
   const voiceStopRef = useRef<(() => void) | null>(null);
+  const textSubmitRef = useRef<((text: string) => void) | null>(null);
+  const pendingVoiceStartRef = useRef(false);
+
+  const handleOpenCallOverlayOnly = useCallback(() => {
+    resetCallStream();
+    resetCallControlState();
+    setCallMinimized(false);
+    setIncomingCall(true);
+  }, []);
+
+  const handleStartVoiceCall = useCallback(() => {
+    resetCallStream();
+    resetCallControlState();
+    setCallMinimized(false);
+    setIncomingCall(true);
+    if (voiceStartRef.current !== null) {
+      pendingVoiceStartRef.current = false;
+      voiceStartRef.current();
+      return;
+    }
+    // 跨页起呼且对话视图尚未挂载：切到 chat 后在 voiceStartHook 就绪瞬间确定性触发，消除固定延迟竞态。
+    pendingVoiceStartRef.current = true;
+    setSection('chat');
+  }, []);
+
+  const handleVoiceStartReady = useCallback(() => {
+    if (!pendingVoiceStartRef.current) return;
+    const starter = voiceStartRef.current;
+    if (starter === null) return;
+    pendingVoiceStartRef.current = false;
+    queueMicrotask(starter);
+  }, []);
+
+  const handleHangupCall = useCallback(() => {
+    pendingVoiceStartRef.current = false;
+    setIncomingCall(false);
+    setCallMinimized(false);
+    resetCallStream();
+    resetCallControlState();
+    voiceStopRef.current?.();
+  }, []);
+
+  const handleMinimizeCall = useCallback(() => setCallMinimized(true), []);
+  const handleRestoreCall = useCallback(() => setCallMinimized(false), []);
+  const handleConsumePendingSettingsSection = useCallback(
+    () => setPendingSettingsSection(null),
+    [],
+  );
+  const handleBumpConfigRevision = useCallback(() => {
+    setConfigRevision((value) => value + 1);
+  }, []);
+  const handleSetIslandEnabled = useCallback(
+    (next: boolean) => {
+      setIslandEnabled(next);
+      if (!next) {
+        setCallMinimized(false);
+      }
+    },
+    [setIslandEnabled],
+  );
+
+  const handleOpenPersonaSettings = useCallback(() => {
+    setPendingSettingsSection('soul');
+    setSection('settings');
+  }, []);
+
+  // 无论用户在「设置 › 系统设置」还是伙伴底单关闭随身微岛，若有通话被最小化立即还原全屏，杜绝无界面僵尸通话。
+  React.useEffect(() => {
+    if (!islandEnabled && callMinimized) {
+      setCallMinimized(false);
+    }
+  }, [islandEnabled, callMinimized]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [activeInspector, setActiveInspector] = useState<'goals' | 'subagents' | 'jobs' | null>(null);
   const goalsOpen = activeInspector === 'goals';
@@ -61,6 +141,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     modelLabel: '',
     working: false,
     inSessionDetail: false,
+    writable: true,
     goalCount: 0,
     goalRunningCount: 0,
     subagentCount: 0,
@@ -111,6 +192,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     inSessionDetail: section === 'chat' && isConnected && chatMeta.inSessionDetail,
     configRevision,
     onSidebarCollapsedLoaded: setSidebarCollapsed,
+    onStartVoiceCall: handleStartVoiceCall,
   });
 
   const handleToggleSidebar = (): void => {
@@ -127,6 +209,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   );
 
   const handleSwitchProfile = async (profileId: string): Promise<void> => {
+    if (incomingCall) {
+      handleHangupCall();
+    }
     setSwitchingId(profileId);
     setSelection(null);
     triggerHaptic('selection');
@@ -210,11 +295,25 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       enterSubmits={enterSubmits}
       hostSheetOpen={hostSheetOpen}
       onSetHostSheetOpen={setHostSheetOpen}
+      partnerSheetOpen={partnerSheetOpen}
+      onSetPartnerSheetOpen={setPartnerSheetOpen}
       incomingCall={incomingCall}
-      onSetIncomingCall={setIncomingCall}
+      callMinimized={callMinimized}
+      onStartVoiceCall={handleStartVoiceCall}
+      onOpenCallOverlayOnly={handleOpenCallOverlayOnly}
+      onMinimizeCall={handleMinimizeCall}
+      onRestoreCall={handleRestoreCall}
+      onHangupCall={handleHangupCall}
+      islandEnabled={islandEnabled}
+      onSetIslandEnabled={handleSetIslandEnabled}
       voiceStartRef={voiceStartRef}
+      onVoiceStartReady={handleVoiceStartReady}
       voiceStopRef={voiceStopRef}
+      textSubmitRef={textSubmitRef}
       sessionReloadRef={lifecycle.sessionReloadRef}
+      pendingSettingsSection={pendingSettingsSection}
+      onConsumePendingSettingsSection={handleConsumePendingSettingsSection}
+      onOpenPersonaSettings={handleOpenPersonaSettings}
       searchOpen={searchOpen}
       onSetSearchOpen={setSearchOpen}
       goalsOpen={goalsOpen}
@@ -226,7 +325,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       chatMeta={chatMeta}
       onChatMetaChange={handleChatMetaChange}
       configRevision={configRevision}
-      onBumpConfigRevision={() => setConfigRevision((value) => value + 1)}
+      onBumpConfigRevision={handleBumpConfigRevision}
       switchingId={switchingId}
       onSwitchProfile={(id) => void handleSwitchProfile(id)}
       onOpenConnect={onOpenConnect}
@@ -235,6 +334,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       notificationsEnabled={lifecycle.notificationsEnabled}
       onToggleNotifications={() => void lifecycle.toggleNotifications()}
       personaName={lifecycle.personaName}
+      personaRole={lifecycle.personaRole}
+      personaReady={lifecycle.personaReady}
+      personaVisuals={lifecycle.personaVisuals}
       userName={lifecycle.userName}
       portraitUrl={lifecycle.portraitUrl}
       userAvatarUrl={lifecycle.userAvatarUrl}
@@ -245,6 +347,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       onOpenSessionById={lifecycle.openSessionById}
       onCreateDraft={() => void lifecycle.handleCreateDraft()}
       incomingShareText={lifecycle.incomingShareText}
+      incomingShareSource={lifecycle.incomingShareSource}
+      onStageShareText={lifecycle.stageShareText}
       onClearIncomingShareText={lifecycle.clearIncomingShareText}
       incomingShareAttachment={lifecycle.incomingShareAttachment}
       onClearIncomingShareAttachment={lifecycle.clearIncomingShareAttachment}

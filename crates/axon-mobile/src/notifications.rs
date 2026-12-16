@@ -1,11 +1,11 @@
 //! 移动端在线/后台系统通知与前后台统一静默分流。
 //!
 //! 规则：
-//! - 前台统一静默：只要应用位于前台（无论停留在同一会话、其他会话、首页还是设置页），
-//!   一律只向前端发送 `axon://session-activity`，绝不弹出系统通知；
+//! - 前台不弹系统通知：应用位于前台时，一律绝不调用 Android 原生系统通知栏，
+//!   同时向前端广播 `axon://session-activity` 与 `axon://local-notice`，由界面侧按当前浏览会话决定是否展示应用内活态横幅；
 //! - 应用处于后台且 `notifications_enabled` 开启时，弹出 Axon 原生系统通知，
 //!   附带 `axon://session/<sessionId>` 深链直达对应会话；
-//! - 在线会话流与后台全局推送流通过同一套 `noticeId` 去重状态机联动，同一事件不重复弹窗。
+//! - 在线会话流与后台全局推送流通过同一套 `noticeId` 去重状态机联动，同一事件不重复弹窗或重复提示。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -161,6 +161,42 @@ pub fn emit_session_activity(
     }
 }
 
+fn emit_local_notice_to_app(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    status: &str,
+    session_id: &str,
+    deep_link: &str,
+    preview: &str,
+) {
+    let _ = app.emit(
+        MOBILE_NOTICE_EVENT,
+        serde_json::json!({
+            "title": title,
+            "body": body,
+            "status": status,
+            "sessionId": session_id,
+            "deepLink": deep_link,
+            "preview": preview,
+        }),
+    );
+}
+
+/// 前台收到跨会话推送或在线完成事件时，向前端发送应用内活态横幅事件（不弹系统通知）。
+pub fn emit_foreground_local_notice(
+    title: &str,
+    body: &str,
+    status: &str,
+    session_id: &str,
+    deep_link: &str,
+    preview: &str,
+) {
+    if let Some(app) = APP_HANDLE.get() {
+        emit_local_notice_to_app(app, title, body, status, session_id, deep_link, preview);
+    }
+}
+
 #[cfg(target_os = "android")]
 fn show_android_notification(
     channel_id: &str,
@@ -273,31 +309,7 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
         }),
     );
 
-    let enabled = axon_client_core::state::load_state().notifications_enabled;
-    if !should_dispatch_system_notice(foreground, enabled) {
-        // 前台已消费：同步登记双通道去重，避免后台推送补发同条旧消息。
-        if foreground && let Some(ref key) = notice_key {
-            mark_notice_delivered(key);
-            let _ = record_cursor_consumed_for_active_profile(key);
-        }
-        return;
-    }
-
-    if let Some(ref key) = notice_key {
-        let memory_fresh = claim_notice_delivery(key);
-        let cursor_fresh = record_cursor_consumed_for_active_profile(key);
-        if !memory_fresh || !cursor_fresh {
-            return;
-        }
-    }
-
     let session_title = session_ctx.as_ref().map(|ctx| ctx.title.as_str());
-    let (_, preview) = push_preferences();
-    let Some((title, body)) = notification_copy_with_preview(&notice, session_title, preview)
-    else {
-        return;
-    };
-
     let deep_link = if target_session_id.is_empty() {
         String::new()
     } else {
@@ -309,16 +321,59 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
         })
     };
 
-    let _ = app.emit(
-        MOBILE_NOTICE_EVENT,
-        serde_json::json!({
-            "title": title,
-            "body": body,
-            "status": notice.status,
-            "sessionId": target_session_id,
-            "deepLink": deep_link,
-            "preview": preview.as_str(),
-        }),
+    if foreground {
+        // 前台绝不弹系统通知，但先完成双通道去重再投递应用内活态横幅事件，
+        // 避免后台推送补发同条旧消息，并让随身微岛在跨会话/跨页时实时提示。
+        if let Some(ref key) = notice_key {
+            let memory_fresh = claim_notice_delivery(key);
+            let cursor_fresh = record_cursor_consumed_for_active_profile(key);
+            if !memory_fresh || !cursor_fresh {
+                return;
+            }
+        }
+        let preview = NotificationPreview::Summary;
+        if let Some((title, body)) = notification_copy_with_preview(&notice, session_title, preview)
+        {
+            emit_local_notice_to_app(
+                app,
+                &title,
+                &body,
+                &notice.status,
+                target_session_id,
+                &deep_link,
+                preview.as_str(),
+            );
+        }
+        return;
+    }
+
+    let enabled = axon_client_core::state::load_state().notifications_enabled;
+    if !should_dispatch_system_notice(foreground, enabled) {
+        return;
+    }
+
+    if let Some(ref key) = notice_key {
+        let memory_fresh = claim_notice_delivery(key);
+        let cursor_fresh = record_cursor_consumed_for_active_profile(key);
+        if !memory_fresh || !cursor_fresh {
+            return;
+        }
+    }
+
+    let (_, preview) = push_preferences();
+    let Some((title, body)) = notification_copy_with_preview(&notice, session_title, preview)
+    else {
+        return;
+    };
+
+    emit_local_notice_to_app(
+        app,
+        &title,
+        &body,
+        &notice.status,
+        target_session_id,
+        &deep_link,
+        preview.as_str(),
     );
 
     let channel_id = if notice.status.starts_with("question_") {
@@ -337,6 +392,10 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
 
 #[cfg(test)]
 mod tests {
+    use axon_client_core::notifications::{
+        NotificationPreview, TurnNotice, notification_copy_with_preview,
+    };
+
     use super::{claim_notice_delivery, mark_notice_delivered, should_dispatch_system_notice};
 
     #[test]
@@ -356,5 +415,29 @@ mod tests {
         let pre_marked = "question:cross-channel-test:call-88:pending";
         mark_notice_delivered(pre_marked);
         assert!(!claim_notice_delivery(pre_marked));
+    }
+
+    #[test]
+    fn foreground_summary_notice_keeps_meaningful_copy_and_claims_dedup() {
+        let notice = TurnNotice {
+            id: "int-fg-42".to_owned(),
+            status: "completed".to_owned(),
+            title: "本轮已完成".to_owned(),
+            body: "审计修复与门禁校验已全部通过".to_owned(),
+        };
+        let key = notice.notice_id("sess-fg-42").expect("notice key");
+        assert!(claim_notice_delivery(&key));
+        assert!(
+            !claim_notice_delivery(&key),
+            "前台消费登记后，同条通知切后台或走推送通道时不得重复下发"
+        );
+        let (title, body) = notification_copy_with_preview(
+            &notice,
+            Some("移动端审计"),
+            NotificationPreview::Summary,
+        )
+        .expect("summary copy");
+        assert_eq!(title, "移动端审计");
+        assert!(body.contains("审计修复与门禁校验已全部通过"));
     }
 }

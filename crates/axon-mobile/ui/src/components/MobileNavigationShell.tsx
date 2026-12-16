@@ -1,7 +1,9 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import type { PersonaVisualBundle } from '@axon/ui-core/personaAssets';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import { LivingPortrait } from '@axon/ui-core/components/persona/LivingPortrait';
 import { SessionSearchModal } from '@axon/ui-core/components/SessionSearchModal';
 import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
 import { StateDot, Text, type StateDotState } from '@axon/ui-core/components/ui/surfaces';
@@ -35,6 +37,10 @@ export interface MobileMediumRailProps {
   onOpenHostSheet: () => void;
   onOpenConnect: () => void;
   onSelectSection: (section: MobileNavSection) => void;
+  personaName?: string;
+  personaReady?: boolean;
+  personaVisuals?: PersonaVisualBundle;
+  onOpenPartnerSheet?: () => void;
 }
 
 const RAIL_NAV_ITEMS: ReadonlyArray<{
@@ -59,6 +65,10 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
   onOpenHostSheet,
   onOpenConnect,
   onSelectSection,
+  personaName = 'Axon',
+  personaReady = false,
+  personaVisuals,
+  onOpenPartnerSheet,
 }) => (
   <aside className="w-14 shrink-0 h-full bg-sidebar hairline-r border-border-hairline flex flex-col items-center py-2.5 gap-1.5">
     <IconButton
@@ -125,6 +135,26 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
         <PlusIcon size={18} />
       </IconButton>
       <MobileUpdateHint compact />
+      {personaVisuals !== undefined &&
+        onOpenPartnerSheet !== undefined &&
+        (personaReady || personaVisuals.baseUrl !== null) && (
+          <IconButton
+            label={`${personaName.trim() || 'Axon'} 伙伴速览`}
+            className="min-w-[44px] min-h-[44px] mobile-pressable"
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenPartnerSheet();
+            }}
+          >
+            <LivingPortrait
+              visuals={personaVisuals}
+              name={personaName.trim() || 'Axon'}
+              size="xs"
+              mood="idle"
+              active={false}
+            />
+          </IconButton>
+        )}
       <IconButton
         label="设置"
         aria-current={section === 'settings' ? 'page' : undefined}
@@ -144,48 +174,103 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
   </aside>
 );
 
+export interface MobileDrawerDragHandle {
+  /** 纯合成层更新跟手位移（-290..0，null 表示恢复到 CSS 类控制的静息态）。 */
+  applyDragOffset: (offsetX: number | null) => void;
+}
+
 export interface MobileDrawerOverlayProps {
   open: boolean;
-  /** 跟手滑动时的实时 X 偏移（-290 ~ 0），非空时禁用 CSS 过渡实现 1:1 跟手。 */
-  dragOffsetX?: number | null;
+  /** 供边缘跟手手势零重渲染驱动抽屉位移与遮罩透明度的命令式句柄。 */
+  dragHandleRef?: React.MutableRefObject<MobileDrawerDragHandle | null>;
   onClose: () => void;
   drawerProps: MobileNavDrawerProps;
 }
 
 const DRAWER_WIDTH_PX = 290;
 
-/** 小屏与中屏滑出式导航抽屉与遮罩。 */
+/** 小屏与中屏滑出式导航抽屉与遮罩（手势跟手纯 DOM 合成层驱动，零 React 重渲染）。 */
 export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
   open,
-  dragOffsetX = null,
+  dragHandleRef,
   onClose,
   drawerProps,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const drawerAsideRef = useRef<HTMLElement | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
   useFocusTrap(drawerAsideRef, open);
-  const dragging = dragOffsetX !== null;
-  const visible = open || dragging;
-  const clampedOffset = dragging ? Math.max(-DRAWER_WIDTH_PX, Math.min(0, dragOffsetX)) : null;
-  const backdropOpacity = clampedOffset !== null
-    ? Math.max(0, Math.min(1, (DRAWER_WIDTH_PX + clampedOffset) / DRAWER_WIDTH_PX))
-    : open
-      ? 1
-      : 0;
+
+  useLayoutEffect(() => {
+    if (backdropRef.current !== null) {
+      backdropRef.current.style.transition = '';
+      backdropRef.current.style.opacity = '';
+    }
+    if (drawerAsideRef.current !== null) {
+      drawerAsideRef.current.style.transition = '';
+      drawerAsideRef.current.style.transform = '';
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (dragHandleRef === undefined) return undefined;
+    dragHandleRef.current = {
+      applyDragOffset(offsetX: number | null): void {
+        const container = containerRef.current;
+        const backdrop = backdropRef.current;
+        const panel = drawerAsideRef.current;
+        if (offsetX !== null) {
+          const clamped = Math.max(-DRAWER_WIDTH_PX, Math.min(0, offsetX));
+          const opacity = Math.max(0, Math.min(1, (DRAWER_WIDTH_PX + clamped) / DRAWER_WIDTH_PX));
+          if (container !== null) {
+            container.classList.remove('pointer-events-none');
+            container.inert = false;
+            container.setAttribute('aria-hidden', 'false');
+          }
+          if (backdrop !== null) {
+            backdrop.style.transition = 'none';
+            backdrop.style.opacity = String(opacity);
+          }
+          if (panel !== null) {
+            panel.style.transition = 'none';
+            panel.style.transform = `translate3d(${clamped.toFixed(1)}px, 0, 0)`;
+          }
+          return;
+        }
+        if (backdrop !== null) {
+          backdrop.style.transition = '';
+          backdrop.style.opacity = '';
+        }
+        if (panel !== null) {
+          panel.style.transition = '';
+          panel.style.transform = '';
+        }
+        if (container !== null && !openRef.current) {
+          container.classList.add('pointer-events-none');
+          container.inert = true;
+          container.setAttribute('aria-hidden', 'true');
+        }
+      },
+    };
+    return () => {
+      dragHandleRef.current = null;
+    };
+  }, [dragHandleRef]);
 
   return (
     <div
-      aria-hidden={!visible}
-      inert={!visible}
+      ref={containerRef}
+      aria-hidden={!open}
+      inert={!open}
       style={{ height: 'var(--app-viewport-height, 100dvh)' }}
-      className={`fixed inset-x-0 top-0 z-40 flex ${visible ? '' : 'pointer-events-none'}`}
+      className={`fixed inset-x-0 top-0 z-40 flex ${open ? '' : 'pointer-events-none'}`}
     >
       <div
-        className="mobile-backdrop fixed inset-x-0 top-0 bg-scrim"
-        style={{
-          height: 'var(--app-viewport-height, 100dvh)',
-          opacity: backdropOpacity,
-          transition: dragging ? 'none' : undefined,
-        }}
+        ref={backdropRef}
+        className={`mobile-backdrop fixed inset-x-0 top-0 bg-scrim ${open ? 'opacity-100' : 'opacity-0'}`}
+        style={{ height: 'var(--app-viewport-height, 100dvh)' }}
         onClick={onClose}
         aria-hidden="true"
       />
@@ -199,14 +284,12 @@ export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
           paddingTop: 'var(--safe-top)',
           paddingBottom: 'var(--effective-safe-bottom, var(--safe-bottom))',
           paddingLeft: 'var(--safe-left)',
-          transform: clampedOffset !== null ? `translate3d(${clampedOffset}px, 0, 0)` : undefined,
-          transition: dragging ? 'none' : undefined,
         }}
         className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel focus:outline-none ${
-          clampedOffset !== null ? '' : open ? 'translate-x-0' : '-translate-x-full'
+          open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <MobileNavDrawer {...drawerProps} onCloseDrawer={onClose} />
+        <MobileNavDrawer {...drawerProps} drawerActive={open} onCloseDrawer={onClose} />
       </aside>
     </div>
   );
@@ -214,6 +297,7 @@ export const MobileDrawerOverlay: React.FC<MobileDrawerOverlayProps> = ({
 
 export interface DeepLinkTargetDto {
   sessionId: string;
+  action?: string | null;
 }
 
 export interface SharedPayloadDto {
@@ -227,6 +311,7 @@ export interface LocalNoticePayload {
   title: string;
   body: string;
   sessionId: string;
+  status?: string;
 }
 
 export const MOBILE_SECTION_TITLE: Record<Exclude<MobileNavSection, 'chat'>, string> = {

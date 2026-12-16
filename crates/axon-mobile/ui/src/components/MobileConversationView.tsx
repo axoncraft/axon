@@ -8,6 +8,7 @@ import { reflectionNoticeText } from '@axon/ui-core/conversation/reflectionNotic
 import { lastRunningTurnIndex, workingLineOf, type AttachmentRef, type JobRow, type SubagentRow } from '@axon/ui-core/conversation/transcript';
 import { activeGoalCount } from '@axon/ui-core/conversation/runtimeFacts';
 import { coverFace, showsHero, type StageFrame } from '@axon/ui-core/conversation/stage';
+import { deriveTurnProgress, publishTurnProgress } from '@axon/ui-core/conversation/turnProgress';
 import { useConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
 import { effectiveSessionModelHint, resolveEffectiveModel } from '@axon/ui-core/conversation/viewConfig';
 import { sessionWriteGate } from '@axon/ui-core/sessionOpening';
@@ -18,6 +19,7 @@ import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/ref
 import { useComposerPick } from '@axon/ui-core/components/conversation/useComposerPick';
 import type { VoicePhase } from '@axon/ui-core/speech/voiceProtocol';
 import { commitCallLine, setCallDraft, setCallPhase } from './callStream';
+import { setCallControls, setCallMuted, setCallStarting } from './callControlStore';
 import { useVoiceCallBridge } from './useVoiceCallBridge';
 import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
 import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/useExplicitTurnSettings';
@@ -71,9 +73,15 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   onCloseJobs,
   onMetaChange,
   incomingShareText = null,
+  incomingShareSource = 'share',
   incomingShareAttachment = null,
   onClearIncomingShareText,
   onClearIncomingShareAttachment,
+  onClipboardShareText,
+  heroPendingCount = 0,
+  onOpenHeroPendingQuestion,
+  textSubmitHook,
+  stageVisible = true,
   voiceStartHook,
   voiceStopHook,
   reloadSessionHook,
@@ -255,8 +263,113 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     [consumeMergedAttachments, selection, submitFromHero, explicitModel, explicitReasoningEffort, conversation],
   );
 
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+  const gateRef = useRef(gate);
+  gateRef.current = gate;
+  useEffect(() => {
+    textSubmitHook?.((text) => {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return;
+      if (!gateRef.current.ready || gateRef.current.readOnly) return;
+      commitCallLine('user', trimmed);
+      handleSubmitRef.current(trimmed, [], '');
+    });
+    return () => textSubmitHook?.(() => {});
+  }, [textSubmitHook]);
+
+  const progressSessionId = selection?.draft === true ? null : (selection?.sessionId ?? null);
+  const progressThrottleRef = useRef<{
+    lastPublishedAt: number;
+    lastKey: string;
+    timer: number | null;
+  }>({ lastPublishedAt: 0, lastKey: '', timer: null });
+
+  useEffect(() => {
+    const state = progressThrottleRef.current;
+    const key = `${progressSessionId ?? ''}:${conversation.working ? '1' : '0'}:${
+      conversation.loadingHistory ? '1' : '0'
+    }:${gate.canInterrupt ? '1' : '0'}`;
+    const publishNow = (): void => {
+      state.lastPublishedAt = Date.now();
+      state.lastKey = key;
+      publishTurnProgress(
+        deriveTurnProgress({
+          sessionId: progressSessionId,
+          turns: conversationRef.current.state.turns,
+          working: conversationRef.current.working,
+          loadingHistory: conversationRef.current.loadingHistory,
+          canInterrupt: gateRef.current.canInterrupt,
+        }),
+      );
+    };
+
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer);
+      state.timer = null;
+    }
+
+    const phaseChanged = state.lastKey !== key;
+    const elapsed = Date.now() - state.lastPublishedAt;
+    if (phaseChanged || !conversation.working || elapsed >= 250) {
+      publishNow();
+      return undefined;
+    }
+
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      publishNow();
+    }, 250 - elapsed);
+    return undefined;
+  }, [
+    progressSessionId,
+    conversation.state.turns,
+    conversation.working,
+    conversation.loadingHistory,
+    gate.canInterrupt,
+  ]);
+
+  useEffect(
+    () => () => {
+      const state = progressThrottleRef.current;
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer);
+        state.timer = null;
+      }
+      publishTurnProgress({
+        sessionId: null,
+        working: false,
+        stage: null,
+        detail: null,
+        planProgress: null,
+        startedAtMs: null,
+        canInterrupt: false,
+        lastReplyPreview: null,
+      });
+    },
+    [],
+  );
+
+  const handleHeroQuickPrompt = useCallback(
+    (prompt: string) => {
+      if (creating || conversation.submitting) return;
+      handleSubmit(prompt, [], '');
+    },
+    [creating, conversation.submitting, handleSubmit],
+  );
+
+  const handleHeroStartCall = useCallback(() => {
+    onStartCall?.();
+    startVoice();
+  }, [onStartCall, startVoice]);
+
+  const handleReopenCurrentQuestion = useCallback(() => {
+    setQuestionReopenToken((value) => value + 1);
+    conversationRef.current.reconcileQuestions();
+  }, []);
+
   const inSessionDetail = selection !== null && !heroVisible;
-  useScreenWakeLock(inSessionDetail);
+  useScreenWakeLock(stageVisible && inSessionDetail);
 
   const activeSessionId = inSessionDetail && selection.draft !== true ? selection.sessionId : null;
   const sessionSubagents = settling ? EMPTY_SUBAGENTS : conversation.state.subagents;
@@ -277,9 +390,12 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   });
   const goalRunningCount = useMemo(() => activeGoalCount(sessionGoals), [sessionGoals]);
 
+  const writable = gate.ready && !gate.readOnly && (workspace !== null || selection !== null);
+
   const { stageHostRef, inspectorPlacement, headerMetrics } =
     useMobileConversationMetrics({
       inSessionDetail,
+      writable,
       working: conversation.working,
       turns: conversation.state.turns,
       modelLabel: effectiveModel.label,
@@ -346,7 +462,22 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                   />
                 </UnfoldingProvider>
               </div>
-              <ConversationCover cover={cover} content={coverContent} />
+              <ConversationCover
+                cover={stageVisible ? cover : 'none'}
+                content={coverContent}
+                hero={{
+                  workspaceName: workspace?.name ?? null,
+                  pendingQuestionCount:
+                    conversation.activeQuestion !== null ? 1 : heroPendingCount,
+                  onQuickPrompt: workspace !== null ? handleHeroQuickPrompt : undefined,
+                  onStartVoiceCall: workspace !== null ? handleHeroStartCall : undefined,
+                  onOpenPendingQuestion:
+                    conversation.activeQuestion !== null
+                      ? handleReopenCurrentQuestion
+                      : onOpenHeroPendingQuestion,
+                  busy: creating || conversation.submitting,
+                }}
+              />
             </div>
 
             <MobileConversationDock
@@ -359,6 +490,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
               stagedAttachments={attachmentsState.stagedAttachments}
               onRemoveStagedAttachment={attachmentsState.removeStagedAttachment}
               incomingShareText={incomingShareText}
+              incomingShareSource={incomingShareSource}
               onClearIncomingShareText={onClearIncomingShareText}
               dockPlan={dockPlan}
               notifications={conversation.state.notifications}
@@ -401,6 +533,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
               }}
               onVoiceCaptionSink={handleVoiceCaptionSink}
               onVoicePhaseSink={handleVoicePhaseSink}
+              onVoiceMutedSink={setCallMuted}
+              onVoiceStartingSink={setCallStarting}
+              onVoiceControlsSink={setCallControls}
+              onHoldHaptic={triggerHaptic}
             />
           </div>
         </div>
@@ -417,6 +553,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
             onStartCall?.();
             startVoice();
           }}
+          onClipboardText={onClipboardShareText}
           previewAddress={previewAddress}
           onSelectPreviewAddress={(nextAddress) => setPreviewAddress(nextAddress)}
           onClosePreview={() => setPreviewAddress(null)}

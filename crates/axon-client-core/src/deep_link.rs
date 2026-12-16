@@ -1,6 +1,9 @@
-//! 客户端直达深链生成与解析（`axon://session/<sessionId>`）。
+//! 客户端直达深链生成与解析（`axon://session/<sessionId>` 与 `axon://action/<action>`）。
 
 use url::Url;
+
+/// 桌面图标快捷方式与系统直达支持的受控动作白名单。
+const SUPPORTED_ACTIONS: &[&str] = &["new-chat", "voice-call", "goals"];
 
 /// 移动端/桌面端通知点击后的目标会话定位信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +105,33 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, String> {
     })
 }
 
+/// 解析并校验 `axon://action/<action>` 快捷动作深链（如 Android 桌面长按快捷方式）。
+///
+/// # Errors
+///
+/// 协议不是 `axon://action/...` 或动作名不在受控白名单时返回中文错误说明。
+pub fn parse_action_deep_link(raw: &str) -> Result<String, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|_| "无效的深度链接 URL".to_owned())?;
+    if parsed.scheme() != "axon" || parsed.host_str() != Some("action") {
+        return Err("仅支持 axon://action/... 快捷动作深度链接".to_owned());
+    }
+    let Some(mut segments) = parsed.path_segments() else {
+        return Err("快捷动作深度链接缺少动作名称".to_owned());
+    };
+    let action = segments
+        .next()
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .ok_or_else(|| "快捷动作名称不能为空".to_owned())?;
+    if segments.any(|extra| !extra.trim().is_empty()) {
+        return Err("快捷动作深度链接包含多余路径段".to_owned());
+    }
+    if !SUPPORTED_ACTIONS.contains(&action) {
+        return Err(format!("不支持的快捷动作：{action}"));
+    }
+    Ok(action.to_owned())
+}
+
 fn percent_decode_strict(raw: &str) -> Result<String, String> {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -170,5 +200,25 @@ mod tests {
         assert!(parse_deep_link("axon://session/sess%ZZ").is_err());
         assert!(parse_deep_link("axon://session/sess%2Fevil").is_err());
         assert!(parse_deep_link("axon://session/sess%0A").is_err());
+    }
+
+    #[test]
+    fn parses_supported_action_deep_links_and_rejects_unknown_ones() {
+        assert_eq!(
+            parse_action_deep_link("axon://action/new-chat").unwrap(),
+            "new-chat"
+        );
+        assert_eq!(
+            parse_action_deep_link("axon://action/voice-call").unwrap(),
+            "voice-call"
+        );
+        assert_eq!(
+            parse_action_deep_link("axon://action/goals").unwrap(),
+            "goals"
+        );
+        assert!(parse_action_deep_link("axon://action/").is_err());
+        assert!(parse_action_deep_link("axon://action/unknown").is_err());
+        assert!(parse_action_deep_link("axon://action/new-chat/extra").is_err());
+        assert!(parse_action_deep_link("axon://session/s-1").is_err());
     }
 }

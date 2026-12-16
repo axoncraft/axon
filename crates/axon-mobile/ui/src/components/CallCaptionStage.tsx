@@ -1,7 +1,20 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { VoiceWave } from '@axon/ui-core/components/conversation/VoiceWave';
+import {
+  LivingPortrait,
+  type LivingPortraitMood,
+} from '@axon/ui-core/components/persona/LivingPortrait';
+import type { PersonaVisualBundle } from '@axon/ui-core/personaAssets';
 import type { VoicePhase } from '@axon/ui-core/speech/voiceProtocol';
-import { useCallStream, type CallLine } from './callStream';
+import { triggerHaptic } from '../layout/nativeBridge';
+import { triggerCallCommitUtterance, useCallControlSnapshot } from './callControlStore';
+import {
+  useCallHasContent,
+  useCallHasUserDraft,
+  useCallPhase,
+  useCallStream,
+  type CallLine,
+} from './callStream';
 import { initialOf } from './useCallPortraits';
 
 const PHASE_LABEL: Record<Exclude<VoicePhase, 'idle'>, string> = {
@@ -20,6 +33,31 @@ const EMPTY_STAGE_HINT: Record<VoicePhase, string> = {
   speaking: '正在语音回复…',
   interrupted: '已打断，请继续说话…',
 };
+
+/** 将连续语音相位与静音状态映射为共享 L2 头像表达相位。 */
+export function moodOfCallPhase(phase: VoicePhase, muted: boolean): LivingPortraitMood {
+  if (phase === 'speaking') return 'speaking';
+  if (phase === 'thinking') return 'thinking';
+  if (phase === 'listening' || phase === 'interrupted') {
+    return muted ? 'idle' : 'listening';
+  }
+  return 'idle';
+}
+
+function resolvePortraitVisuals(
+  visuals: PersonaVisualBundle | undefined,
+  portraitUrl: string | null,
+): PersonaVisualBundle {
+  if (visuals !== undefined) return visuals;
+  return {
+    baseUrl: portraitUrl,
+    eyeHalfUrl: null,
+    eyeClosedUrl: null,
+    mouthMidUrl: null,
+    mouthOpenUrl: null,
+    hasL2Overlays: false,
+  };
+}
 
 /** 38px 圆角方形头像：有图裁切铺满，缺图展示带角色底色的首字徽标。 */
 export const CallAvatar: React.FC<{
@@ -162,19 +200,24 @@ const CallThinkingRow: React.FC<{
   </div>
 );
 
-/** 挂断键上方的紧凑声学状态胶囊：仅在已有字幕且语音活跃时呈现。 */
+/** 挂断键上方的紧凑声学状态胶囊：在已有字幕且语音活跃或静音时呈现，支持聆听期一键提交当前句。 */
 export const CallPhasePill: React.FC = () => {
-  const stream = useCallStream();
-  const hasContent = stream.lines.length > 0 || stream.draft !== null;
-  if (!hasContent || stream.phase === 'idle') return null;
+  const phase = useCallPhase();
+  const hasContent = useCallHasContent();
+  const hasUserDraft = useCallHasUserDraft();
+  const { muted } = useCallControlSnapshot();
+  if (!hasContent || phase === 'idle') return null;
 
-  const waveActive = stream.phase === 'listening' || stream.phase === 'speaking';
+  const waveActive = !muted && (phase === 'listening' || phase === 'speaking');
   const waveTone =
-    stream.phase === 'speaking'
-      ? 'text-ok-ink'
-      : stream.phase === 'listening'
-        ? 'text-text-link'
-        : 'text-text-tertiary';
+    muted
+      ? 'text-danger'
+      : phase === 'speaking'
+        ? 'text-ok-ink'
+        : phase === 'listening'
+          ? 'text-text-link'
+          : 'text-text-tertiary';
+  const label = muted && phase !== 'speaking' ? '麦克风已静音' : PHASE_LABEL[phase];
 
   return (
     <div
@@ -183,7 +226,19 @@ export const CallPhasePill: React.FC = () => {
       className="inline-flex items-center gap-2 rounded-full border border-border-hairline bg-surface/85 px-3 py-1.5 text-[12px] leading-[16px] font-medium text-text-secondary shadow-card backdrop-blur-sm"
     >
       <VoiceWave active={waveActive} size="xs" className={waveTone} />
-      <span>{PHASE_LABEL[stream.phase]}</span>
+      <span>{label}</span>
+      {phase === 'listening' && hasUserDraft && (
+        <button
+          type="button"
+          className="mobile-pressable axon-touch-target -mr-1.5 ml-0.5 inline-flex items-center rounded-full bg-focus-soft px-2.5 py-0.5 text-[11px] leading-[16px] font-medium text-text-link"
+          onClick={() => {
+            triggerHaptic('confirm');
+            triggerCallCommitUtterance();
+          }}
+        >
+          发送
+        </button>
+      )}
     </div>
   );
 };
@@ -192,25 +247,39 @@ export interface CallCaptionStageProps {
   personaName: string;
   userName: string;
   portraitUrl: string | null;
+  visuals?: PersonaVisualBundle;
   userAvatarUrl: string | null;
+  /** 横屏矮视口下左侧已常驻 L2 形象时，右侧字幕区无需重复顶置形象座。 */
+  hideStickyPortrait?: boolean;
 }
 
 /**
  * 通话流式字幕舞台：
- * - 无字幕时居中展示人格头像、实时声波与中文指引；
- * - 有字幕时自上而下流式排列气泡；
+ * - 无字幕时居中展示 L2 活态人格头像、实时声波与中文指引；
+ * - 有字幕时顶部常驻紧凑 L2 活态形象座（持续眨眼与口型同步），下方自上而下流式排列气泡；
  * - 内容超出可视高度时自动开启顶部渐隐遮罩并平滑滚动贴底，使旧消息向上淡出、新消息往上顶。
  */
 export const CallCaptionStage = React.memo<CallCaptionStageProps>(({
   personaName,
   userName,
   portraitUrl,
+  visuals,
   userAvatarUrl,
+  hideStickyPortrait = false,
 }) => {
   const stream = useCallStream();
+  const { muted } = useCallControlSnapshot();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [overflowing, setOverflowing] = useState(false);
+
+  const resolvedVisuals = useMemo(
+    () => resolvePortraitVisuals(visuals, portraitUrl),
+    [visuals, portraitUrl],
+  );
+  const portraitMood = moodOfCallPhase(stream.phase, muted);
+  const waveActive =
+    !muted && (stream.phase === 'listening' || stream.phase === 'speaking');
 
   const items: Array<{ line: CallLine; streaming: boolean }> = stream.lines.map((line) => ({
     line,
@@ -284,34 +353,37 @@ export const CallCaptionStage = React.memo<CallCaptionStageProps>(({
 
   useLayoutEffect(() => {
     if (!hasRows) return;
+    const isInitialRestore = prevRowCountRef.current === 0 && prevHeightRef.current === 0;
     const rowAdded = totalRows > prevRowCountRef.current;
-    syncScroll(rowAdded, false);
+    syncScroll(rowAdded, isInitialRestore);
     prevRowCountRef.current = totalRows;
   }, [hasRows, totalRows, draftLen, showThinking, syncScroll]);
 
   if (totalRows === 0) {
-    const waveActive = stream.phase === 'listening' || stream.phase === 'speaking';
+    const hintText =
+      muted && stream.phase !== 'speaking' ? '麦克风已静音，点击下方按钮恢复收音' : EMPTY_STAGE_HINT[stream.phase];
     return (
-      <div className="flex flex-1 min-h-0 w-full flex-col items-center justify-center gap-4 px-4 text-center">
+      <div className="flex flex-1 min-h-0 w-full flex-col items-center justify-center gap-5 px-4 text-center">
         <div className="relative flex items-center justify-center">
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute -inset-2 rounded-[24px] border border-focus/25 ${
-              waveActive ? 'call-avatar-pulse' : 'opacity-40'
-            }`}
-          />
-          <CallAvatar
-            role="assistant"
-            name={personaName}
-            portraitUrl={portraitUrl}
-            userAvatarUrl={null}
-            size="lg"
-          />
+          <span className="p-2 rounded-full bg-surface/90 shadow-panel hairline border-border inline-flex items-center justify-center">
+            <LivingPortrait
+              visuals={resolvedVisuals}
+              name={personaName}
+              size="xl"
+              mood={portraitMood}
+              audioReactive={waveActive}
+              showStatusDot
+            />
+          </span>
         </div>
         <div className="flex flex-col items-center gap-2">
-          <VoiceWave active={waveActive} size="md" className="text-text-link" />
+          <VoiceWave
+            active={waveActive}
+            size="md"
+            className={muted ? 'text-danger' : 'text-text-link'}
+          />
           <span className="text-[13px] leading-[20px] text-text-secondary">
-            {EMPTY_STAGE_HINT[stream.phase]}
+            {hintText}
           </span>
         </div>
       </div>
@@ -319,28 +391,44 @@ export const CallCaptionStage = React.memo<CallCaptionStageProps>(({
   }
 
   return (
-    <div
-      ref={viewportRef}
-      data-call-caption-viewport="true"
-      data-call-overflowing={overflowing ? 'true' : 'false'}
-      className={`flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain ${
-        overflowing ? 'call-caption-mask' : ''
-      }`}
-    >
-      <div ref={listRef} className="flex w-full flex-col items-start gap-4 px-1 pt-2 pb-4">
-        {items.map((item) => (
-          <CallBubbleRow
-            key={item.line.id}
-            line={item.line}
-            streaming={item.streaming}
-            speakerName={item.line.role === 'user' ? userName : personaName}
-            portraitUrl={portraitUrl}
-            userAvatarUrl={userAvatarUrl}
-          />
-        ))}
-        {showThinking && (
-          <CallThinkingRow personaName={personaName} portraitUrl={portraitUrl} />
-        )}
+    <div className="flex min-h-0 w-full flex-1 flex-col">
+      {!hideStickyPortrait && (
+        <div className="shrink-0 flex flex-col items-center pb-2.5 pt-1">
+          <span className="p-1.5 rounded-full bg-surface/90 shadow-lift hairline border-border inline-flex items-center justify-center">
+            <LivingPortrait
+              visuals={resolvedVisuals}
+              name={personaName}
+              size="lg"
+              mood={portraitMood}
+              audioReactive={waveActive}
+              showStatusDot
+            />
+          </span>
+        </div>
+      )}
+      <div
+        ref={viewportRef}
+        data-call-caption-viewport="true"
+        data-call-overflowing={overflowing ? 'true' : 'false'}
+        className={`flex-1 min-h-0 w-full overflow-y-auto overscroll-y-contain ${
+          overflowing ? 'call-caption-mask' : ''
+        }`}
+      >
+        <div ref={listRef} className="flex w-full flex-col items-start gap-4 px-1 pt-2 pb-4">
+          {items.map((item) => (
+            <CallBubbleRow
+              key={item.line.id}
+              line={item.line}
+              streaming={item.streaming}
+              speakerName={item.line.role === 'user' ? userName : personaName}
+              portraitUrl={portraitUrl}
+              userAvatarUrl={userAvatarUrl}
+            />
+          ))}
+          {showThinking && (
+            <CallThinkingRow personaName={personaName} portraitUrl={portraitUrl} />
+          )}
+        </div>
       </div>
     </div>
   );

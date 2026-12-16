@@ -11,6 +11,8 @@ import {
 import { isLargeText } from '../../conversation/textExport';
 import { composerTextFor, forgetComposerDraft, hasStoredComposerDraft, rememberComposerText } from '../../conversation/composerDrafts';
 import { setComposerHasDraft } from '../../composerDraft';
+import { INSERT_COMPOSER_DRAFT_EVENT } from '../../hostBridge';
+import { joinDraft } from '../../speech/voiceProtocol';
 import { editingMenu } from '../ui/editingCommands';
 import type { ContextMenuItem } from '../ui/ContextMenu';
 import * as ipc from '../../ipc';
@@ -54,6 +56,8 @@ export interface ComposerEditingOptions {
    * 再把目标会话的接过来；提交之后整份作废。键为空表示首屏那一格草稿。
    */
   draftKey?: string | null;
+  /** 是否接收外部「填入输入框」草稿事件（仅主会话且可编辑的输入坞开启）。 */
+  acceptDraftInsert?: boolean;
 }
 
 export interface ComposerEditing {
@@ -79,6 +83,7 @@ export function useComposerEditing({
   onCaretRequest,
   preparePaste,
   draftKey = null,
+  acceptDraftInsert = false,
 }: ComposerEditingOptions): ComposerEditing {
   const [text, setText] = React.useState('');
   /*
@@ -143,6 +148,24 @@ export function useComposerEditing({
     editsRef.current = recordEdit(editsRef.current, before);
     setText(next);
   }, []);
+
+  /*
+   * 外部「填入输入框」事件（如移动端系统分享/剪贴板确认卡）：
+   * 追加并入当前草稿、记录一次可撤销编辑，并把光标落到末尾唤起编辑。
+   */
+  React.useEffect(() => {
+    if (!acceptDraftInsert || typeof window === 'undefined') return undefined;
+    const onInsertDraft = (event: Event): void => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      const incoming = typeof detail?.text === 'string' ? detail.text.trim() : '';
+      if (incoming.length === 0) return;
+      const next = joinDraft(textRef.current, incoming);
+      commit(next);
+      onCaretRequest(next.length);
+    };
+    window.addEventListener(INSERT_COMPOSER_DRAFT_EVENT, onInsertDraft);
+    return () => window.removeEventListener(INSERT_COMPOSER_DRAFT_EVENT, onInsertDraft);
+  }, [acceptDraftInsert, commit, onCaretRequest]);
 
   const reset = React.useCallback(() => {
     // 提交之后这一条会话的草稿整份作废：正文、附件与链接占位一起清掉。

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type React from 'react';
 import {
   classifyDrawerDrag,
@@ -14,6 +14,11 @@ export interface UseDrawerSwipeOptions {
   navMode: 'gesture' | 'buttons' | 'unknown';
   gestureLeft: number;
   onSetDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  /**
+   * 实时把跟手偏移（-290..0，null 表示收手复位）直接写入抽屉 DOM 合成层，
+   * 避免手势拖动每像素触发整个 MobileWorkspaceLayout 重渲染。
+   */
+  onDragOffset?: (offsetX: number | null) => void;
 }
 
 function findTouchById(list: React.TouchList, id: number): React.Touch | undefined {
@@ -26,13 +31,14 @@ function findTouchById(list: React.TouchList, id: number): React.Touch | undefin
   return undefined;
 }
 
-/** 左侧抽屉边缘/左半屏实时跟手拖动与全面屏返回热区避让。 */
+/** 左侧抽屉边缘/左半屏实时跟手拖动与全面屏返回热区避让（拖动期间零 React 重渲染）。 */
 export function useDrawerSwipe({
   windowClass,
   drawerOpen,
   navMode,
   gestureLeft,
   onSetDrawerOpen,
+  onDragOffset,
 }: UseDrawerSwipeOptions) {
   const swipeStartRef = useRef<{
     id: number;
@@ -40,19 +46,20 @@ export function useDrawerSwipe({
     y: number;
     lock: 'pending' | 'horizontal' | 'vertical';
   } | null>(null);
-  const [drawerDragOffset, setDrawerDragOffset] = useState<number | null>(null);
+  const onDragOffsetRef = useRef(onDragOffset);
+  onDragOffsetRef.current = onDragOffset;
 
   useEffect(() => {
     if (windowClass === 'expanded') {
       swipeStartRef.current = null;
-      setDrawerDragOffset(null);
+      onDragOffsetRef.current?.(null);
     }
   }, [windowClass]);
 
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>): void => {
     if (event.touches.length !== 1) {
       swipeStartRef.current = null;
-      setDrawerDragOffset(null);
+      onDragOffsetRef.current?.(null);
       return;
     }
     const touch = event.touches[0];
@@ -100,7 +107,7 @@ export function useDrawerSwipe({
     if (state === null) return;
     if (event.touches.length > 1) {
       swipeStartRef.current = null;
-      setDrawerDragOffset(null);
+      onDragOffsetRef.current?.(null);
       return;
     }
     const touch = findTouchById(event.touches, state.id);
@@ -111,7 +118,7 @@ export function useDrawerSwipe({
       const next = classifyDrawerDrag(dx, dy, drawerOpen);
       if (next === 'vertical') {
         swipeStartRef.current = null;
-        setDrawerDragOffset(null);
+        onDragOffsetRef.current?.(null);
         return;
       }
       if (next === 'pending') return;
@@ -119,19 +126,18 @@ export function useDrawerSwipe({
     }
     const base = drawerOpen ? 0 : -290;
     const nextOffset = Math.max(-290, Math.min(0, base + dx));
-    setDrawerDragOffset(nextOffset);
+    onDragOffsetRef.current?.(nextOffset);
   };
 
   const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>): void => {
     const start = swipeStartRef.current;
     if (start === null) {
-      setDrawerDragOffset(null);
+      onDragOffsetRef.current?.(null);
       return;
     }
     const touch = findTouchById(event.changedTouches, start.id);
     if (touch === undefined) return;
     swipeStartRef.current = null;
-    setDrawerDragOffset(null);
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     const action = resolveDrawerSwipeAction({
@@ -143,19 +149,23 @@ export function useDrawerSwipe({
     if (action === 'open') {
       triggerHaptic('selection');
       onSetDrawerOpen(true);
-    } else if (action === 'close') {
+      // 交由 MobileDrawerOverlay 的 useLayoutEffect([open]) 在类名切换同帧清掉内联位移，杜绝单帧回跳闪烁。
+      return;
+    }
+    if (action === 'close') {
       triggerHaptic('selection');
       onSetDrawerOpen(false);
+      return;
     }
+    onDragOffsetRef.current?.(null);
   };
 
   const handleTouchCancel = (): void => {
     swipeStartRef.current = null;
-    setDrawerDragOffset(null);
+    onDragOffsetRef.current?.(null);
   };
 
   return {
-    drawerDragOffset,
     swipeHandlers: {
       onTouchStart: handleTouchStart,
       onTouchMove: handleTouchMove,

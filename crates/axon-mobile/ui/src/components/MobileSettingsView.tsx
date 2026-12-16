@@ -27,6 +27,10 @@ export interface MobileSettingsViewProps {
   notificationsEnabled: boolean;
   /** 切换系统通知开关。 */
   onToggleNotifications: () => void;
+  /** 从外部直达指定设置子分区（如抽屉伙伴卡直达「人设」）。 */
+  initialSection?: SettingsSection | null;
+  /** 消费完外部直达分区后回调清空。 */
+  onConsumeInitialSection?: () => void;
 }
 
 const SECTION_GROUPS: ReadonlyArray<{ title: string; ids: ReadonlyArray<SettingsSection> }> = [
@@ -47,10 +51,18 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
   onToggleTheme,
   notificationsEnabled,
   onToggleNotifications,
+  initialSection = null,
+  onConsumeInitialSection,
 }) => {
-  const [activeSection, setActiveSection] = useState<SettingsSection | null>(null);
+  const [activeSection, setActiveSection] = useState<SettingsSection | null>(initialSection);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (initialSection === null) return;
+    setActiveSection(initialSection);
+    onConsumeInitialSection?.();
+  }, [initialSection, onConsumeInitialSection]);
 
   useEffect(() => {
     const node = hostRef.current;

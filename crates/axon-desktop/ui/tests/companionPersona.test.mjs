@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHeroGreeting,
+  ensurePersonaProfileLoaded,
+  invalidatePersonaProfileCache,
   personaMonogram,
   pickPersonaAssetFiles,
   timeOfDayGreeting,
 } from '../../../../packages/axon-ui-core/src/personaAssets.ts';
+import { getHostBridge, registerHostBridge } from '../../../../packages/axon-ui-core/src/hostBridge.ts';
 import { nextMouthFrame } from '../../../../packages/axon-ui-core/src/components/persona/LivingPortrait.tsx';
 import {
   computeAdaptiveVadThresholds,
@@ -480,4 +483,61 @@ test('shouldTuckIsland auto-hides on main foreground and when autoSleep is on ev
   assert.equal(shouldTuckIsland({ ...base, autoSleep: true, expanded: true }), false, '展开抽屉时不自动隐身');
   assert.equal(shouldTuckIsland({ ...base, autoSleep: true, hasAlert: true }), false, '弹出灵动岛消息横幅时不自动隐身');
   assert.equal(shouldTuckIsland({ ...base, mainFocused: true, voiceActive: true }), false, '免提通话期间不自动隐身');
+});
+
+test('invalidatePersonaProfileCache rejects stale in-flight host fetches after profile switch', async () => {
+  const prevBridge = getHostBridge();
+  let resolveHostA = null;
+  let hostMode = 'A';
+
+  registerHostBridge({
+    kind: 'app',
+    invoke(command) {
+      if (command === 'persona_summary') {
+        if (hostMode === 'A') {
+          return new Promise((resolve) => {
+            resolveHostA = () =>
+              resolve({
+                soul: {
+                  file: 'SOUL.md',
+                  ready: true,
+                  identity: { name: '主机A助理', address: '甲方', role: '旧主机' },
+                },
+              });
+          });
+        }
+        return Promise.resolve({
+          soul: {
+            file: 'SOUL.md',
+            ready: true,
+            identity: { name: '主机B助理', address: '乙方', role: '新主机' },
+          },
+        });
+      }
+      if (command === 'persona_assets') {
+        return Promise.resolve({ files: [] });
+      }
+      return Promise.resolve(null);
+    },
+  });
+
+  try {
+    invalidatePersonaProfileCache({ reset: true });
+    const reqA = ensurePersonaProfileLoaded(true);
+
+    // 主机 A 的拉取尚未回来前切到主机 B 并重置缓存。
+    hostMode = 'B';
+    invalidatePersonaProfileCache({ reset: true });
+    const snapB = await ensurePersonaProfileLoaded(true);
+    assert.equal(snapB.name, '主机B助理');
+
+    // 主机 A 迟到返回：绝不能覆盖主机 B 的已缓存人格档案。
+    resolveHostA?.();
+    await reqA;
+    const cachedAfterStale = await ensurePersonaProfileLoaded(false);
+    assert.equal(cachedAfterStale.name, '主机B助理');
+  } finally {
+    invalidatePersonaProfileCache({ reset: true });
+    registerHostBridge(prevBridge);
+  }
 });

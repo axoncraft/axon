@@ -13,12 +13,15 @@ import {
   MobileMediumRail,
   MobileWorkspaceOverlays,
   selectionOf,
+  type MobileDrawerDragHandle,
 } from './MobileNavigationShell';
 import { MobileOfflinePanel } from './MobileOfflinePanel';
 import { MobileTopBar } from './MobileTopBar';
 import { MobileIncomingCall } from './MobileIncomingCall';
+import { MobileCompanionIsland } from './MobileCompanionIsland';
+import { MobilePartnerSheet } from './MobilePartnerSheet';
 import { MobileUpdatePrompt } from './MobileUpdateHint';
-import { resetCallStream } from './callStream';
+import { summarizePendingQuestions } from './mobileIslandModel';
 import type { MobileWorkspaceLayoutProps } from './mobileWorkspaceLayoutTypes';
 import { useDrawerSwipe } from './useDrawerSwipe';
 import { MobileWorkspaceSectionHost } from './MobileWorkspaceSectionHost';
@@ -52,11 +55,25 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   enterSubmits,
   hostSheetOpen,
   onSetHostSheetOpen,
+  partnerSheetOpen,
+  onSetPartnerSheetOpen,
   incomingCall,
-  onSetIncomingCall,
+  callMinimized,
+  onStartVoiceCall,
+  onOpenCallOverlayOnly,
+  onMinimizeCall,
+  onRestoreCall,
+  onHangupCall,
+  islandEnabled,
+  onSetIslandEnabled,
   voiceStartRef,
+  onVoiceStartReady,
   voiceStopRef,
+  textSubmitRef,
   sessionReloadRef,
+  pendingSettingsSection,
+  onConsumePendingSettingsSection,
+  onOpenPersonaSettings,
   searchOpen,
   onSetSearchOpen,
   goalsOpen,
@@ -77,6 +94,9 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   notificationsEnabled,
   onToggleNotifications,
   personaName,
+  personaRole,
+  personaReady,
+  personaVisuals,
   userName,
   portraitUrl,
   userAvatarUrl,
@@ -87,22 +107,45 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   onOpenSessionById,
   onCreateDraft,
   incomingShareText,
+  incomingShareSource = 'share',
+  onStageShareText,
   onClearIncomingShareText,
   incomingShareAttachment,
   onClearIncomingShareAttachment,
 }) => {
   const metricsOpenRef = useRef<(() => void) | null>(null);
   const goalsRefreshRef = useRef<(() => void) | null>(null);
+  const drawerDragHandleRef = useRef<MobileDrawerDragHandle | null>(null);
   const shortViewport = viewportState?.shortViewport === true;
   const health = snapshot?.health;
 
-  const { drawerDragOffset, swipeHandlers } = useDrawerSwipe({
+  const handleDrawerDragOffset = useCallback((offsetX: number | null) => {
+    drawerDragHandleRef.current?.applyDragOffset(offsetX);
+  }, []);
+
+  const { swipeHandlers } = useDrawerSwipe({
     windowClass,
     drawerOpen,
     navMode,
     gestureLeft,
     onSetDrawerOpen,
+    onDragOffset: handleDrawerDragOffset,
   });
+
+  const handleSelectIslandSession = useCallback(
+    (ws: WorkspaceItem, session: SessionItem): void => {
+      onSelectSelection(selectionOf(ws, session));
+      onSelectSection('chat');
+    },
+    [onSelectSelection, onSelectSection],
+  );
+
+  const handleCallSubmitText = useCallback(
+    (text: string): void => {
+      textSubmitRef.current?.(text);
+    },
+    [textSubmitRef],
+  );
 
   const handleGoHome = useCallback((): void => {
     onSelectSelection(null);
@@ -127,6 +170,10 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
   const drawerLiveRunningSessionId =
     section === 'chat' && chatMeta.working ? (selection?.sessionId ?? null) : null;
 
+  const handleOpenPartnerSheet = useCallback((): void => {
+    onSetPartnerSheetOpen(true);
+  }, [onSetPartnerSheetOpen]);
+
   const drawerProps = useMemo(
     () => ({
       profiles: snapshot?.profiles ?? EMPTY_PROFILES,
@@ -145,6 +192,11 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
       onSelectSession: handleSelectDrawerSession,
       onWorkspacesUpdated,
       onRefreshWorkspaces: onRetryWorkspaces,
+      personaName,
+      personaRole,
+      personaReady,
+      personaVisuals,
+      onOpenPartnerSheet: handleOpenPartnerSheet,
     }),
     [
       snapshot?.profiles,
@@ -162,8 +214,21 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
       handleSelectDrawerSession,
       onWorkspacesUpdated,
       onRetryWorkspaces,
+      personaName,
+      personaRole,
+      personaReady,
+      personaVisuals,
+      handleOpenPartnerSheet,
     ],
   );
+
+  const heroPending = useMemo(() => summarizePendingQuestions(workspaces), [workspaces]);
+  const handleOpenHeroPending = useCallback((): void => {
+    const first = heroPending.firstTarget;
+    if (first === null) return;
+    onSelectSelection(selectionOf(first.workspace, first.session));
+    onSelectSection('chat');
+  }, [heroPending, onSelectSelection, onSelectSection]);
 
   const isSecondarySession =
     originBar !== null ||
@@ -217,6 +282,10 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           onOpenHostSheet={() => onSetHostSheetOpen(true)}
           onOpenConnect={onOpenConnect}
           onSelectSection={onSelectSection}
+          personaName={personaName}
+          personaReady={personaReady}
+          personaVisuals={personaVisuals}
+          onOpenPartnerSheet={handleOpenPartnerSheet}
         />
       )}
 
@@ -224,6 +293,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
         <MobileTopBar
           windowClass={windowClass}
           shortViewport={shortViewport}
+          ultraCompact={viewportState?.ultraCompact === true}
           onToggleNav={() => {
             if (windowClass === 'expanded') onToggleSidebar();
             else onSetDrawerOpen(true);
@@ -231,11 +301,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           title={headerTitle}
           statusDot={headerDot}
           onOpenHostSheet={() => onSetHostSheetOpen(true)}
-          onStartCall={() => {
-            resetCallStream();
-            onSetIncomingCall(true);
-            voiceStartRef.current?.();
-          }}
+          onStartCall={incomingCall ? undefined : onStartVoiceCall}
           showBack={section === 'settings'}
           onBack={() => onSelectSection('chat')}
           showNewChat={
@@ -269,6 +335,25 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           onReloadSession={() => sessionReloadRef.current?.()}
         />
 
+        <MobileCompanionIsland
+          enabled={islandEnabled}
+          isConnected={isConnected}
+          section={section}
+          activeSessionId={selection?.draft === true ? null : (selection?.sessionId ?? null)}
+          inSessionDetail={section === 'chat' && isConnected && chatMeta.inSessionDetail}
+          callActive={incomingCall}
+          callMinimized={callMinimized}
+          workspaces={workspaces}
+          localNotice={localNotice}
+          personaName={personaName}
+          visuals={personaVisuals}
+          onRestoreCall={onRestoreCall}
+          onHangupCall={onHangupCall}
+          onOpenNoticeSession={onOpenSessionById}
+          onSelectWorkspaceSession={handleSelectIslandSession}
+          onDismissNotice={onDismissLocalNotice}
+        />
+
         {isConnected && section === 'chat' && originBar !== null && (
           <SessionOriginBar
             backLabel={originBar.backLabel}
@@ -277,7 +362,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           />
         )}
 
-        {(factError !== null || actionNotice !== null || localNotice !== null) && (
+        {(factError !== null || actionNotice !== null || (!islandEnabled && localNotice !== null)) && (
           <div className="px-3.5 pt-2 space-y-2 shrink-0">
             {factError !== null && (
               <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={factError} />
@@ -285,7 +370,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             {actionNotice !== null && (
               <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={actionNotice} />
             )}
-            {localNotice !== null && (
+            {!islandEnabled && localNotice !== null && (
               <MobileLocalNoticeBanner
                 notice={localNotice}
                 onOpenSession={onOpenSessionById}
@@ -309,6 +394,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
           <MobileWorkspaceSectionHost
             section={section}
             isConnected={isConnected}
+            keepChatMounted={incomingCall || chatMeta.working}
             windowClass={windowClass}
             shortViewport={shortViewport}
             enterSubmits={enterSubmits}
@@ -328,16 +414,21 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             onCloseJobs={() => onSetJobsOpen(false)}
             onChatMetaChange={onChatMetaChange}
             incomingShareText={incomingShareText}
+            incomingShareSource={incomingShareSource}
             incomingShareAttachment={incomingShareAttachment}
+            onStageShareText={onStageShareText}
             onClearIncomingShareText={onClearIncomingShareText}
             onClearIncomingShareAttachment={onClearIncomingShareAttachment}
+            heroPendingCount={heroPending.totalCount}
+            onOpenHeroPendingQuestion={
+              heroPending.firstTarget !== null ? handleOpenHeroPending : undefined
+            }
             voiceStartRef={voiceStartRef}
+            onVoiceStartReady={onVoiceStartReady}
             voiceStopRef={voiceStopRef}
+            textSubmitRef={textSubmitRef}
             sessionReloadRef={sessionReloadRef}
-            onStartCall={() => {
-              resetCallStream();
-              onSetIncomingCall(true);
-            }}
+            onStartCall={onOpenCallOverlayOnly}
             onBumpConfigRevision={onBumpConfigRevision}
             snapshot={snapshot}
             onOpenHostSheet={() => onSetHostSheetOpen(true)}
@@ -346,6 +437,8 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             onToggleTheme={onToggleTheme}
             notificationsEnabled={notificationsEnabled}
             onToggleNotifications={onToggleNotifications}
+            pendingSettingsSection={pendingSettingsSection}
+            onConsumePendingSettingsSection={onConsumePendingSettingsSection}
           />
         )}
       </main>
@@ -353,7 +446,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
       {windowClass !== 'expanded' && (
         <MobileDrawerOverlay
           open={drawerOpen}
-          dragOffsetX={drawerDragOffset}
+          dragHandleRef={drawerDragHandleRef}
           onClose={handleCloseDrawer}
           drawerProps={drawerProps}
         />
@@ -361,16 +454,29 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
 
       <MobileIncomingCall
         open={incomingCall}
+        minimized={callMinimized}
         shortViewport={shortViewport}
         personaName={personaName}
         userName={userName}
         portraitUrl={portraitUrl}
+        visuals={personaVisuals}
         userAvatarUrl={userAvatarUrl}
-        onHangup={() => {
-          onSetIncomingCall(false);
-          resetCallStream();
-          voiceStopRef.current?.();
-        }}
+        onMinimize={islandEnabled ? onMinimizeCall : undefined}
+        onSubmitText={chatMeta.writable ? handleCallSubmitText : undefined}
+        onHangup={onHangupCall}
+      />
+
+      <MobilePartnerSheet
+        open={partnerSheetOpen}
+        onClose={() => onSetPartnerSheetOpen(false)}
+        personaName={personaName}
+        personaRole={personaRole}
+        visuals={personaVisuals}
+        isConnected={isConnected}
+        islandEnabled={islandEnabled}
+        onToggleIsland={onSetIslandEnabled}
+        onStartVoiceCall={onStartVoiceCall}
+        onOpenPersonaSettings={onOpenPersonaSettings}
       />
 
       <MobileWorkspaceOverlays

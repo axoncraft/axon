@@ -18,6 +18,7 @@ export interface ComposerOverlaysProps {
   holdArmed: boolean;
   dictationActive: boolean;
   dictationPhase: VoicePhase;
+  dictationPartial: string;
   dictationElapsedMs: number;
   dictationLimitMs: number;
 }
@@ -36,6 +37,7 @@ export const ComposerOverlays: React.FC<ComposerOverlaysProps> = ({
   holdArmed,
   dictationActive,
   dictationPhase,
+  dictationPartial,
   dictationElapsedMs,
   dictationLimitMs,
 }) => (
@@ -65,6 +67,7 @@ export const ComposerOverlays: React.FC<ComposerOverlaysProps> = ({
       <VoiceHoldToTalkLayer
         open={holdPressing || dictationActive || dictationPhase !== 'idle'}
         phase={dictationPhase}
+        partial={dictationPartial}
         elapsedMs={dictationElapsedMs}
         cancelArmed={holdArmed}
         transcribing={!holdPressing && dictationPhase === 'idle' && dictationActive}

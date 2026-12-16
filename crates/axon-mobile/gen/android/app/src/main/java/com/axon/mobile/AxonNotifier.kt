@@ -172,6 +172,22 @@ object AxonNotifier {
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
 
+      if (resolvedChannel == CHANNEL_QUESTION) {
+        val actionIntent = Intent(launchIntent).apply {
+          putExtra("axon_cancel_notification_id", notificationId)
+        }
+        val actionPendingIntent = PendingIntent.getActivity(
+          context,
+          notificationId xor 0x5A5A,
+          actionIntent,
+          pendingFlags,
+        )
+        builder
+          .setPriority(NotificationCompat.PRIORITY_HIGH)
+          .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+          .addAction(0, "立即确认", actionPendingIntent)
+      }
+
       NotificationManagerCompat.from(context).notify(notificationId, builder.build())
       true
     } catch (_: Throwable) {

@@ -17,6 +17,8 @@ export interface MobileConversationMeta {
   working: boolean;
   /** 是否已进入具体会话详情（首屏或空白草稿为 false）。 */
   inSessionDetail: boolean;
+  /** 当前会话是否允许提交文字消息（只读或未就绪会话为 false）。 */
+  writable: boolean;
   /** 本会话产生的目标总数（含已结束，用于常驻展示判断）。 */
   goalCount: number;
   /** 当前仍处于运行中/等待中的目标数量（用于数字角标）。 */
@@ -76,12 +78,24 @@ export interface MobileConversationViewProps {
   onCloseJobs: () => void;
   /** 向单一原生顶栏回传模型与运行态元数据。 */
   onMetaChange?: (meta: MobileConversationMeta) => void;
-  /** 来自系统 Share Sheet 的待确认文本。 */
+  /** 来自系统 Share Sheet 或剪贴板的待确认文本。 */
   incomingShareText?: string | null;
+  /** 待确认文本来源（系统分享或剪贴板）。 */
+  incomingShareSource?: 'share' | 'clipboard';
   /** 来自系统 Share Sheet 的已暂存图片附件。 */
   incomingShareAttachment?: AttachmentRef | null;
   /** 消费系统分享文本回调。 */
   onClearIncomingShareText?: () => void;
   /** 消费系统分享图片回调。 */
   onClearIncomingShareAttachment?: () => void;
+  /** 从系统剪贴板导入文本进入分享确认卡片（复用同一意图分发流）。 */
+  onClipboardShareText?: (text: string) => void;
+  /** 当前全局待确认提问数量（用于首屏迎候台「待确认」快捷入口）。 */
+  heroPendingCount?: number;
+  /** 首屏迎候台点击「待确认」时跳转到对应待答会话。 */
+  onOpenHeroPendingQuestion?: () => void;
+  /** 向宿主暴露纯文本提交钩子，供全屏语音通话内「文字插话」直接投递当前会话。 */
+  textSubmitHook?: (submit: (text: string) => void) => void;
+  /** 本视图当前是否在前台可见（通话收成微岛并切去其他栏目时为 false，暂停首屏活态微动效）。 */
+  stageVisible?: boolean;
 }

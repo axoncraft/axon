@@ -40,6 +40,7 @@ export interface MobileWorkspaceLifecycleArgs {
   inSessionDetail: boolean;
   configRevision?: number;
   onSidebarCollapsedLoaded?: (collapsed: boolean) => void;
+  onStartVoiceCall?: () => void;
 }
 
 /** 集中编排移动工作台的深链、分享入口、本地通知、主题偏好、返回栈与新会话生命周期。 */
@@ -61,10 +62,26 @@ export function useMobileWorkspaceLifecycle({
   inSessionDetail,
   configRevision = 0,
   onSidebarCollapsedLoaded,
+  onStartVoiceCall,
 }: MobileWorkspaceLifecycleArgs) {
   const sessionReloadRef = useRef<(() => void) | null>(null);
+  const handleCreateDraftRef = useRef<(() => Promise<void>) | null>(null);
+  const onStartVoiceCallRef = useRef(onStartVoiceCall);
+  onStartVoiceCallRef.current = onStartVoiceCall;
+  const isConnectedRef = useRef(isConnected);
+  isConnectedRef.current = isConnected;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const inSessionDetailRef = useRef(inSessionDetail);
+  inSessionDetailRef.current = inSessionDetail;
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
+  const [pendingDeepLinkAction, setPendingDeepLinkAction] = useState<
+    'new-chat' | 'voice-call' | 'goals' | null
+  >(null);
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
+  const [incomingShareSource, setIncomingShareSource] = useState<'share' | 'clipboard'>('share');
   const [incomingShareAttachment, setIncomingShareAttachment] = useState<AttachmentRef | null>(null);
   const [localNotice, setLocalNotice] = useState<LocalNoticePayload | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -79,7 +96,15 @@ export function useMobileWorkspaceLifecycle({
     return workspaces.find((ws) => ws.active) ?? workspaces[0] ?? null;
   }, [workspaces, selection]);
 
-  const { personaName, userName, portraitUrl, userAvatarUrl } = useCallPortraits({
+  const {
+    personaName,
+    personaRole,
+    personaReady,
+    userName,
+    portraitUrl,
+    visuals: personaVisuals,
+    userAvatarUrl,
+  } = useCallPortraits({
     workspaces,
     isConnected,
     profileKey: snapshot?.activeId ?? '',
@@ -196,7 +221,23 @@ export function useMobileWorkspaceLifecycle({
   const consumeDeepLink = useCallback(() => {
     void invoke<DeepLinkTargetDto | null>('mobile_consume_deep_link')
       .then((target) => {
-        if (target !== null && target.sessionId.trim().length > 0) {
+        if (target === null) return;
+        const action = target.action?.trim() ?? '';
+        if (action === 'new-chat' || action === 'voice-call' || action === 'goals') {
+          if (!isConnectedRef.current) {
+            setPendingDeepLinkAction(action);
+            return;
+          }
+          if (action === 'new-chat') {
+            void handleCreateDraftRef.current?.();
+          } else if (action === 'voice-call') {
+            onStartVoiceCallRef.current?.();
+          } else {
+            setSection('goals');
+          }
+          return;
+        }
+        if (target.sessionId.trim().length > 0) {
           openSessionById(target.sessionId.trim());
         }
       })
@@ -204,10 +245,19 @@ export function useMobileWorkspaceLifecycle({
     void invoke<SharedPayloadDto | null>('mobile_consume_share')
       .then(async (payload) => {
         if (payload === null) return;
+        if (payload.kind === 'error' && payload.text) {
+          setActionNotice(payload.text);
+          return;
+        }
         if (payload.kind === 'text' && payload.text) {
+          setIncomingShareSource('share');
           setIncomingShareText(payload.text);
           setSection('chat');
-        } else if (payload.kind === 'image' && payload.name && payload.dataBase64) {
+        } else if (
+          (payload.kind === 'image' || payload.kind === 'file') &&
+          payload.name &&
+          payload.dataBase64
+        ) {
           const staged = await ipc.attachmentStage(payload.name, payload.dataBase64);
           setIncomingShareAttachment(staged);
           setSection('chat');
@@ -215,6 +265,29 @@ export function useMobileWorkspaceLifecycle({
       })
       .catch(() => {});
   }, [openSessionById, setSection]);
+
+  // 冷启动经 Android 快捷方式进入时，等主机自动连上再派发挂起动作，避免在离线空窗被吞掉。
+  useEffect(() => {
+    if (!isConnected || pendingDeepLinkAction === null) return undefined;
+    const action = pendingDeepLinkAction;
+    if (action === 'goals') {
+      setPendingDeepLinkAction(null);
+      setSection('goals');
+      return undefined;
+    }
+    if (action === 'new-chat') {
+      if (workspaces.length === 0) return undefined;
+      setPendingDeepLinkAction(null);
+      void handleCreateDraftRef.current?.();
+      return undefined;
+    }
+    if (workspaces.length === 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setPendingDeepLinkAction(null);
+      onStartVoiceCallRef.current?.();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [isConnected, pendingDeepLinkAction, workspaces.length, setSection]);
 
   useEffect(() => {
     ensureUpdateChecked();
@@ -248,7 +321,16 @@ export function useMobileWorkspaceLifecycle({
       else fn();
     });
     void listen<LocalNoticePayload>('axon://local-notice', (event) => {
-      setLocalNotice(event.payload);
+      const payload = event.payload;
+      const viewingId =
+        sectionRef.current === 'chat' && inSessionDetailRef.current
+          ? (selectionRef.current?.sessionId ?? '')
+          : '';
+      // 用户正停留在该会话正文页时直接吸收，不落进横幅队列，避免稍后切栏时突然弹出旧横幅。
+      if (viewingId.length > 0 && payload.sessionId.trim() === viewingId) {
+        return;
+      }
+      setLocalNotice(payload);
     }).then((fn) => {
       if (active) unlistenNotice = fn;
       else fn();
@@ -259,6 +341,18 @@ export function useMobileWorkspaceLifecycle({
       unlistenNotice?.();
     };
   }, [retryWorkspaces]);
+
+  useEffect(() => {
+    if (
+      localNotice !== null &&
+      section === 'chat' &&
+      inSessionDetail &&
+      selection !== null &&
+      localNotice.sessionId.trim() === selection.sessionId
+    ) {
+      setLocalNotice(null);
+    }
+  }, [localNotice, section, inSessionDetail, selection]);
 
   useEffect(() => {
     if (pendingDeepLinkSession !== null) {
@@ -329,14 +423,29 @@ export function useMobileWorkspaceLifecycle({
     }
   }, [activeWorkspace, workspaces, setWorkspaces, setSelection, setSection]);
 
+  handleCreateDraftRef.current = handleCreateDraft;
+
+  const stageShareText = useCallback((text: string) => {
+    const cleaned = text.trim();
+    if (cleaned.length > 0) {
+      setIncomingShareSource('clipboard');
+      setIncomingShareText(cleaned);
+    }
+  }, []);
+  const clearIncomingShareText = useCallback(() => setIncomingShareText(null), []);
+  const clearIncomingShareAttachment = useCallback(() => setIncomingShareAttachment(null), []);
+  const dismissLocalNotice = useCallback(() => setLocalNotice(null), []);
+
   return {
     sessionReloadRef,
     incomingShareText,
-    clearIncomingShareText: () => setIncomingShareText(null),
+    incomingShareSource,
+    stageShareText,
+    clearIncomingShareText,
     incomingShareAttachment,
-    clearIncomingShareAttachment: () => setIncomingShareAttachment(null),
+    clearIncomingShareAttachment,
     localNotice,
-    dismissLocalNotice: () => setLocalNotice(null),
+    dismissLocalNotice,
     actionNotice,
     theme,
     toggleTheme,
@@ -344,6 +453,9 @@ export function useMobileWorkspaceLifecycle({
     toggleNotifications,
     activeWorkspace,
     personaName,
+    personaRole,
+    personaReady,
+    personaVisuals,
     userName,
     portraitUrl,
     userAvatarUrl,

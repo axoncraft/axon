@@ -197,6 +197,14 @@ where
             &item.session_id,
             true,
         );
+        notifications::emit_foreground_local_notice(
+            &item.title,
+            &item.body,
+            &item.kind,
+            &item.session_id,
+            &item.deep_link,
+            &item.privacy_mode,
+        );
         return BackgroundItemOutcome::SuppressedForeground;
     }
     if !notifications::should_dispatch_system_notice(foreground, notifications_enabled) {
@@ -335,6 +343,14 @@ fn dispatch_item_after_store_record(item: &MobilePushInboxItem) {
             &item.title,
             &item.session_id,
             true,
+        );
+        notifications::emit_foreground_local_notice(
+            &item.title,
+            &item.body,
+            &item.kind,
+            &item.session_id,
+            &item.deep_link,
+            &item.privacy_mode,
         );
         return;
     }

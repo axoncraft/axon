@@ -148,6 +148,7 @@
 - 移动端与平板（含手机竖屏/横屏、折叠屏与平板自由窗）不得另起一套颜色或组件库，必须继续消费共享令牌（`tokens.css`）与 `@axon/ui-core` 组件；共享设置行与表单卡片采用 `@container` 容器查询自适应单列/双列，禁止在移动端硬编码颜色字面量或桌面宽屏栅格。
 - 窗口五态细分（含 `Ultra-Compact` 与 `Compact-Landscape`）、横屏防误判（`height < 480px` 强制 `Compact`）、安全区单一数据源（`--safe-*` / `--app-viewport-height` / `--effective-safe-bottom`）、全面屏返回手势隔离、粗指针最小触控热区（`--touch-target-min: 44px`）、右侧停靠检视器（主区 `>= 760px`）、软键盘/中文 IME 防抖、横向手势隔离与外接物理键盘规则，以 `docs/design/workbench-design-system.md` 第 16 节为唯一事实源。
 - 移动端目标看板的页签切换、自适应流式卡片与详情底部抽屉规范同步见 `docs/design/workbench-design-system.md` 第 11.1 节「移动端变体」。
+- 移动端活态人格、App 内随身微岛、全屏通话最小化悬浮条与抽屉伴侣名片全部复用共享 `LivingPortrait` 与 `tokens.css` 灵动岛表面令牌（`--color-island-surface` / `--color-island-border` / `--shadow-island`），静息时随身微岛彻底隐藏不与 `52px` 顶栏叠双头；所有入场退场与进度条仅动 `transform` 与 `opacity`，并支持 `prefers-reduced-motion` 静默降级；切换远端主机档案时必须同步清理并重刷人格资产缓存，杜绝跨主机串台。
 
 ---
 

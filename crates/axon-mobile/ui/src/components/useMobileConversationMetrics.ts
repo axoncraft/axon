@@ -10,6 +10,7 @@ import type { MobileConversationMeta } from './mobileConversationViewTypes';
 
 export interface UseMobileConversationMetricsInput {
   inSessionDetail: boolean;
+  writable: boolean;
   working: boolean;
   turns: TurnState[];
   modelLabel: string;
@@ -31,6 +32,7 @@ export interface UseMobileConversationMetricsInput {
 /** 测量对话宿主宽度决定 Split Inspector 停靠方式，并汇总运行指标条与顶栏角标计数。 */
 export function useMobileConversationMetrics({
   inSessionDetail,
+  writable,
   working,
   turns,
   modelLabel,
@@ -55,7 +57,10 @@ export function useMobileConversationMetrics({
     const node = stageHostRef.current;
     if (node === null || typeof ResizeObserver === 'undefined') return undefined;
     const sync = (): void => {
-      setInspectorPlacement(resolveInspectorPlacement(node.getBoundingClientRect().width));
+      const width = node.getBoundingClientRect().width;
+      // 隐藏态（display: none）测得宽度为 0，保持上次布局态避免平板检视栏闪退为底单。
+      if (width <= 0) return;
+      setInspectorPlacement(resolveInspectorPlacement(width));
     };
     sync();
     const observer = new ResizeObserver(sync);
@@ -98,6 +103,7 @@ export function useMobileConversationMetrics({
       modelLabel: modelLabel || firstModel,
       working,
       inSessionDetail,
+      writable,
       goalCount,
       goalRunningCount,
       subagentCount,
@@ -111,6 +117,7 @@ export function useMobileConversationMetrics({
     firstModel,
     working,
     inSessionDetail,
+    writable,
     goalCount,
     goalRunningCount,
     subagentCount,

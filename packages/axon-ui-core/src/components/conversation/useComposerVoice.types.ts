@@ -46,6 +46,8 @@ export interface ComposerVoiceOptions {
   reasoningEffort?: string | null;
   /** 独立浮窗免提通话：窗口失焦时不自动挂断，仍可通过 Esc 或挂断键结束。 */
   keepAliveOnBlur?: boolean;
+  /** 禁用桌面 Space 长按 3 秒唤醒（移动端仅走通话按钮与按住说话触控入口）。 */
+  disableSpaceHold?: boolean;
 }
 
 export interface ComposerVoice {
@@ -59,6 +61,10 @@ export interface ComposerVoice {
   error: string | null;
   /** 语音会话是否处于活跃状态。 */
   active: boolean;
+  /** 起呼准备中（麦克风授权、运行时校验或建会话在途），防止外部通话壳提前判定空闲而收线。 */
+  starting: boolean;
+  /** 连续语音对话是否已静默麦克风上行。 */
+  muted: boolean;
   /** 当前相位已持续多久；待机为零。 */
   elapsedMs: number;
   /** Space 长按蓄力进度，0 到 1；未在长按时为 0。 */
@@ -67,6 +73,8 @@ export interface ComposerVoice {
   permission: ComposerPermissionPrompt | null;
   /** 开关连续语音：待机时唤醒，活跃时关闭并落回 idle。 */
   toggle: () => void;
+  /** 切换麦克风静音（不断开连续语音会话）。 */
+  toggleMute: () => void;
   /** 停止并落回 idle（听写模式会等定稿写入草稿）。 */
   finish: () => void;
   /** 连续对话聆听期已有实时转写时，立即结束当前句并提交（不断开语音会话）。 */

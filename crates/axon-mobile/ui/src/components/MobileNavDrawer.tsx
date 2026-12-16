@@ -1,12 +1,14 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import type { ProfileView } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
+import type { PersonaVisualBundle } from '@axon/ui-core/personaAssets';
 import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls';
 import { Banner, ListRow, Text } from '@axon/ui-core/components/ui/surfaces';
 import { ViewOptionsMenu, type ArchivedFilter } from '@axon/ui-core/components/ViewOptionsMenu';
 import { useGroupMode } from '@axon/ui-core/sessionGrouping';
 import { MobileBottomSheet } from './MobileBottomSheet';
+import { MobilePartnerRow } from './MobilePartnerSheet';
 import { MobileProfileList } from './MobileProfileList';
 import { MobileSessionList, filterMobileWorkspaces } from './MobileSessionList';
 import { MobileUpdateHint } from './MobileUpdateHint';
@@ -53,6 +55,13 @@ export interface MobileNavDrawerProps {
   onWorkspacesUpdated: (workspaces: WorkspaceItem[]) => void;
   onRefreshWorkspaces?: () => void;
   onCloseDrawer?: () => void;
+  personaName?: string;
+  personaRole?: string;
+  personaReady?: boolean;
+  personaVisuals?: PersonaVisualBundle;
+  onOpenPartnerSheet?: () => void;
+  /** 抽屉当前是否处于屏幕可见态；收起时冻结离屏头像定时器。 */
+  drawerActive?: boolean;
 }
 
 const SECTION_ITEMS: Array<{ id: MobileNavSection; label: string; icon: React.ReactNode }> = [
@@ -81,6 +90,12 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = React.memo(({
   onWorkspacesUpdated,
   onRefreshWorkspaces,
   onCloseDrawer,
+  personaName = 'Axon',
+  personaRole = '',
+  personaReady = false,
+  personaVisuals,
+  onOpenPartnerSheet,
+  drawerActive = true,
 }) => {
   const [actionTarget, setActionTarget] = useState<{ ws: WorkspaceItem; session: SessionItem } | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -362,6 +377,19 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = React.memo(({
       </div>
 
       <div className="p-2.5 hairline-t border-border-hairline">
+        {personaVisuals !== undefined && onOpenPartnerSheet !== undefined && (
+          <MobilePartnerRow
+            personaName={personaName}
+            personaRole={personaRole}
+            personaReady={personaReady}
+            visuals={personaVisuals}
+            active={drawerActive}
+            onClick={() => {
+              onCloseDrawer?.();
+              onOpenPartnerSheet();
+            }}
+          />
+        )}
         <MobileUpdateHint />
         <Button
           variant={section === 'settings' ? 'primary' : 'outline'}

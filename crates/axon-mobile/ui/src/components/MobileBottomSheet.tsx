@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton } from '@axon/ui-core/components/ui/controls';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
@@ -18,7 +18,7 @@ export interface MobileBottomSheetProps {
   children: React.ReactNode;
 }
 
-/** 原生底部弹出表单（Bottom Sheet）：顶部拖把条、下拉手势关闭、系统返回拦截与底部安全区适配。 */
+/** 原生底部弹出表单（Bottom Sheet）：顶部拖把条、120fps 纯合成层下拉关闭、系统返回拦截与底部安全区适配。 */
 export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   open,
   onClose,
@@ -26,22 +26,31 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   actions,
   children,
 }) => {
-  const [dragOffsetY, setDragOffsetY] = useState(0);
-  const [dragging, setDragging] = useState(false);
-  const startYRef = useRef<number | null>(null);
-  const dragOffsetYRef = useRef(0);
+  const dragMetaRef = useRef<{ startY: number; startedAt: number; lastY: number } | null>(null);
   const sheetRef = useRef<HTMLElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useFocusTrap(sheetRef, open);
 
+  const resetSheetTransform = (): void => {
+    const sheet = sheetRef.current;
+    if (sheet !== null) {
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+    }
+    const backdrop = backdropRef.current;
+    if (backdrop !== null) {
+      backdrop.style.transition = '';
+      backdrop.style.opacity = '';
+    }
+  };
+
   useEffect(() => {
     if (!open) {
-      startYRef.current = null;
-      dragOffsetYRef.current = 0;
-      setDragOffsetY(0);
-      setDragging(false);
+      dragMetaRef.current = null;
+      resetSheetTransform();
       return;
     }
     triggerHaptic('selection');
@@ -72,33 +81,45 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
     if (!event.isPrimary) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('button, a, input, [role="button"]') !== null) return;
-    startYRef.current = event.clientY;
-    dragOffsetYRef.current = 0;
-    setDragOffsetY(0);
-    setDragging(true);
+    dragMetaRef.current = {
+      startY: event.clientY,
+      startedAt: performance.now(),
+      lastY: event.clientY,
+    };
+    if (sheetRef.current !== null) sheetRef.current.style.transition = 'none';
+    if (backdropRef.current !== null) backdropRef.current.style.transition = 'none';
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handleDragMove = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (startYRef.current === null) return;
-    const delta = Math.max(0, event.clientY - startYRef.current);
-    dragOffsetYRef.current = delta;
-    setDragOffsetY(delta);
+    const meta = dragMetaRef.current;
+    if (meta === null) return;
+    meta.lastY = event.clientY;
+    const delta = Math.max(0, event.clientY - meta.startY);
+    if (sheetRef.current !== null) {
+      sheetRef.current.style.transform = `translate3d(0, ${delta.toFixed(1)}px, 0)`;
+    }
+    if (backdropRef.current !== null) {
+      backdropRef.current.style.opacity = String(Math.max(0.15, 1 - delta / 360));
+    }
   };
 
   const handleDragEnd = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (startYRef.current === null) return;
-    const dropped = dragOffsetYRef.current > 72 || event.clientY - startYRef.current > 72;
-    startYRef.current = null;
-    dragOffsetYRef.current = 0;
-    setDragOffsetY(0);
-    setDragging(false);
+    const meta = dragMetaRef.current;
+    if (meta === null) return;
+    const dy = Math.max(0, Math.max(meta.lastY, event.clientY) - meta.startY);
+    const elapsedMs = Math.max(16, performance.now() - meta.startedAt);
+    const velocity = dy / elapsedMs;
+    const dropped = dy > 72 || (dy > 32 && velocity > 0.45);
+    dragMetaRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     if (dropped) {
       triggerHaptic('selection');
       onCloseRef.current();
+    } else {
+      resetSheetTransform();
     }
   };
 
@@ -108,6 +129,7 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
       className="fixed inset-x-0 top-0 z-[1000] flex items-end justify-center"
     >
       <div
+        ref={backdropRef}
         aria-hidden="true"
         onClick={() => onCloseRef.current()}
         style={{ height: 'var(--app-viewport-height, 100dvh)' }}
@@ -120,8 +142,6 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
         aria-label={title}
         tabIndex={-1}
         style={{
-          transform: `translateY(${dragOffsetY}px)`,
-          transition: dragging ? 'none' : undefined,
           maxHeight: 'min(82dvh, calc(var(--app-viewport-height, 100dvh) - var(--safe-top) - 16px))',
           paddingBottom: 'calc(16px + var(--effective-safe-bottom, var(--safe-bottom)))',
         }}

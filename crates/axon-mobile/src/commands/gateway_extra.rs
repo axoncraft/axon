@@ -4,7 +4,7 @@
 //! 零本地数据库、零本地执行器边界。
 
 use axon_client_core::config::ConfigReadResponse;
-use axon_client_core::deep_link::{DeepLinkTarget, parse_deep_link};
+use axon_client_core::deep_link::{DeepLinkTarget, parse_action_deep_link, parse_deep_link};
 use axon_client_core::documents::SkillDto;
 use axon_client_core::workspace_files_gateway::{
     FileEntryDto, fetch_bytes, fetch_text, is_directory, list_entries,
@@ -46,13 +46,13 @@ pub struct PathStatDto {
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedPayloadDto {
-    /// 载荷类型：`"text"` 或 `"image"`。
+    /// 载荷类型：`"text"`、`"image"` 或 `"file"`。
     pub kind: String,
     /// 共享纯文本正文。
     pub text: Option<String>,
-    /// 共享图片文件名。
+    /// 共享附件文件名。
     pub name: Option<String>,
-    /// 共享图片 Base64 内容。
+    /// 共享附件 Base64 内容。
     pub data_base64: Option<String>,
 }
 
@@ -68,6 +68,9 @@ pub struct DeepLinkTargetDto {
     pub turn_id: Option<String>,
     /// 可选提问 call ID。
     pub call_id: Option<String>,
+    /// 可选快捷动作名称（来自 `axon://action/<action>`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
 
 impl From<DeepLinkTarget> for DeepLinkTargetDto {
@@ -77,6 +80,7 @@ impl From<DeepLinkTarget> for DeepLinkTargetDto {
             interaction_id: value.interaction_id,
             turn_id: value.turn_id,
             call_id: value.call_id,
+            action: None,
         }
     }
 }
@@ -474,10 +478,22 @@ pub fn mobile_consume_share() -> Result<Option<SharedPayloadDto>, String> {
         .map_err(|error| format!("解析系统分享内容失败：{error}"))
 }
 
-/// 消费一条待处理的 `axon://session/...` 深链或通知直达目标。
+/// 消费一条待处理的 `axon://session/...`、`axon://action/...` 深链或通知直达目标。
 #[tauri::command(async)]
 pub fn mobile_consume_deep_link() -> Result<Option<DeepLinkTargetDto>, String> {
     if let Some(raw) = take_android_pending_deep_link() {
+        if let Ok(target) = parse_deep_link(&raw) {
+            return Ok(Some(DeepLinkTargetDto::from(target)));
+        }
+        if let Ok(action) = parse_action_deep_link(&raw) {
+            return Ok(Some(DeepLinkTargetDto {
+                session_id: String::new(),
+                interaction_id: None,
+                turn_id: None,
+                call_id: None,
+                action: Some(action),
+            }));
+        }
         return parse_deep_link(&raw).map(DeepLinkTargetDto::from).map(Some);
     }
     if let Some(session_id) = axon_client_core::session_context::take_pending_open() {
@@ -486,6 +502,7 @@ pub fn mobile_consume_deep_link() -> Result<Option<DeepLinkTargetDto>, String> {
             interaction_id: None,
             turn_id: None,
             call_id: None,
+            action: None,
         }));
     }
     Ok(None)

@@ -3,6 +3,10 @@ import { BRAND_SLOGAN } from '@axon/ui-core/brand';
 import { latencyText } from '@axon/ui-core/connectionState';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
+import {
+  ensurePersonaProfileLoaded,
+  invalidatePersonaProfileCache,
+} from '@axon/ui-core/personaAssets';
 import { selectableChatModels, selectableEmbeddingModels } from '@axon/ui-core/modelCatalog';
 import type { ConfigReadResult, SettingsSection, SystemInfo, ThemeId } from '@axon/ui-core/types';
 import { ConfigFieldRow } from '@axon/ui-core/components/settings/ConfigFieldRow';
@@ -42,6 +46,7 @@ import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import type { MobileWindowClass } from '../layout/windowClass';
 import { MobileProfileList } from './MobileProfileList';
 import { MobileDeviceFactsPanel } from './MobileDeviceFactsPanel';
+import { useMobileIslandEnabled } from './mobileIslandPrefs';
 import { checkForUpdate, openUpdatePrompt, useMobileUpdate } from './mobileUpdate';
 
 const MobileAboutPanel: React.FC<{ sysInfo: SystemInfo | null }> = ({ sysInfo }) => {
@@ -174,6 +179,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
 }) => {
   const isCompact = compactContent ?? windowClass === 'compact';
   const [enterToSendMode, setEnterToSendMode] = useEnterToSendMode();
+  const [islandEnabled, setIslandEnabled] = useMobileIslandEnabled();
   const [config, setConfig] = useState<ConfigReadResult | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -444,7 +450,15 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                 <div className="space-y-3">
                   <PersonaStatusPanel />
                   <div className="min-h-[360px] flex flex-col">
-                    <DocumentEditor documentId="soul" placeholder="写下 Axon 的人设与长期偏好" />
+                    <DocumentEditor
+                      documentId="soul"
+                      placeholder="写下 Axon 的人设与长期偏好"
+                      onSaved={() => {
+                        invalidatePersonaProfileCache();
+                        void ensurePersonaProfileLoaded(true);
+                        onConfigChanged?.();
+                      }}
+                    />
                   </div>
                 </div>
               )}
@@ -475,6 +489,22 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                       onChange={(next) => {
                         if (next !== theme) onToggleTheme();
                       }}
+                    />
+                  </Panel>
+                  <Panel clip className="p-4">
+                    <ToggleField
+                      label="App 内随身微岛"
+                      description="静息时自动隐藏；通话最小化、后台运行进度或跨会话待确认时在顶栏下方浮出"
+                      control={
+                        <Switch
+                          checked={islandEnabled}
+                          onChange={(next) => {
+                            triggerHaptic('selection');
+                            setIslandEnabled(next);
+                          }}
+                          label="App 内随身微岛"
+                        />
+                      }
                     />
                   </Panel>
                   <Panel clip className="p-4">

@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">"Axon"</string>
     <string name="main_activity_title">"Axon"</string>
+    <string name="shortcut_new_chat_short">新建对话</string>
+    <string name="shortcut_new_chat_long">开始新的 Axon 对话</string>
+    <string name="shortcut_voice_call_short">语音通话</string>
+    <string name="shortcut_voice_call_long">直接发起实时语音通话</string>
+    <string name="shortcut_goals_short">目标看板</string>
+    <string name="shortcut_goals_long">查看当前目标推进状态</string>
 </resources>

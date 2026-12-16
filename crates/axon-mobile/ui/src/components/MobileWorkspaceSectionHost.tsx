@@ -7,7 +7,7 @@ import {
   cronSessionSelection,
   goalSessionSelection,
 } from '@axon/ui-core/sessionOpening';
-import type { CronJob, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
+import type { CronJob, SettingsSection, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
 import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
 import {
   GoalsPage,
@@ -26,6 +26,8 @@ import { MobileGoalDetailSheet } from './MobileGoalDetailSheet';
 export interface MobileWorkspaceSectionHostProps {
   section: MobileNavSection;
   isConnected: boolean;
+  /** 活跃语音通话收成微岛期间保持对话视图挂载，切去查看目标或记忆不断线。 */
+  keepChatMounted?: boolean;
   windowClass: MobileWindowClass;
   shortViewport: boolean;
   enterSubmits: boolean;
@@ -45,11 +47,17 @@ export interface MobileWorkspaceSectionHostProps {
   onCloseJobs: () => void;
   onChatMetaChange: (meta: MobileConversationMeta) => void;
   incomingShareText: string | null;
+  incomingShareSource?: 'share' | 'clipboard';
   incomingShareAttachment: AttachmentRef | null;
+  onStageShareText: (text: string) => void;
   onClearIncomingShareText: () => void;
   onClearIncomingShareAttachment: () => void;
+  heroPendingCount: number;
+  onOpenHeroPendingQuestion?: () => void;
   voiceStartRef: React.MutableRefObject<(() => void) | null>;
+  onVoiceStartReady?: () => void;
   voiceStopRef: React.MutableRefObject<(() => void) | null>;
+  textSubmitRef: React.MutableRefObject<((text: string) => void) | null>;
   sessionReloadRef: React.MutableRefObject<(() => void) | null>;
   onStartCall: () => void;
   onBumpConfigRevision: () => void;
@@ -60,12 +68,15 @@ export interface MobileWorkspaceSectionHostProps {
   onToggleTheme: () => void;
   notificationsEnabled: boolean;
   onToggleNotifications: () => void;
+  pendingSettingsSection: SettingsSection | null;
+  onConsumePendingSettingsSection: () => void;
 }
 
 /** 工作台主区各业务视图装配容器（对话 / 自动化 / 目标 / 记忆 / 用量 / 设置）。 */
 export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProps> = ({
   section,
   isConnected,
+  keepChatMounted = false,
   windowClass,
   shortViewport,
   enterSubmits,
@@ -85,11 +96,17 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   onCloseJobs,
   onChatMetaChange,
   incomingShareText,
+  incomingShareSource = 'share',
   incomingShareAttachment,
+  onStageShareText,
   onClearIncomingShareText,
   onClearIncomingShareAttachment,
+  heroPendingCount,
+  onOpenHeroPendingQuestion,
   voiceStartRef,
+  onVoiceStartReady,
   voiceStopRef,
+  textSubmitRef,
   sessionReloadRef,
   onStartCall,
   onBumpConfigRevision,
@@ -100,6 +117,8 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   onToggleTheme,
   notificationsEnabled,
   onToggleNotifications,
+  pendingSettingsSection,
+  onConsumePendingSettingsSection,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [hostWidth, setHostWidth] = useState(0);
@@ -115,6 +134,45 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   const renderGoalDetail = useCallback(
     (detailProps: GoalDetailRenderProps) => <MobileGoalDetailSheet {...detailProps} />,
     [],
+  );
+
+  const handleMetricsOpenHook = useCallback(
+    (open: () => void) => {
+      metricsOpenRef.current = open;
+    },
+    [metricsOpenRef],
+  );
+  const handleVoiceStartHook = useCallback(
+    (start: () => void) => {
+      voiceStartRef.current = start;
+      onVoiceStartReady?.();
+    },
+    [voiceStartRef, onVoiceStartReady],
+  );
+  const handleVoiceStopHook = useCallback(
+    (stop: () => void) => {
+      voiceStopRef.current = stop;
+    },
+    [voiceStopRef],
+  );
+  const handleTextSubmitHook = useCallback(
+    (submit: (text: string) => void) => {
+      textSubmitRef.current = submit;
+    },
+    [textSubmitRef],
+  );
+  const handleReloadSessionHook = useCallback(
+    (reload: () => void) => {
+      sessionReloadRef.current = reload;
+    },
+    [sessionReloadRef],
+  );
+  const handleSelectConversationSession = useCallback(
+    (next: SessionSelection) => {
+      onSelectSelection(next);
+      onSelectSection('chat');
+    },
+    [onSelectSelection, onSelectSection],
   );
 
   useEffect(() => {
@@ -143,44 +201,41 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
 
   return (
     <div ref={hostRef} className="flex-1 min-h-0 flex flex-col">
-      {isConnected && section === 'chat' && (
-        <MobileConversationView
-          selection={selection}
-          windowClass={windowClass}
-          enterSubmits={enterSubmits}
-          workspace={activeWorkspace}
-          connectionKey={connectionKey}
-          configRevision={configRevision}
-          shortViewport={shortViewport}
-          metricsOpenHook={(open) => {
-            metricsOpenRef.current = open;
-          }}
-          goalsOpen={goalsOpen}
-          onCloseGoals={onCloseGoals}
-          subagentsOpen={subagentsOpen}
-          onCloseSubagents={onCloseSubagents}
-          jobsOpen={jobsOpen}
-          onCloseJobs={onCloseJobs}
-          onMetaChange={onChatMetaChange}
-          incomingShareText={incomingShareText}
-          incomingShareAttachment={incomingShareAttachment}
-          voiceStartHook={(start) => {
-            voiceStartRef.current = start;
-          }}
-          voiceStopHook={(stop) => {
-            voiceStopRef.current = stop;
-          }}
-          reloadSessionHook={(reload) => {
-            sessionReloadRef.current = reload;
-          }}
-          onStartCall={onStartCall}
-          onClearIncomingShareText={onClearIncomingShareText}
-          onClearIncomingShareAttachment={onClearIncomingShareAttachment}
-          onSelectSession={(next) => {
-            onSelectSelection(next);
-            onSelectSection('chat');
-          }}
-        />
+      {isConnected && (section === 'chat' || keepChatMounted) && (
+        <div className={section === 'chat' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+          <MobileConversationView
+            selection={selection}
+            windowClass={windowClass}
+            enterSubmits={enterSubmits}
+            workspace={activeWorkspace}
+            connectionKey={connectionKey}
+            configRevision={configRevision}
+            shortViewport={shortViewport}
+            metricsOpenHook={handleMetricsOpenHook}
+            goalsOpen={goalsOpen}
+            onCloseGoals={onCloseGoals}
+            subagentsOpen={subagentsOpen}
+            onCloseSubagents={onCloseSubagents}
+            jobsOpen={jobsOpen}
+            onCloseJobs={onCloseJobs}
+            onMetaChange={onChatMetaChange}
+            incomingShareText={incomingShareText}
+            incomingShareSource={incomingShareSource}
+            incomingShareAttachment={incomingShareAttachment}
+            onClipboardShareText={onStageShareText}
+            heroPendingCount={heroPendingCount}
+            onOpenHeroPendingQuestion={onOpenHeroPendingQuestion}
+            voiceStartHook={handleVoiceStartHook}
+            voiceStopHook={handleVoiceStopHook}
+            textSubmitHook={handleTextSubmitHook}
+            stageVisible={section === 'chat'}
+            reloadSessionHook={handleReloadSessionHook}
+            onStartCall={onStartCall}
+            onClearIncomingShareText={onClearIncomingShareText}
+            onClearIncomingShareAttachment={onClearIncomingShareAttachment}
+            onSelectSession={handleSelectConversationSession}
+          />
+        </div>
       )}
       {isConnected && section === 'automation' && (
         <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
@@ -236,6 +291,8 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
           onToggleTheme={onToggleTheme}
           notificationsEnabled={notificationsEnabled}
           onToggleNotifications={onToggleNotifications}
+          initialSection={pendingSettingsSection}
+          onConsumeInitialSection={onConsumePendingSettingsSection}
         />
       )}
     </div>

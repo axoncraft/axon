@@ -71,6 +71,7 @@ const BASE_CANDIDATE_PREFIXES = [
 
 let cachedSnapshot: PersonaProfileSnapshot | null = null;
 let inflightLoad: Promise<PersonaProfileSnapshot> | null = null;
+let loadGeneration = 0;
 const subscribers = new Set<(snapshot: PersonaProfileSnapshot) => void>();
 
 /** 把网关返回的 Base64 载荷转为可直接喂给 `<img>` 的 Data URL。 */
@@ -236,8 +237,15 @@ export function ensurePersonaProfileLoaded(force = false): Promise<PersonaProfil
   if (!force && inflightLoad !== null) {
     return inflightLoad;
   }
+  if (force) {
+    loadGeneration += 1;
+  }
+  const generation = loadGeneration;
   const promise = loadBundleFromGateway()
     .then((snapshot) => {
+      if (generation !== loadGeneration) {
+        return cachedSnapshot ?? INITIAL_SNAPSHOT;
+      }
       publish(snapshot);
       return snapshot;
     })
@@ -248,10 +256,18 @@ export function ensurePersonaProfileLoaded(force = false): Promise<PersonaProfil
   return promise;
 }
 
-/** 清空人格资产缓存并在下次读取时刷新（例如修改人设或切换连接档案后）。 */
-export function invalidatePersonaProfileCache(): void {
+/**
+ * 清空人格资产缓存并在下次读取时刷新（例如修改人设或切换连接档案后）。
+ *
+ * 传入 `{ reset: true }` 时立刻把已订阅视图复位到空态，避免跨主机切档期间短暂展示旧主机的立绘与名称。
+ */
+export function invalidatePersonaProfileCache(options?: { reset?: boolean }): void {
+  loadGeneration += 1;
   cachedSnapshot = null;
   inflightLoad = null;
+  if (options?.reset === true) {
+    subscribers.forEach((listener) => listener(INITIAL_SNAPSHOT));
+  }
 }
 
 /** React Hook：共享订阅网关动态加载的人格档案与 L2 视觉图层。 */

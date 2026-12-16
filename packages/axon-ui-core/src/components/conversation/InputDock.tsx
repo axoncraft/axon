@@ -56,7 +56,8 @@ export const InputDock: React.FC<InputDockProps> = ({
   sessionId = '',
   voiceTarget,
   voiceCaptionSink,
-  voicePhaseSink,
+  voicePhaseSink, voiceMutedSink, voiceStartingSink, voiceControlsSink,
+  onHoldHaptic,
   enabled,
   busy,
   compact = false,
@@ -147,12 +148,10 @@ export const InputDock: React.FC<InputDockProps> = ({
     [compact],
   );
   const editing = useComposerEditing({
-    areaRef,
-    draftKey: sessionKey,
+    areaRef, draftKey: sessionKey, acceptDraftInsert: !compact && enabled,
     onLargeText: stageLargeText,
     onNotice: (text) => notify(text, 'danger'),
-    onCaretRequest: setPendingCaret,
-    preparePaste,
+    onCaretRequest: setPendingCaret, preparePaste,
   });
   const menu = useContextMenu();
   const text = editing.text;
@@ -172,6 +171,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     onTurn: voiceTarget?.onTurn,
     model,
     reasoningEffort,
+    disableSpaceHold: mobile,
   });
 
   /*
@@ -192,15 +192,16 @@ export const InputDock: React.FC<InputDockProps> = ({
     ensureSession: voiceTarget?.ensureSession,
     maxRecordingMs: DOCK.DICTATION_LIMIT_MS,
     autoStartOnConfirm: false,
+    disableSpaceHold: true,
   });
   useVoiceDockBridge({
-    partial: voice.partial,
-    phase: voice.phase,
-    cancel: voice.cancel,
-    start: voice.toggle,
-    captionSink: voiceCaptionSink,
-    phaseSink: voicePhaseSink,
-    stopToken: voiceStopToken,
+    partial: voice.partial, phase: voice.phase, muted: voice.muted,
+    starting: voice.starting || voice.permission !== null,
+    cancel: voice.cancel, start: voice.toggle, interrupt: voice.interrupt,
+    toggleMute: voice.toggleMute, commitUtterance: voice.commitUtterance,
+    captionSink: voiceCaptionSink, phaseSink: voicePhaseSink,
+    mutedSink: voiceMutedSink, startingSink: voiceStartingSink,
+    controlsSink: voiceControlsSink, stopToken: voiceStopToken,
   });
   /* 按下即开录、松手转写、上滑放弃；连续对话在跑时不让按住说话抢通道。 */
   const hold = useHoldToTalk({
@@ -208,6 +209,9 @@ export const InputDock: React.FC<InputDockProps> = ({
     onStart: () => dictation.toggle(),
     onFinish: () => dictation.finish(),
     onCancel: () => dictation.cancel(),
+    onHaptic: onHoldHaptic
+      ? (s) => onHoldHaptic(s === 'start' ? 'long_press' : s === 'finish' ? 'confirm' : 'selection')
+      : undefined,
   });
   /** 本机指令（`/mcp`）的执行态、回执与清单：按下即转圈，结束换回执与清单。 */
   const command = useComposerCommandRun(onRunCommand, notify);
@@ -233,6 +237,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     const before = voicePhaseRef.current;
     voicePhaseRef.current = voice.phase;
     if (
+      !mobile &&
       before !== 'idle' &&
       voice.phase === 'idle' &&
       !document.hidden &&
@@ -240,7 +245,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     ) {
       areaRef.current?.focus();
     }
-  }, [voice.phase]);
+  }, [mobile, voice.phase]);
 
   /*
    * 外部入口请求切换连续语音：令牌每次自增触发一次，与麦克风按钮共用同一条 toggle 路径。
@@ -458,7 +463,7 @@ export const InputDock: React.FC<InputDockProps> = ({
         {occupiesDock && activeQuestion ? (
           <>
             {!compact && <ComposerVoiceLayer voice={voice} />}
-            {!compact && voice.phase !== 'idle' && (
+            {!compact && !mobile && voice.phase !== 'idle' && (
               <div className="mb-2 overflow-hidden rounded-[18px] bg-surface hairline border-border shadow-dock">
                 <ComposerVoiceBar voice={voice} />
               </div>
@@ -542,8 +547,8 @@ export const InputDock: React.FC<InputDockProps> = ({
                     closing={voice.phase !== 'idle'}
                   />
                 )}
-                {/* 语音声学舞台长在坞内：活跃态与蓄力态坞自身变形，不在坞外另挂横条。 */}
-                {!compact && <ComposerVoiceBar voice={voice} />}
+                {/* 语音声学舞台长在坞内：移动端改由全屏通话舞台与随身微岛承接，不叠加桌面条。 */}
+                {!compact && !mobile && <ComposerVoiceBar voice={voice} />}
                 {!compact && (links.links.length > 0 || attachments.length > 0) && (
                   <ComposerTray
                     links={links.links}
@@ -684,6 +689,7 @@ export const InputDock: React.FC<InputDockProps> = ({
         holdArmed={hold.armed}
         dictationActive={dictation.active}
         dictationPhase={dictation.phase}
+        dictationPartial={dictation.partial}
         dictationElapsedMs={dictation.elapsedMs}
         dictationLimitMs={DOCK.DICTATION_LIMIT_MS}
       />

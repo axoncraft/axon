@@ -125,6 +125,7 @@ export const ConversationHero: React.FC<ConversationHeroProps> = ({
             <Button
               variant="outline"
               size="sm"
+              className="axon-touch-target"
               disabled={busy}
               onClick={() => onQuickPrompt('帮我检查当前工作区的最近改动，并列出需要留意的地方。')}
             >
@@ -132,13 +133,19 @@ export const ConversationHero: React.FC<ConversationHeroProps> = ({
             </Button>
           )}
           {onStartVoiceCall !== undefined && (
-            <Button variant="outline" size="sm" onClick={onStartVoiceCall}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="axon-touch-target"
+              disabled={busy}
+              onClick={onStartVoiceCall}
+            >
               <MicrophoneIcon size={13} className="text-text-secondary" />
               语音对话
             </Button>
           )}
           {pendingQuestionCount > 0 && onOpenPendingQuestion !== undefined && (
-            <Button variant="outline" size="sm" onClick={onOpenPendingQuestion}>
+            <Button variant="outline" size="sm" className="axon-touch-target" onClick={onOpenPendingQuestion}>
               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-gold" />
               待确认 {pendingQuestionCount}
             </Button>

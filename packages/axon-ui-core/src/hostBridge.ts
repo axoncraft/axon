@@ -8,6 +8,17 @@
 /** 全局快捷键或原生唤醒后聚焦输入坞的事件名。 */
 export const FOCUS_COMPOSER_WINDOW_EVENT = 'axon:focus-composer';
 
+/** 外部入口（如移动端系统分享或剪贴板确认卡）请求将文本填入输入坞草稿并聚焦的事件名。 */
+export const INSERT_COMPOSER_DRAFT_EVENT = 'axon:insert-composer-draft';
+
+/** 触发将文本填入当前活跃输入坞草稿的辅助函数（仅在浏览器/WebView 宿主中生效）。 */
+export function dispatchInsertComposerDraft(text: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ text: string }>(INSERT_COMPOSER_DRAFT_EVENT, { detail: { text } }),
+  );
+}
+
 /** 跨端宿主桥接接口。 */
 export interface HostBridge {
   /** 宿主身份标识：desktop / app。 */

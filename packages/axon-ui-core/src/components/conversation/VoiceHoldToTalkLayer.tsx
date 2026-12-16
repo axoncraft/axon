@@ -1,6 +1,8 @@
 import React from 'react';
 import { MicrophoneIcon } from '../../icons';
+import { usePersonaProfile } from '../../personaAssets';
 import type { VoicePhase } from '../../speech/voiceProtocol';
+import { LivingPortrait } from '../persona/LivingPortrait';
 import { VoiceWave } from './VoiceWave';
 
 /*
@@ -26,6 +28,8 @@ export interface VoiceHoldToTalkLayerProps {
   open: boolean;
   /** 语音控制器相位：arming 建连中，listening 正在收音。 */
   phase: VoicePhase;
+  /** 实时中间转写文本；有内容时在浮层内即时回显。 */
+  partial?: string;
   /** 已录时长。 */
   elapsedMs: number;
   /** 手指已滑入取消区。 */
@@ -39,15 +43,19 @@ export interface VoiceHoldToTalkLayerProps {
 export const VoiceHoldToTalkLayer: React.FC<VoiceHoldToTalkLayerProps> = ({
   open,
   phase,
+  partial = '',
   elapsedMs,
   cancelArmed,
   transcribing,
   limitMs,
 }) => {
+  const persona = usePersonaProfile(open);
   if (!open) return null;
 
   const arming = phase === 'arming';
   const nearLimit = !transcribing && elapsedMs >= limitMs - 10_000;
+  const trimmedPartial = partial.trim();
+  const hasPortrait = persona.visuals.baseUrl !== null;
   const headline = cancelArmed
     ? '松开取消'
     : transcribing
@@ -74,14 +82,27 @@ export const VoiceHoldToTalkLayer: React.FC<VoiceHoldToTalkLayerProps> = ({
         }`}
       >
         <div className="flex items-center gap-3">
-          <span
-            aria-hidden="true"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-              cancelArmed ? 'bg-gold-soft text-gold-ink' : 'bg-focus-soft text-text-link'
-            }`}
-          >
-            <MicrophoneIcon size={16} />
-          </span>
+          {hasPortrait ? (
+            <span aria-hidden="true" className="shrink-0">
+              <LivingPortrait
+                visuals={persona.visuals}
+                name={persona.name || 'Axon'}
+                size="sm"
+                mood={cancelArmed ? 'attention' : transcribing || arming ? 'thinking' : 'listening'}
+                audioReactive={!cancelArmed && !transcribing && !arming}
+                active={open}
+              />
+            </span>
+          ) : (
+            <span
+              aria-hidden="true"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                cancelArmed ? 'bg-gold-soft text-gold-ink' : 'bg-focus-soft text-text-link'
+              }`}
+            >
+              <MicrophoneIcon size={16} />
+            </span>
+          )}
           <span className={`flex min-w-0 flex-1 items-center justify-center ${tone}`}>
             <VoiceWave active={!transcribing && !arming} size="md" />
           </span>
@@ -93,6 +114,11 @@ export const VoiceHoldToTalkLayer: React.FC<VoiceHoldToTalkLayerProps> = ({
             {transcribing ? '' : formatDuration(elapsedMs)}
           </span>
         </div>
+        {!cancelArmed && trimmedPartial.length > 0 && (
+          <p className="mt-2.5 line-clamp-2 break-words text-body leading-5 text-text-primary">
+            {trimmedPartial}
+          </p>
+        )}
         <div className="mt-3 flex items-center justify-between gap-2">
           <span className={`truncate text-row font-medium ${tone}`}>{headline}</span>
           <span className="shrink-0 text-meta text-text-tertiary">

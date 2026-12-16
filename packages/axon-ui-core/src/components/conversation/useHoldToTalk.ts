@@ -21,6 +21,8 @@ export interface HoldToTalkOptions {
   onFinish: () => void;
   /** 取消：丢弃本次录音；`tap` 是误触，`slide` 是上滑放弃。 */
   onCancel: (reason: 'tap' | 'slide') => void;
+  /** 手势节点触觉反馈回调（移动端原生壳按需注入）。 */
+  onHaptic?: (stage: 'start' | 'arm' | 'unarm' | 'finish' | 'cancel') => void;
 }
 
 /** 与按钮绑定的指针事件；手势收口时会释放指针捕获。 */
@@ -45,13 +47,14 @@ export function useHoldToTalk({
   onStart,
   onFinish,
   onCancel,
+  onHaptic,
 }: HoldToTalkOptions): HoldToTalk {
   const [pressing, setPressing] = React.useState(false);
   const [armed, setArmed] = React.useState(false);
 
   /* 手势热路径只读 ref：回调每次渲染都是新函数，重新注册会打断指针捕获。 */
-  const latest = React.useRef({ enabled, onStart, onFinish, onCancel });
-  latest.current = { enabled, onStart, onFinish, onCancel };
+  const latest = React.useRef({ enabled, onStart, onFinish, onCancel, onHaptic });
+  latest.current = { enabled, onStart, onFinish, onCancel, onHaptic };
 
   /** 本次手势的起点；`active` 为假表示当前没有按住。 */
   const gesture = React.useRef({ active: false, startY: 0, startedAt: 0, armed: false });
@@ -63,6 +66,7 @@ export function useHoldToTalk({
     setPressing(false);
     setArmed(false);
     if (mode === 'slide') {
+      latest.current.onHaptic?.('cancel');
       latest.current.onCancel('slide');
       return;
     }
@@ -70,6 +74,7 @@ export function useHoldToTalk({
       latest.current.onCancel('tap');
       return;
     }
+    latest.current.onHaptic?.('finish');
     latest.current.onFinish();
   }, []);
 
@@ -86,6 +91,7 @@ export function useHoldToTalk({
     gesture.current = { active: true, startY: event.clientY, startedAt: Date.now(), armed: false };
     setPressing(true);
     setArmed(false);
+    latest.current.onHaptic?.('start');
     latest.current.onStart();
   }, []);
 
@@ -96,6 +102,7 @@ export function useHoldToTalk({
     if (nextArmed === current.armed) return;
     gesture.current = { ...current, armed: nextArmed };
     setArmed(nextArmed);
+    latest.current.onHaptic?.(nextArmed ? 'arm' : 'unarm');
   }, []);
 
   const onPointerUp = React.useCallback(

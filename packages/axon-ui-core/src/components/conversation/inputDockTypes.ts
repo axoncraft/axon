@@ -3,6 +3,7 @@ import type { AnswerItem, PendingQuestion } from '../../conversation/questions';
 import type { McpCommandReceipt } from '../../conversation/mcpReading';
 import type { VoicePhase } from '../../speech/voiceProtocol';
 import type { VoiceEntry } from './useComposerVoice';
+import type { VoiceDockControls } from './useVoiceDockBridge';
 
 /*
  * 输入坞的对外契约。
@@ -46,6 +47,14 @@ export interface InputDockProps {
    * 桌面端不传；写入端是输入坞本身，订阅端只有通话页。
    */
   voicePhaseSink?: (phase: VoicePhase) => void;
+  /** 通话页静音状态出口。 */
+  voiceMutedSink?: (muted: boolean) => void;
+  /** 通话页起呼准备态出口（权限弹窗、运行时探测或建会话在途为真）。 */
+  voiceStartingSink?: (starting: boolean) => void;
+  /** 向外部注册语音实时控制句柄（打断/静音/立即提交）。 */
+  voiceControlsSink?: (controls: VoiceDockControls | null) => void;
+  /** 移动端按住说话手势触觉反馈回调（仅原生移动壳传入）。 */
+  onHoldHaptic?: (kind: 'selection' | 'long_press' | 'confirm') => void;
   /** 是否可提交。 */
   enabled: boolean;
   /**

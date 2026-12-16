@@ -23,6 +23,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -83,11 +84,12 @@ class MainActivity : TauriActivity() {
       }
       ViewCompat.requestApplyInsets(root)
     }
+    cancelNotificationFromIntent(intent)
     val isOpenUpdate = intent?.dataString == "axon://open-update" ||
       intent?.getBooleanExtra("axon_open_update", false) == true
     if (!isOpenUpdate) {
       AxonDeepLinkBridge.record(intent?.dataString)
-      AxonShareBridge.record(this, intent)
+      AxonShareBridge.record(this, intent) { notifyNewIntent() }
     }
     maybeRequestNotificationPermission()
 
@@ -208,6 +210,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    cancelNotificationFromIntent(intent)
     val isOpenUpdate = intent.dataString == "axon://open-update" ||
       intent.getBooleanExtra("axon_open_update", false)
     if (isOpenUpdate) {
@@ -218,7 +221,12 @@ class MainActivity : TauriActivity() {
       return
     }
     AxonDeepLinkBridge.record(intent.dataString)
-    AxonShareBridge.record(this, intent)
+    AxonShareBridge.record(this, intent) { notifyNewIntent() }
+    notifyNewIntent()
+  }
+
+  private fun notifyNewIntent() {
+    if (isFinishing || isDestroyed) return
     mainWebView?.evaluateJavascript(
       "(function(){ if (window.__axonOnNewIntent) { window.__axonOnNewIntent(); } })()",
       null,
@@ -404,5 +412,12 @@ class MainActivity : TauriActivity() {
       WebView.setWebContentsDebuggingEnabled(true)
     }
     dispatchNativeInsets()
+  }
+
+  private fun cancelNotificationFromIntent(target: Intent?) {
+    val nid = target?.getIntExtra("axon_cancel_notification_id", 0) ?: 0
+    if (nid != 0) {
+      runCatching { NotificationManagerCompat.from(this).cancel(nid) }
+    }
   }
 }

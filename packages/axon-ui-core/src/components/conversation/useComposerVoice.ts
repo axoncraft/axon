@@ -78,11 +78,14 @@ export function useComposerVoice({
   maxRecordingMs = MAX_RECORDING_MS,
   autoStartOnConfirm = true,
   keepAliveOnBlur = false,
+  disableSpaceHold = false,
 }: ComposerVoiceOptions): ComposerVoice {
   const [phase, setPhase] = React.useState<VoicePhase>('idle');
   const [partial, setPartial] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
   const [active, setActive] = React.useState(false);
+  const [starting, setStarting] = React.useState(false);
+  const [muted, setMuted] = React.useState(false);
   const [elapsedMs, setElapsedMs] = React.useState(0);
 
   const captureRef = React.useRef<VoiceCapture | null>(null);
@@ -117,6 +120,8 @@ export function useComposerVoice({
   reasoningEffortRef.current = reasoningEffort;
   const activeRef = React.useRef(active);
   activeRef.current = active;
+  const mutedRef = React.useRef(muted);
+  mutedRef.current = muted;
   const phaseRef = React.useRef(phase);
   phaseRef.current = phase;
   const partialRef = React.useRef(partial);
@@ -204,6 +209,8 @@ export function useComposerVoice({
       boundSessionIdRef.current = null;
       boundWorkspaceIdRef.current = null;
       boundConfirmedRef.current = false;
+      mutedRef.current = false;
+      setMuted(false);
       clearFinalizeTimer();
       stopCapture();
       stopElapsed();
@@ -253,9 +260,25 @@ export function useComposerVoice({
     void ipc.voiceCancel('user_cancel').catch(() => undefined);
     setPartial('');
     setPhase('interrupted');
-    captureRef.current?.setForwarding(true);
+    if (!mutedRef.current) {
+      captureRef.current?.setForwarding(true);
+    }
     startElapsed();
   }, [mode, startElapsed]);
+
+  /** 连续对话中静音/恢复麦克风上行，不挂断当前通话会话。 */
+  const toggleMute = React.useCallback(() => {
+    if (mode !== 'conversation' || !activeRef.current) return;
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (next) {
+      captureRef.current?.setForwarding(false);
+      resetLevel();
+    } else if (phaseRef.current === 'listening' || phaseRef.current === 'interrupted') {
+      captureRef.current?.setForwarding(true);
+    }
+  }, [mode]);
 
   /** 连续对话聆听期已有转写时，主动结束当前句并提交，不再等云端静音判停。 */
   const commitUtterance = React.useCallback(() => {
@@ -282,7 +305,9 @@ export function useComposerVoice({
       ) {
         return;
       }
-      captureRef.current?.setForwarding(true);
+      if (!mutedRef.current) {
+        captureRef.current?.setForwarding(true);
+      }
       setPhase('listening');
       startElapsed();
     }, FINALIZE_TIMEOUT_MS);
@@ -302,6 +327,7 @@ export function useComposerVoice({
     playerRef,
     captureRef,
     phaseRef,
+    mutedRef,
     boundSessionIdRef,
     onTurnRef,
     mode,
@@ -382,6 +408,8 @@ export function useComposerVoice({
       deadRef.current = false;
       discardRef.current = false;
       awaitingFinalRef.current = false;
+      mutedRef.current = false;
+      setMuted(false);
       boundSessionIdRef.current = session;
       boundWorkspaceIdRef.current = workspace;
       boundConfirmedRef.current = sessionIdRef.current.trim() === session;
@@ -438,7 +466,9 @@ export function useComposerVoice({
           void ipc.voiceCancel('client_close').catch(() => undefined);
           return;
         }
-        capture.setForwarding(true, { flushPreroll: true });
+        if (!mutedRef.current) {
+          capture.setForwarding(true, { flushPreroll: true });
+        }
         setPhase('listening');
       } catch (failure) {
         if (generationRef.current !== generation) return;
@@ -494,6 +524,7 @@ export function useComposerVoice({
   const startListening = React.useCallback(async () => {
     if (!available || startingRef.current || phaseRef.current !== 'idle') return;
     startingRef.current = true;
+    setStarting(true);
     const initialSession = sessionIdRef.current.trim();
     try {
       if (!(await access.ensureAccess())) return;
@@ -518,6 +549,7 @@ export function useComposerVoice({
       await beginCapture(target.workspaceId, target.replyDestination, target.sessionId);
     } finally {
       startingRef.current = false;
+      setStarting(false);
     }
   }, [access, available, beginCapture, resolveTarget]);
 
@@ -542,7 +574,7 @@ export function useComposerVoice({
    * Space 长按 3 秒唤醒或关闭连续对话：待机与活跃态均可触发（输入坞空且焦点不在输入控件时）。
    */
   const spaceHold = useSpaceHold({
-    armed: available && access.prompt === null,
+    armed: !disableSpaceHold && available && access.prompt === null,
     hasDraft: text.trim().length > 0 || hasAttachments,
     onTrigger: toggle,
   });
@@ -616,10 +648,13 @@ export function useComposerVoice({
     partial,
     error,
     active,
+    starting,
+    muted,
     elapsedMs,
     holdProgress: spaceHold.progress,
     permission: access.prompt,
     toggle,
+    toggleMute,
     finish,
     commitUtterance,
     interrupt,

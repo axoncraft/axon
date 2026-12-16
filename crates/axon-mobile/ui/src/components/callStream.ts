@@ -117,6 +117,18 @@ export function resetCallStream(): void {
   emit({ lines: [], draft: null, phase: 'idle' });
 }
 
+function readPhase(): VoicePhase {
+  return state.phase;
+}
+
+function readHasContent(): boolean {
+  return state.lines.length > 0 || state.draft !== null;
+}
+
+function readHasUserDraft(): boolean {
+  return state.draft !== null && state.draft.role === 'user' && state.draft.text.trim().length > 0;
+}
+
 /**
  * 订阅字幕快照。
  *
@@ -130,4 +142,19 @@ export function useCallStream(): CallStreamState {
     readVersion,
   );
   return React.useMemo(() => getCallStream(), [liveVersion]);
+}
+
+/** 细粒度订阅语音阶段：字幕逐字流式刷新期间不触发阶段消费组件重渲染。 */
+export function useCallPhase(): VoicePhase {
+  return React.useSyncExternalStore(subscribeCallStream, readPhase, readPhase);
+}
+
+/** 细粒度订阅是否已有字幕内容：只在空/非空切换瞬间重渲染。 */
+export function useCallHasContent(): boolean {
+  return React.useSyncExternalStore(subscribeCallStream, readHasContent, readHasContent);
+}
+
+/** 细粒度订阅用户当前是否有未提交的实时语音草稿。 */
+export function useCallHasUserDraft(): boolean {
+  return React.useSyncExternalStore(subscribeCallStream, readHasUserDraft, readHasUserDraft);
 }
