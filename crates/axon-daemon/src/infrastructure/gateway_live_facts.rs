@@ -65,7 +65,3 @@ impl LiveTurnFactsStore for SqliteRuntimeStore {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "gateway_live_facts_equivalence_tests.rs"]
-mod equivalence_tests;

@@ -26,8 +26,6 @@ use crate::window_rollover::DEFAULT_WINDOW_ID;
 pub const SESSION_NOTES_FILE_NAME: &str = "session_notes.json";
 /// 当前目标态 SessionNotes schema 版本。
 pub const SESSION_NOTES_SCHEMA_VERSION: u32 = 5;
-/// 仍可直接读取并就地迁移的最低 schema 版本；低于它的文件显式拒绝。
-pub const SESSION_NOTES_MIN_SUPPORTED_SCHEMA_VERSION: u32 = 4;
 /// 单次窗口交接 checkpoint 的模型可见 token 上限（常量默认值，不做配置项）。
 ///
 /// 取 4 096 是固定成本下限：每次换窗都要把这部分摘要顶到上下文顶部，
@@ -238,21 +236,13 @@ impl SessionNotes {
             .and_then(serde_json::Value::as_u64)
             .and_then(|version| u32::try_from(version).ok())
             .ok_or_else(|| AxonError::runtime_failure("会话笔记缺少有效 schema_version"))?;
-        if !(SESSION_NOTES_MIN_SUPPORTED_SCHEMA_VERSION..=SESSION_NOTES_SCHEMA_VERSION)
-            .contains(&schema_version)
-        {
+        if schema_version != SESSION_NOTES_SCHEMA_VERSION {
             return Err(AxonError::runtime_failure(format!(
-                "会话笔记 schema 版本不支持: {schema_version}；当前支持 {} 到 {}",
-                SESSION_NOTES_MIN_SUPPORTED_SCHEMA_VERSION, SESSION_NOTES_SCHEMA_VERSION
+                "会话笔记 schema 版本不支持: {schema_version}；当前版本 {SESSION_NOTES_SCHEMA_VERSION}"
             )));
         }
-        let mut notes: SessionNotes = serde_json::from_value(value)
+        let notes: SessionNotes = serde_json::from_value(value)
             .map_err(|e| AxonError::runtime_failure(format!("解析会话笔记失败: {e:?}")))?;
-        // 旧版本只在内存里补齐新字段并升到当前版本，文件本身等下一次 save 时才落成新格式，
-        // 因此降级回旧二进制仍读得到同一份未破坏的旧文件。
-        if notes.schema_version < SESSION_NOTES_SCHEMA_VERSION {
-            notes.schema_version = SESSION_NOTES_SCHEMA_VERSION;
-        }
         Ok(Some(notes))
     }
 }

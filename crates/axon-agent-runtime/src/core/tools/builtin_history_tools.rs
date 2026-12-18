@@ -328,7 +328,7 @@ fn set_schema_minimum(schema: &mut ToolSchema, field: &str, minimum: i64) {
 }
 
 /// 为指定字段保留原 schema，并增加 Codex 兼容的 null 分支。
-fn set_schema_nullable(schema: &mut ToolSchema, fields: &[&str]) {
+pub(super) fn set_schema_nullable(schema: &mut ToolSchema, fields: &[&str]) {
     let Some(properties) = schema.input_schema.get_mut("properties") else {
         return;
     };

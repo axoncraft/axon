@@ -13,8 +13,8 @@ reasoning_effort = "medium"
 max_subagent_threads = 16
 # 每个 run session 可同时运行的子代理 turn 数；可选范围：>= 1 的整数；默认值：16。
 max_subagent_active_turns = 16
-# 主 turn 最大并发 session 数（多会话同时运行上限）；可选范围：>= 1 的整数；默认值：4。
-primary_turn_max_concurrency = 4
+# 主 turn 最大并发 session 数（多会话同时运行上限）；可选范围：>= 1 的整数；默认值：8。
+primary_turn_max_concurrency = 8
 # 自动压缩阈值（当前模型 context_window 的比例）；可选范围：0.0..=1.0；默认值：0.8。
 auto_compaction_threshold = 0.8
 # 日志级别；可选值：trace、debug、info、warn、error（默认值："warn"）。

@@ -40,7 +40,7 @@ pub const DEFAULT_AGENT_MAX_SUBAGENT_THREADS: usize = 16;
 /// 默认每个 run session 允许同时运行的子代理 turn 数。
 pub const DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS: usize = 16;
 /// 默认主 turn 最大并发 session 数（多会话同时运行上限）。
-pub const DEFAULT_AGENT_PRIMARY_TURN_MAX_CONCURRENCY: usize = 4;
+pub const DEFAULT_AGENT_PRIMARY_TURN_MAX_CONCURRENCY: usize = 8;
 /// Agent 自动压缩触发阈值（context_window 的比例），默认 0.8 (80%)。
 pub const DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD: f64 = 0.8;
 /// Agent turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。

@@ -1,17 +1,15 @@
-//! 客户端自有根与 v2 状态文件：路径解析、v1 迁移、损坏护栏。
+//! 客户端自有根与 v2 状态文件：路径解析与损坏护栏。
 //!
 //! 客户端自有根固定落在用户主目录下的 `~/.axon-desktop`，与后端运行时根 `~/.axon`
 //! 平级、互不包含：一边是客户端自己的主题、档案、附件与草稿，另一边是 daemon 的
 //! 配置、数据、会话与凭据，任何一方的环境变量都不得把另一方的目录拉进自己下面。
 //!
-//! 状态文件用文件名隔离两代结构（[`V1_FILE_NAME`] 与 [`V2_FILE_NAME`]）：旧版
-//! `load_state()` 完全不校验版本号，读到新结构会得到「工作区全空」，随后任一次写入
-//! 都会把整份状态覆写成空。隔离让旧版永远只动它认识的文件。
+//! 状态文件固定在 [`V2_FILE_NAME`]：旧版结构不再迁移，只保留当前版本的读写契约。
 //!
 //! 写入方式是**直接覆盖**而不是「临时文件加原子替换」：Windows 上原子替换必须先拿到
 //! 目标文件的 DELETE 权限，同步盘、索引器与杀毒软件只要短暂持有它，替换就以「拒绝
 //! 访问 (os error 5)」失败，而同一时刻按共享写打开再截断是可以成功的。这里的代价
-//! 由读取侧兜住：读到坏内容会先另存 `.corrupt` 再回落默认值或迁移 v1。
+//! 由读取侧兜住：读到坏内容会先另存 `.corrupt` 再回落默认值。
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -27,16 +25,8 @@ use crate::connection::profile::BackendProfile;
 use crate::island_prefs::IslandPreferences;
 use crate::state::{PendingSession, RegisteredWorkspace};
 
-use super::store_migration::{migrate_from_v1, warn_if_v1_returned};
-
-/// v1 状态文件名（旧版读写，可能同时出现在客户端根与后端运行时根）。
-pub const V1_FILE_NAME: &str = "desktop-state.json";
 /// v2 状态文件名（本期新写，只在客户端根）。
 pub const V2_FILE_NAME: &str = "desktop-state.v2.json";
-/// v1 迁移前备份名（只在客户端根生成一份）。
-pub const V1_BACKUP_NAME: &str = "desktop-state.v1.json.bak";
-/// 已迁移标记名（只在客户端根生成一份，一经占用不再覆盖）。
-pub const V1_SUPERSEDED_NAME: &str = "desktop-state.json.superseded";
 /// 损坏副本追加的后缀。
 const CORRUPT_SUFFIX: &str = ".corrupt";
 /// 本机档案的固定 id。
@@ -223,8 +213,6 @@ pub struct LoadedDocument {
     pub document: ClientStateDocument,
     /// 文件来自更高的结构版本：只读，不写盘。
     pub read_only: bool,
-    /// 本次加载完成了 v1 到 v2 的迁移。
-    pub migrated_from_v1: bool,
     /// 损坏副本路径（发生了才会是 `Some`）。
     pub corrupt_backup: Option<PathBuf>,
 }
@@ -401,42 +389,38 @@ fn sanitize_file_stem(raw: &str) -> String {
     }
 }
 
-/// 加载 v2 状态文件，必要时从 v1 迁移。
+/// 加载 v2 状态文件。
 ///
 /// 任何一次读盘或解析失败都不阻断界面：损坏文件先另存 `.corrupt` 并记一行警告，
-/// 然后回落默认值。现状 `unwrap_or_default()` 的静默清空会让用户在一次拖拽、
-/// 一次置顶或一次改主题之后永久丢掉全部工作区。
+/// 然后回落默认值。
 #[must_use]
 pub fn load_document() -> LoadedDocument {
     let root = client_root();
-    load_document_at(&root, backend_root().as_deref())
+    load_document_at(&root, None)
 }
 
-/// 在显式给定的两处根目录上加载 v2，并允许从 v1 迁移。
-///
-/// 显式入参是迁移逻辑可被逐条断言的前提：真实路径由环境决定，而迁移规则必须能在
-/// 临时目录上把「两处都有 v1」「目标名已被占用」这类组合逐项复现。
+/// 在显式给定的客户端根目录上加载 v2。
 #[must_use]
 pub fn load_document_at(root: &Path, backend: Option<&Path>) -> LoadedDocument {
+    let _ = backend;
     let v2_path = root.join(V2_FILE_NAME);
     match read_document(&v2_path) {
-        ReadOutcome::Missing => migrate_from_v1(root, backend),
+        ReadOutcome::Missing => LoadedDocument {
+            document: ClientStateDocument::default(),
+            read_only: false,
+            corrupt_backup: None,
+        },
         ReadOutcome::Parsed(document) if document.version > 2 => LoadedDocument {
             document,
             read_only: true,
-            migrated_from_v1: false,
             corrupt_backup: None,
         },
         ReadOutcome::Parsed(document) => {
-            // v1 又出现（旧版二进制被再次运行过）时只记一行警告，不自动回灌：
-            // 本期假设升级是单向的，真要合并由用户决定，提示里给出文件路径。
-            warn_if_v1_returned(root, backend, &v2_path);
             let mut document = document;
             normalize_local_label(&mut document);
             LoadedDocument {
                 document,
                 read_only: false,
-                migrated_from_v1: false,
                 corrupt_backup: None,
             }
         }
@@ -446,9 +430,11 @@ pub fn load_document_at(root: &Path, backend: Option<&Path>) -> LoadedDocument {
                 v2_path.display()
             );
             let corrupt_backup = backup_corrupt(&v2_path);
-            let mut migrated = migrate_from_v1(root, backend);
-            migrated.corrupt_backup = corrupt_backup;
-            migrated
+            LoadedDocument {
+                document: ClientStateDocument::default(),
+                read_only: false,
+                corrupt_backup,
+            }
         }
     }
 }

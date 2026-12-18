@@ -5,7 +5,7 @@ use super::helpers::{i64_value, parse_session_id, session_runtime_row, storage};
 use super::lease_mirror::mirror_lease_expiry;
 use crate::domain::runtime::{DaemonHostRecord, SessionRuntimeRecord};
 use crate::infrastructure::lease_store::{
-    HOST_STATE_HANDOFF_READY, HOST_STATE_UPGRADE_REQUESTED, LeaseStore, LegacyHostRow, RenewOutcome,
+    HOST_STATE_HANDOFF_READY, HOST_STATE_UPGRADE_REQUESTED, LeaseStore, RenewOutcome,
 };
 use crate::infrastructure::lease_watch;
 use crate::ports::{RecoveringSettlement, RuntimeStore, RuntimeStoreError};
@@ -16,49 +16,6 @@ use uuid::Uuid;
 /// 控制面库同目录下的租约库句柄（只带路径，连接现开现关）。
 fn lease_db(store: &SqliteRuntimeStore) -> LeaseStore {
     LeaseStore::beside(store.path())
-}
-
-/// 把现网 `daemon_instances` 的历史行一次性搬进租约库。
-///
-/// 只在**租约库第一次建立**时执行：完成标记写下之后每次启动只做一次主键点查就返回，
-/// 全表读取因此不进启动热路径。标记与写入同事务，崩溃重入幂等。
-fn migrate_legacy_host_leases(
-    store: &SqliteRuntimeStore,
-    now_ms: u64,
-) -> Result<(), RuntimeStoreError> {
-    let lease = lease_db(store);
-    lease.ensure_schema()?;
-    if lease.legacy_migration_done()? {
-        return Ok(());
-    }
-    let rows = store.with_snapshot_connection(read_legacy_host_rows)?;
-    let migrated = lease.migrate_legacy_rows(&rows, now_ms)?;
-    axon_logger::info(&format!(
-        "租约库首次建立：已从运行时库迁移 {migrated} 条历史 Host 记录（共扫描 {} 条）",
-        rows.len()
-    ));
-    Ok(())
-}
-
-/// 只读扫描 `daemon_instances`；迁移专用，不参与任何常规路径。
-fn read_legacy_host_rows(
-    connection: &rusqlite::Connection,
-) -> rusqlite::Result<Vec<LegacyHostRow>> {
-    let mut statement = connection.prepare(
-        "SELECT host_id,generation,pid,process_start_id,state,lease_expires_at_ms \
-         FROM daemon_instances",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok(LegacyHostRow {
-            host_id: row.get(0)?,
-            generation: row.get(1)?,
-            pid: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-            process_start_id: row.get(3)?,
-            state: row.get(4)?,
-            lease_expires_at_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
-        })
-    })?;
-    rows.collect()
 }
 
 /// 回收仍标记为活动、但对应进程已经退出的 Host lease。
@@ -166,8 +123,6 @@ pub(super) fn claim_host(
     lease_duration_ms: u64,
 ) -> Result<DaemonHostRecord, RuntimeStoreError> {
     store.initialize()?;
-    // 迁移必须早于任何领取：老库的活跃行要先在租约库里可见，否则换代瞬间只读路由读不到它。
-    migrate_legacy_host_leases(store, now_ms)?;
     let mut connection = store.connection()?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)

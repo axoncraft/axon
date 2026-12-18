@@ -391,48 +391,7 @@ fn session_notes_references_long_notes_instead_of_inlining_body() {
     );
 }
 
-/// v4 文件必须可读并就地升到 v5，且未显式保存前不改写磁盘上的旧文件。
-#[test]
-fn session_notes_reads_v4_file_and_upgrades_in_memory() {
-    let directory = axon_test_support::test_temp_dir();
-    let session_dir = directory.path();
-    std::fs::create_dir_all(session_dir).expect("创建会话目录");
-    let legacy = r#"{
-  "schema_version": 4,
-  "goal_anchor": {
-    "user_objective": "v4 目标",
-    "non_negotiable_constraints": ["v4 约束"]
-  },
-  "window_number": 3,
-  "first_window_id": "w1",
-  "previous_window_id": "w2",
-  "current_window_id": "w3",
-  "last_rollover_lifecycle_id": null,
-  "last_archived_previous_window_id": null,
-  "last_rollover_revision": null,
-  "revision": 7,
-  "updated_at_ms": 1234
-}"#;
-    let legacy_path = session_dir.join(SESSION_NOTES_FILE_NAME);
-    std::fs::write(&legacy_path, legacy).expect("写入 v4 文件");
-
-    let notes = SessionNotes::load_from_session(session_dir)
-        .expect("v4 文件必须可读")
-        .expect("v4 文件必须存在");
-
-    assert_eq!(notes.schema_version, SESSION_NOTES_SCHEMA_VERSION);
-    assert_eq!(notes.window_number, 3);
-    assert_eq!(notes.goal_anchor.user_objective, "v4 目标");
-    assert_eq!(notes.checkpoint_source, None, "旧文件缺省来源必须为 None");
-    assert_eq!(notes.checkpoint_window_number, None);
-    assert_eq!(
-        std::fs::read_to_string(&legacy_path).expect("读回旧文件"),
-        legacy,
-        "迁移只发生在内存，未显式保存前不得改写旧文件"
-    );
-}
-
-/// 低于最低支持版本必须显式报错，并说明当前支持区间。
+/// 非当前版本必须显式报错，并说明当前版本。
 #[test]
 fn session_notes_rejects_unsupported_schema_version() {
     let directory = axon_test_support::test_temp_dir();
@@ -440,16 +399,15 @@ fn session_notes_rejects_unsupported_schema_version() {
     std::fs::create_dir_all(session_dir).expect("创建会话目录");
     std::fs::write(
         session_dir.join(SESSION_NOTES_FILE_NAME),
-        r#"{"schema_version": 3}"#,
+        r#"{"schema_version": 4}"#,
     )
-    .expect("写入 v3 文件");
+    .expect("写入 v4 文件");
 
-    let error =
-        SessionNotes::load_from_session(session_dir).expect_err("低于最低支持版本必须显式拒绝");
+    let error = SessionNotes::load_from_session(session_dir).expect_err("旧版本必须显式拒绝");
 
     let message = format!("{error:?}");
     assert!(message.contains("schema 版本不支持"), "{message}");
-    assert!(message.contains("当前支持 4 到 5"), "{message}");
+    assert!(message.contains("当前版本 5"), "{message}");
 }
 
 /// 新建便签落盘时写当前版本。

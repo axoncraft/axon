@@ -316,7 +316,7 @@ fn notes_tool_definition(
 ) -> ToolDefinition {
     remove_schema_minimum(&mut schema, NOTES_START_LINE_FIELD);
     remove_schema_minimum(&mut schema, NOTES_STOP_LINE_FIELD);
-    set_schema_nullable(
+    crate::builtin_history_tools::set_schema_nullable(
         &mut schema,
         &[
             NOTES_PREFIX_FIELD,
@@ -350,27 +350,6 @@ fn notes_tool_definition(
         concurrency_policy,
         output_policy: ToolOutputPolicy::BoundedSummary,
         permission_policy,
-    }
-}
-
-/// 为可选字段保留原 schema，并增加 Codex 兼容的 null 分支。
-fn set_schema_nullable(schema: &mut ToolSchema, fields: &[&str]) {
-    let Some(properties) = schema.input_schema.get_mut("properties") else {
-        return;
-    };
-    for field in fields {
-        let Some(property) = properties.get_mut(*field) else {
-            continue;
-        };
-        let original = std::mem::take(property);
-        let description = original.get("description").cloned();
-        let mut nullable = serde_json::json!({
-            "anyOf": [original, {"type": "null"}],
-        });
-        if let Some(description) = description {
-            nullable["description"] = description;
-        }
-        *property = nullable;
     }
 }
 

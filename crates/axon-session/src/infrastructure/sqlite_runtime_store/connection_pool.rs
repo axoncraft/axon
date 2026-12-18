@@ -2,14 +2,15 @@
 //!
 //! SQLite 单写者模型下逐操作重建连接会在 Windows 上引入可观的打开与日志配置
 //! 开销（实测 500 次提交相差两个数量级）。池以「取用 / 归还」替代全局互斥：
-//! 同一线程嵌套取用会拿到另一条连接，因此不会自死锁；多条连接在 WAL 下可并行
-//! 读取，写事务仍由 SQLite 自身的写锁串行化。
+//! 同一线程嵌套取用会拿到另一条连接，因此不会自死锁；只读池在 WAL 下并行读取，
+//! 写池由进程内可重入单写者门串行化，先把并发写者排成队列而不是争抢 SQLite 写锁。
 
 use super::{RuntimeStoreError, SqliteRuntimeStore, storage};
 use rusqlite::Connection;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 /// 空闲连接保留上限；超出的归还连接直接关闭，避免长尾线程堆积文件句柄。
@@ -115,6 +116,8 @@ pub(crate) struct ConnectionPool {
     busy_timeout: Duration,
     /// 只读档：连接带 `query_only`，任何写入都会被 SQLite 当场拒绝。
     read_only: bool,
+    /// 进程内可重入单写者门：仅写池启用，读池继续并行。
+    write_gate: WriteGate,
     idle: Mutex<Vec<Connection>>,
 }
 
@@ -139,6 +142,7 @@ impl ConnectionPool {
             path,
             busy_timeout,
             read_only: false,
+            write_gate: WriteGate::new(),
             idle: Mutex::new(Vec::new()),
         }
     }
@@ -149,12 +153,14 @@ impl ConnectionPool {
             path,
             busy_timeout: DEFAULT_BUSY_TIMEOUT,
             read_only: true,
+            write_gate: WriteGate::new(),
             idle: Mutex::new(Vec::new()),
         }
     }
 
     /// 取出一条可用连接；空闲池为空时新建一条。
     pub(crate) fn acquire(&self) -> Result<PooledConnection<'_>, RuntimeStoreError> {
+        let gate = (!self.read_only).then(|| self.write_gate.acquire());
         let pooled = self
             .idle
             .lock()
@@ -167,6 +173,7 @@ impl ConnectionPool {
         Ok(PooledConnection {
             pool: self,
             connection: Some(connection),
+            _write_gate: gate,
         })
     }
 
@@ -208,6 +215,7 @@ impl ConnectionPool {
 pub(crate) struct PooledConnection<'a> {
     pool: &'a ConnectionPool,
     connection: Option<Connection>,
+    _write_gate: Option<WriteGateGuard<'a>>,
 }
 
 impl Deref for PooledConnection<'_> {
@@ -228,6 +236,70 @@ impl Drop for PooledConnection<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
             self.pool.release(connection);
+        }
+    }
+}
+
+/// 可重入的进程内写门：SQLite WAL 本就是单写者，先把并发写者排成进程内队列，
+/// 而不是让 N 条连接争抢 `BEGIN IMMEDIATE` 直到 2s busy_timeout 到期。
+/// 池原本允许同线程嵌套取用（见模块注释），所以这里必须按 ThreadId 记深度，
+/// 普通非重入 Mutex 会直接自死锁。
+struct WriteGate {
+    state: Mutex<(Option<ThreadId>, usize)>,
+    ready: Condvar,
+}
+
+impl WriteGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((None, 0)),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> WriteGateGuard<'_> {
+        let owner = std::thread::current().id();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match *state {
+                (None, _) => {
+                    *state = (Some(owner), 1);
+                    break;
+                }
+                (Some(current), depth) if current == owner => {
+                    state.1 = depth.saturating_add(1);
+                    break;
+                }
+                _ => {
+                    state = self
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+        WriteGateGuard { gate: self, owner }
+    }
+}
+
+struct WriteGateGuard<'a> {
+    gate: &'a WriteGate,
+    owner: ThreadId,
+}
+
+impl Drop for WriteGateGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        debug_assert_eq!(state.0, Some(self.owner), "写连接守卫跨线程释放");
+        if state.1 > 1 {
+            state.1 -= 1;
+        } else {
+            *state = (None, 0);
+            self.gate.ready.notify_one();
         }
     }
 }

@@ -81,7 +81,7 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         editable: true,
         description: "多会话同时运行的主 turn 并发上限",
         setup_module: "agent",
-        default_value: "4",
+        default_value: "8",
         options: &[],
         depends_on: &[],
     },

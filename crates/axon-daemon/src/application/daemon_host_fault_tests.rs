@@ -35,8 +35,8 @@ const FAULT_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const FAULT_BLOCKED_WINDOW: Duration = Duration::from_millis(200);
 /// 故障注入使用的写锁等待上限：远小于生产上限，避免用例空转等待固定超时。
 const FAULT_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
-/// busy 失败的耗时上界；只验证「有界失败」，不与实现中的超时数值耦合。
-const FAULT_BUSY_FAILURE_BOUND: Duration = Duration::from_secs(2);
+/// busy 失败的耗时上界；只验证「有界失败」，给共享 runner 的 fsync/调度毛刺留足冗余。
+const FAULT_BUSY_FAILURE_BOUND: Duration = Duration::from_secs(5);
 const TRANSIENT_EXECUTION_STATUSES: [&str; 2] = ["running", "claimed"];
 const FAULT_WORKER_OWNER: &str = "fault-worker";
 

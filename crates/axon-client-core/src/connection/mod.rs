@@ -8,7 +8,7 @@
 //! | 文件 | 职责 |
 //! |---|---|
 //! | [`profile`] | 数据模型：端点规格、凭据来源、能力位三态 |
-//! | [`store`] | 客户端自有根与 v2 状态文件（含 v1 迁移与损坏护栏） |
+//! | [`store`] | 客户端自有根与 v2 状态文件（含损坏护栏） |
 //! | [`secret_store`] | 系统凭据库与试连接期临时凭据的生命周期 |
 //! | [`endpoint`] | 端点三级解析与云端地址规范化 |
 //! | [`probe`] | `/api/v1/meta` 探活与失败三分类 |
@@ -31,8 +31,7 @@ pub mod probe;
 pub mod profile;
 pub mod secret_store;
 pub mod store;
-/// v1 状态文件的读取、归档与迁移。
-mod store_migration;
+mod store_document_ops;
 pub mod tls;
 pub mod views;
 
@@ -105,10 +104,6 @@ impl Runtime {
                 backup.display()
             ));
         }
-        if loaded.migrated_from_v1 && notice.is_none() {
-            notice = Some("桌面状态已从旧版结构迁移，原文件已归档保留".to_owned());
-        }
-
         let was_empty = document.profiles.is_empty();
         let is_mobile_app = crate::identity::client_identity().session_channel == "app";
         bootstrap_local_profile_if_needed(&mut document, is_mobile_app, || {

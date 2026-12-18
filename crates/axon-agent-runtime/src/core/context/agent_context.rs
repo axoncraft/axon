@@ -371,15 +371,7 @@ impl AgentContextRuntime {
                 },
                 false,
             ));
-            snapshot.budget_plan = ContextBudgetRuntime.plan(ContextBudgetRequest {
-                total_limit: snapshot.budget_plan.total_limit,
-                reserved_for_tools: snapshot.budget_plan.reserved_for_tools,
-                sections: snapshot
-                    .sections
-                    .iter()
-                    .map(context_section_input)
-                    .collect(),
-            });
+            replan_budget(&mut snapshot);
         }
         snapshot
     }
@@ -419,15 +411,7 @@ impl AgentContextRuntime {
             },
             false,
         ));
-        snapshot.budget_plan = ContextBudgetRuntime.plan(ContextBudgetRequest {
-            total_limit: snapshot.budget_plan.total_limit,
-            reserved_for_tools: snapshot.budget_plan.reserved_for_tools,
-            sections: snapshot
-                .sections
-                .iter()
-                .map(context_section_input)
-                .collect(),
-        });
+        replan_budget(&mut snapshot);
         snapshot
     }
 
@@ -447,17 +431,21 @@ impl AgentContextRuntime {
             },
             false,
         ));
-        snapshot.budget_plan = ContextBudgetRuntime.plan(ContextBudgetRequest {
-            total_limit: snapshot.budget_plan.total_limit,
-            reserved_for_tools: snapshot.budget_plan.reserved_for_tools,
-            sections: snapshot
-                .sections
-                .iter()
-                .map(context_section_input)
-                .collect(),
-        });
+        replan_budget(&mut snapshot);
         snapshot
     }
+}
+
+fn replan_budget(snapshot: &mut AgentContextSnapshot) {
+    snapshot.budget_plan = ContextBudgetRuntime.plan(ContextBudgetRequest {
+        total_limit: snapshot.budget_plan.total_limit,
+        reserved_for_tools: snapshot.budget_plan.reserved_for_tools,
+        sections: snapshot
+            .sections
+            .iter()
+            .map(context_section_input)
+            .collect(),
+    });
 }
 
 /// 按当前交互的披露策略过滤 Memory 命中。

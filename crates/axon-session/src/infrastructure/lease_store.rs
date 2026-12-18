@@ -40,9 +40,6 @@ const LEASE_SCHEMA_VERSION: i64 = 1;
 /// 足够覆盖一次领取事务，超时按可重试错误交回给续租重试循环。
 const LEASE_BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// 迁移完成标记在 `lease_meta` 里的键名。
-const LEGACY_MIGRATION_KEY: &str = "daemon_instances_migrated";
-
 /// `host_lease.state` 的「运行中」取值，与控制面库 `daemon_instances` 同口径。
 pub(super) const HOST_STATE_RUNNING: &str = "running";
 /// `host_lease.state` 的「已请求升级」取值。
@@ -154,12 +151,6 @@ impl LeaseStore {
         Self {
             path: lease_database_path(control_database_path),
         }
-    }
-
-    /// 确保库与表处于当前版本；新建库时顺带打开 WAL。
-    pub(super) fn ensure_schema(&self) -> Result<(), RuntimeStoreError> {
-        let connection = self.connection()?;
-        Self::ensure_schema_on(&connection)
     }
 
     /// 在既有连接上确认 schema；每次操作都过一遍，库文件被外部删掉时能自愈。
@@ -363,67 +354,6 @@ impl LeaseStore {
         Ok(())
     }
 
-    /// 现网迁移是否已经完成。
-    pub(super) fn legacy_migration_done(&self) -> Result<bool, RuntimeStoreError> {
-        let connection = self.connection()?;
-        Self::ensure_schema_on(&connection)?;
-        let found = connection
-            .query_row(
-                "SELECT 1 FROM lease_meta WHERE key=?1",
-                params![LEGACY_MIGRATION_KEY],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(storage)?;
-        Ok(found.is_some())
-    }
-
-    /// 把现网 `daemon_instances` 的历史行一次性搬进租约库，并写下完成标记。
-    ///
-    /// 幂等：逐行 `ON CONFLICT DO NOTHING`，标记与写入在同一个事务里，崩溃后重入只会
-    /// 重放一遍。标记存在之后调用方直接跳过，不再碰控制面库，因此**不会进入启动热路径**。
-    pub(super) fn migrate_legacy_rows(
-        &self,
-        rows: &[LegacyHostRow],
-        now_ms: u64,
-    ) -> Result<usize, RuntimeStoreError> {
-        let mut connection = self.connection()?;
-        Self::ensure_schema_on(&connection)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let mut inserted = 0_usize;
-        for row in rows {
-            inserted = inserted.saturating_add(
-                transaction
-                    .execute(
-                        "INSERT INTO host_lease(host_id,generation,pid,process_start_id,state,\
-                             lease_expires_at_ms,created_at_ms,updated_at_ms) \
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(host_id) DO NOTHING",
-                        params![
-                            row.host_id,
-                            row.generation,
-                            i64::from(row.pid),
-                            row.process_start_id.as_deref(),
-                            row.state,
-                            i64_value(row.lease_expires_at_ms)?,
-                            i64_value(now_ms)?,
-                        ],
-                    )
-                    .map_err(storage)?,
-            );
-        }
-        transaction
-            .execute(
-                "INSERT INTO lease_meta(key,value,updated_at_ms) VALUES(?1,?2,?3) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at_ms=excluded.updated_at_ms",
-                params![LEGACY_MIGRATION_KEY, inserted.to_string(), i64_value(now_ms)?],
-            )
-            .map_err(storage)?;
-        transaction.commit().map_err(storage)?;
-        Ok(inserted)
-    }
-
     /// 现开现关一条租约库连接。
     fn connection(&self) -> Result<Connection, RuntimeStoreError> {
         if let Some(parent) = self.path.parent() {
@@ -441,23 +371,6 @@ impl LeaseStore {
             .map_err(storage)?;
         Ok(connection)
     }
-}
-
-/// 从控制面库读出的一行历史 Host 记录。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LegacyHostRow {
-    /// Host 标识。
-    pub host_id: String,
-    /// 代际标识。
-    pub generation: String,
-    /// 进程号。
-    pub pid: u32,
-    /// 进程启动标识。
-    pub process_start_id: Option<String>,
-    /// 状态。
-    pub state: String,
-    /// 绝对到期时刻。
-    pub lease_expires_at_ms: u64,
 }
 
 fn storage(error: rusqlite::Error) -> RuntimeStoreError {
@@ -581,56 +494,34 @@ mod lease_store_tests {
         );
     }
 
-    /// 迁移只做一次：标记写下之后重放不再插入任何行，第二次启动因此零成本跳过。
+    /// 只读路由不得顺手创建租约库文件，且能读到已领取的活跃 Host。
     #[test]
-    fn the_legacy_migration_runs_once_and_stays_idempotent() {
-        let store = store();
-        let rows = vec![LegacyHostRow {
-            host_id: "host-legacy".to_owned(),
-            generation: "gen-legacy".to_owned(),
-            pid: 7,
-            process_start_id: None,
-            state: HOST_STATE_RUNNING.to_owned(),
-            lease_expires_at_ms: 999,
-        }];
-
-        assert!(!store.legacy_migration_done().expect("首次没有标记"));
-        assert_eq!(store.migrate_legacy_rows(&rows, 7).expect("首次迁移"), 1);
-        assert!(store.legacy_migration_done().expect("标记已写下"));
-        assert_eq!(
-            store.migrate_legacy_rows(&rows, 8).expect("重放迁移"),
-            0,
-            "已完成之后不得再次插入"
-        );
-    }
-
-    /// 迁移过来的活跃行必须能被只读路由读到：换代瞬间不能出现「谁都不持有租约」的空档。
-    #[test]
-    fn the_migrated_running_row_is_visible_to_readers() {
+    fn active_host_lease_read_route_never_creates_the_database() {
         let directory = axon_test_support::test_temp_dir();
         let control = directory.path().join("control.sqlite3");
         let store = LeaseStore::beside(&control);
         store
-            .migrate_legacy_rows(
-                &[LegacyHostRow {
-                    host_id: "host-legacy".to_owned(),
-                    generation: "gen-legacy".to_owned(),
+            .claim(
+                &DaemonHostRecord {
+                    host_id: axon_domain::RuntimeHostId::new("host-active")
+                        .expect("合法 Host 标识"),
+                    generation: "gen-active".to_owned(),
                     pid: 7,
                     process_start_id: None,
                     state: HOST_STATE_RUNNING.to_owned(),
                     lease_expires_at_ms: 1_234,
-                }],
+                },
                 7,
             )
-            .expect("迁移");
+            .expect("领取");
 
         let active = read_active_host_lease(&control)
             .expect("读取")
             .expect("有活跃行");
-        assert_eq!(active.host_id, "host-legacy");
-        assert_eq!(active.generation, "gen-legacy");
+        assert_eq!(active.host_id, "host-active");
+        assert_eq!(active.generation, "gen-active");
         assert_eq!(active.lease_expires_at_ms, 1_234);
-        // 租约库路径只取控制面库所在目录，因此「不存在」要换一个干净目录来验证。
+
         let empty = axon_test_support::test_temp_dir();
         assert!(
             read_active_host_lease(&empty.path().join("control.sqlite3"))

@@ -41,18 +41,7 @@ impl AgentControlGraphSyncRuntime {
         let parent = control.controlled_agent(&parent_path)?;
         let child = control.controlled_agent(&report.path)?;
 
-        ensure_parent_node(store, parent, created_at_ms, cwd).await?;
-        store
-            .create_thread_node(node_from_agent(
-                child,
-                Some(parent.thread_id),
-                created_at_ms,
-                cwd,
-            ))
-            .await?;
-        store
-            .upsert_thread_spawn_edge(parent.thread_id, child.thread_id, created_at_ms)
-            .await?;
+        sync_spawn_edge(store, parent, child, created_at_ms, cwd).await?;
 
         Ok(AgentControlGraphSyncReport {
             control: report,
@@ -74,18 +63,7 @@ impl AgentControlGraphSyncRuntime {
         let parent = control.controlled_agent(parent_path)?;
         let child = control.controlled_agent(child_path)?;
 
-        ensure_parent_node(store, parent, created_at_ms, cwd).await?;
-        store
-            .create_thread_node(node_from_agent(
-                child,
-                Some(parent.thread_id),
-                created_at_ms,
-                cwd,
-            ))
-            .await?;
-        store
-            .upsert_thread_spawn_edge(parent.thread_id, child.thread_id, created_at_ms)
-            .await?;
+        sync_spawn_edge(store, parent, child, created_at_ms, cwd).await?;
 
         Ok(AgentControlGraphSyncReport {
             control: (),
@@ -105,22 +83,7 @@ impl AgentControlGraphSyncRuntime {
         let closing = control.closing_agent_edge(path)?;
         let report = control.close(path)?;
         if let Some((parent_id, child_id)) = closing {
-            store
-                .update_edge_status(
-                    parent_id,
-                    child_id,
-                    ThreadSpawnEdgeStatus::Closed,
-                    Some(closed_at_ms),
-                )
-                .await?;
-            store
-                .update_thread_node(
-                    child_id,
-                    Some(closed_at_ms),
-                    Some(status_snapshot(&AgentStatus::Shutdown)),
-                    None,
-                )
-                .await?;
+            sync_closing_edge(store, parent_id, child_id, closed_at_ms).await?;
         }
 
         Ok(AgentControlGraphSyncReport {
@@ -140,22 +103,7 @@ impl AgentControlGraphSyncRuntime {
     ) -> AxonResult<AgentControlGraphSyncReport<()>> {
         let closing = control.closing_agent_edge(path)?;
         if let Some((parent_id, child_id)) = closing {
-            store
-                .update_edge_status(
-                    parent_id,
-                    child_id,
-                    ThreadSpawnEdgeStatus::Closed,
-                    Some(closed_at_ms),
-                )
-                .await?;
-            store
-                .update_thread_node(
-                    child_id,
-                    Some(closed_at_ms),
-                    Some(status_snapshot(&AgentStatus::Shutdown)),
-                    None,
-                )
-                .await?;
+            sync_closing_edge(store, parent_id, child_id, closed_at_ms).await?;
         }
 
         Ok(AgentControlGraphSyncReport {
@@ -189,6 +137,51 @@ impl AgentControlGraphSyncRuntime {
             synced_edges: 0,
         })
     }
+}
+
+async fn sync_spawn_edge(
+    store: &dyn AgentGraphStore,
+    parent: &crate::agent_control_runtime::ControlledAgent,
+    child: &crate::agent_control_runtime::ControlledAgent,
+    created_at_ms: u64,
+    cwd: &str,
+) -> AxonResult<()> {
+    ensure_parent_node(store, parent, created_at_ms, cwd).await?;
+    store
+        .create_thread_node(node_from_agent(
+            child,
+            Some(parent.thread_id),
+            created_at_ms,
+            cwd,
+        ))
+        .await?;
+    store
+        .upsert_thread_spawn_edge(parent.thread_id, child.thread_id, created_at_ms)
+        .await
+}
+
+async fn sync_closing_edge(
+    store: &dyn AgentGraphStore,
+    parent_id: u64,
+    child_id: u64,
+    closed_at_ms: u64,
+) -> AxonResult<()> {
+    store
+        .update_edge_status(
+            parent_id,
+            child_id,
+            ThreadSpawnEdgeStatus::Closed,
+            Some(closed_at_ms),
+        )
+        .await?;
+    store
+        .update_thread_node(
+            child_id,
+            Some(closed_at_ms),
+            Some(status_snapshot(&AgentStatus::Shutdown)),
+            None,
+        )
+        .await
 }
 
 async fn ensure_parent_node(

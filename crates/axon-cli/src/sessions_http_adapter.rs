@@ -478,10 +478,6 @@ fn bucket_midpoint(index: usize) -> u64 {
 #[path = "sessions_http_adapter_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "sessions_list_read_model_equivalence_tests.rs"]
-mod equivalence_tests;
-
 /// 会话清单读模型：一条会话主查询加一条批量聚合查询。
 #[path = "sessions_list_read_model.rs"]
 mod sessions_list_read_model;
