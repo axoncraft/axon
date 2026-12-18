@@ -12,6 +12,9 @@ pub use axon_agent_runtime::{
 mod agent_run_prewarm;
 #[path = "transport/agent_run_transport.rs"]
 mod agent_run_transport;
+#[cfg(test)]
+#[path = "transport/provider_chain_bench.rs"]
+mod provider_chain_bench;
 #[path = "transport/provider_transport.rs"]
 mod provider_transport;
 #[path = "transport/provider_transport_retry.rs"]

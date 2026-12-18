@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    hash::{Hash, Hasher},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant as StdInstant, SystemTime},
 };
@@ -16,6 +16,12 @@ use crate::runtime_limits::PROVIDER_RATE_BUCKET_IDLE_TIMEOUT_MS;
 const PROVIDER_RATE_BUCKET_CAPACITY: u32 = 4;
 const PROVIDER_RATE_REFILL_MS: u64 = 250;
 const PROVIDER_RATE_BUCKET_MAX_CAPACITY: u32 = 64;
+/// 无上游限流头时，连续成功多少次后向上探测一档速率。
+const PROVIDER_RATE_PROBE_WINDOW: u32 = 8;
+/// 向上探测的补 token 间隔下限；配合 64 突发容量构成安全上限。
+const PROVIDER_RATE_MIN_REFILL_MS: u64 = 10;
+/// 限流桶分片数，消除全局单锁竞争。
+const PROVIDER_RATE_BUCKET_SHARDS: usize = 64;
 const REMAINING_REQUEST_HEADERS: &[&str] =
     &["x-ratelimit-remaining-requests", "ratelimit-remaining"];
 const REQUEST_LIMIT_HEADERS: &[&str] = &["x-ratelimit-limit-requests", "ratelimit-limit"];
@@ -30,10 +36,12 @@ pub(super) async fn wait_for_rate_token(
         if cancel_token.is_cancelled() {
             return false;
         }
-        let wait = rate_buckets().lock().map_or(
+        let wait = rate_bucket_shard(&scope).lock().map_or(
             Duration::from_millis(PROVIDER_RATE_REFILL_MS),
             |mut buckets| {
-                retain_active_buckets(&mut buckets, StdInstant::now());
+                if buckets.len() > 32 {
+                    retain_active_buckets(&mut buckets, StdInstant::now());
+                }
                 buckets
                     .entry(scope.clone())
                     .or_insert_with(ProviderRateBucket::new)
@@ -66,6 +74,7 @@ pub(super) fn observe_response(
         retry_after,
         request_limit,
         request_reset,
+        status.is_success(),
     );
     retry_after
 }
@@ -107,7 +116,7 @@ pub(super) fn observe_websocket_rate_limit_event(
         .filter_map(|window| rate_limits.pointer(&format!("/{window}/reset_at")))
         .filter_map(serde_json::Value::as_i64)
         .find_map(duration_until_unix_timestamp);
-    observe_rate_limit(request_plan, true, Some(0), retry_after, None, None);
+    observe_rate_limit(request_plan, true, Some(0), retry_after, None, None, false);
 }
 
 fn duration_until_unix_timestamp(timestamp: i64) -> Option<Duration> {
@@ -125,14 +134,20 @@ fn observe_rate_limit(
     retry_after: Option<Duration>,
     request_limit: Option<u32>,
     request_reset: Option<Duration>,
+    success: bool,
 ) {
     let scope = rate_scope(request_plan);
-    let mut buckets = rate_buckets()
+    let mut buckets = rate_bucket_shard(&scope)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    retain_active_buckets(&mut buckets, StdInstant::now());
+    if buckets.len() > 32 {
+        retain_active_buckets(&mut buckets, StdInstant::now());
+    }
     let bucket = buckets.entry(scope).or_insert_with(ProviderRateBucket::new);
     bucket.adapt(request_limit, request_reset);
+    if request_limit.is_some() {
+        bucket.header_controlled = true;
+    }
     if let Some(remaining_requests) = remaining_requests {
         bucket.tokens = remaining_requests.min(bucket.capacity);
     }
@@ -140,6 +155,20 @@ fn observe_rate_limit(
     {
         bucket.blocked_until = StdInstant::now().checked_add(retry_after);
     }
+    // 无上游限流头时，按成功/429 做保守 AIMD 探测；不改任何请求形状与缓存前缀。
+    if adaptive_rate_probe_enabled() && !bucket.header_controlled {
+        if rate_limited {
+            bucket.reset_probe();
+        } else if success && request_limit.is_none() && remaining_requests.is_none() {
+            bucket.observe_probe_success();
+        }
+    }
+}
+
+/// 自适应探测开关：设为 `0` 退回保守的固定 4 req/s 起点，用于灰度或压测对照。
+fn adaptive_rate_probe_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AXON_PROVIDER_RATE_PROBE").as_deref() != Ok("0"))
 }
 
 struct ProviderRateBucket {
@@ -149,6 +178,8 @@ struct ProviderRateBucket {
     last_refill: StdInstant,
     last_used_at: StdInstant,
     blocked_until: Option<StdInstant>,
+    header_controlled: bool,
+    probe_successes: u32,
 }
 
 impl ProviderRateBucket {
@@ -161,6 +192,8 @@ impl ProviderRateBucket {
             last_refill: now,
             last_used_at: now,
             blocked_until: None,
+            header_controlled: false,
+            probe_successes: 0,
         }
     }
 
@@ -173,6 +206,8 @@ impl ProviderRateBucket {
         let Some(request_limit) = request_limit else {
             return;
         };
+        self.header_controlled = true;
+        self.probe_successes = 0;
         self.capacity = request_limit.clamp(1, PROVIDER_RATE_BUCKET_MAX_CAPACITY);
         self.tokens = self.tokens.min(self.capacity);
         if let Some(request_reset) = request_reset.filter(|reset| !reset.is_zero()) {
@@ -180,6 +215,28 @@ impl ProviderRateBucket {
             let refill_ms = (reset_ms / u64::from(self.capacity)).max(1);
             self.refill = Duration::from_millis(refill_ms);
         }
+    }
+
+    /// 连续成功触发一次保守向上探测：先放大突发容量，再缩短补充间隔。
+    fn observe_probe_success(&mut self) {
+        self.probe_successes += 1;
+        if self.probe_successes < PROVIDER_RATE_PROBE_WINDOW {
+            return;
+        }
+        self.probe_successes = 0;
+        if self.capacity < PROVIDER_RATE_BUCKET_MAX_CAPACITY {
+            self.capacity =
+                (self.capacity.saturating_mul(2)).min(PROVIDER_RATE_BUCKET_MAX_CAPACITY);
+        } else if self.refill > Duration::from_millis(PROVIDER_RATE_MIN_REFILL_MS) {
+            self.refill = (self.refill / 2).max(Duration::from_millis(PROVIDER_RATE_MIN_REFILL_MS));
+        }
+    }
+
+    /// 命中 429 立刻退回保守起点，避免继续冲击已限流的上游。
+    fn reset_probe(&mut self) {
+        self.capacity = PROVIDER_RATE_BUCKET_CAPACITY;
+        self.refill = Duration::from_millis(PROVIDER_RATE_REFILL_MS);
+        self.probe_successes = 0;
     }
 
     fn take_or_wait(&mut self) -> Duration {
@@ -209,9 +266,14 @@ impl ProviderRateBucket {
     }
 }
 
-fn rate_buckets() -> &'static Mutex<HashMap<String, ProviderRateBucket>> {
-    static RATE_BUCKETS: OnceLock<Mutex<HashMap<String, ProviderRateBucket>>> = OnceLock::new();
-    RATE_BUCKETS.get_or_init(|| Mutex::new(HashMap::new()))
+fn rate_bucket_shard(scope: &str) -> &'static Mutex<HashMap<String, ProviderRateBucket>> {
+    static RATE_BUCKETS: OnceLock<
+        [Mutex<HashMap<String, ProviderRateBucket>>; PROVIDER_RATE_BUCKET_SHARDS],
+    > = OnceLock::new();
+    let shards = RATE_BUCKETS.get_or_init(|| std::array::from_fn(|_| Mutex::new(HashMap::new())));
+    let mut hasher = DefaultHasher::new();
+    scope.hash(&mut hasher);
+    &shards[(hasher.finish() as usize) % PROVIDER_RATE_BUCKET_SHARDS]
 }
 
 fn rate_scope(request_plan: &ProviderStreamingHttpRequestPlan) -> String {
@@ -377,13 +439,50 @@ mod tests {
         observe_response(&request, StatusCode::OK, &headers);
 
         let scope = rate_scope(&request);
-        let buckets = rate_buckets()
+        let buckets = rate_bucket_shard(&scope)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = buckets.get(&scope).expect("自适应限流桶");
         assert_eq!(bucket.capacity, 10);
         assert_eq!(bucket.tokens, 7);
         assert_eq!(bucket.refill, Duration::from_secs(2));
+        assert!(bucket.header_controlled);
+    }
+
+    #[test]
+    fn adaptive_probe_ramps_under_success_and_resets_on_429_without_touching_request() {
+        let request = request_plan("https://probe.example/v1/responses", None);
+        let before = request.clone();
+        let scope = rate_scope(&request);
+        let empty_headers = HeaderMap::new();
+        for _ in 0..PROVIDER_RATE_PROBE_WINDOW {
+            observe_response(&request, StatusCode::OK, &empty_headers);
+        }
+        {
+            let buckets = rate_bucket_shard(&scope)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let bucket = &buckets[&scope];
+            assert_eq!(bucket.capacity, PROVIDER_RATE_BUCKET_CAPACITY * 2);
+            assert_eq!(
+                bucket.refill,
+                Duration::from_millis(PROVIDER_RATE_REFILL_MS)
+            );
+        }
+        observe_response(&request, StatusCode::TOO_MANY_REQUESTS, &empty_headers);
+        {
+            let buckets = rate_bucket_shard(&scope)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let bucket = &buckets[&scope];
+            assert_eq!(bucket.capacity, PROVIDER_RATE_BUCKET_CAPACITY);
+            assert_eq!(
+                bucket.refill,
+                Duration::from_millis(PROVIDER_RATE_REFILL_MS)
+            );
+            assert_eq!(bucket.probe_successes, 0);
+        }
+        assert_eq!(request, before, "探测不得改变 Provider 可见请求形状");
     }
 
     #[test]
@@ -414,7 +513,7 @@ mod tests {
         observe_response(&request, StatusCode::TOO_MANY_REQUESTS, &headers);
 
         let scope = rate_scope(&request);
-        let buckets = rate_buckets()
+        let buckets = rate_bucket_shard(&scope)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(buckets[&scope].blocked_until.is_some());
@@ -440,7 +539,7 @@ mod tests {
         observe_websocket_rate_limit_event(&request, &payload);
 
         let scope = rate_scope(&request);
-        let buckets = rate_buckets()
+        let buckets = rate_bucket_shard(&scope)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = &buckets[&scope];
@@ -471,7 +570,7 @@ mod tests {
         observe_websocket_rate_limit_event(&request, &payload);
 
         let scope = rate_scope(&request);
-        let buckets = rate_buckets()
+        let buckets = rate_bucket_shard(&scope)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = &buckets[&scope];
@@ -491,7 +590,7 @@ mod tests {
         observe_websocket_rate_limit_event(&request, &payload);
 
         let scope = rate_scope(&request);
-        let buckets = rate_buckets()
+        let buckets = rate_bucket_shard(&scope)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = &buckets[&scope];

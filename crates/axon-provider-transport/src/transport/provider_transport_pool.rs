@@ -12,7 +12,7 @@ use tokio::runtime::Runtime;
 
 use crate::runtime_limits::{
     PROVIDER_HTTP_CONNECT_TIMEOUT_MS, PROVIDER_HTTP_POOL_IDLE_TIMEOUT_MS,
-    PROVIDER_HTTP_TCP_KEEPALIVE_MS,
+    PROVIDER_HTTP_POOL_MAX_IDLE_PER_HOST, PROVIDER_HTTP_TCP_KEEPALIVE_MS,
 };
 
 struct CachedProviderClient {
@@ -62,11 +62,19 @@ fn build_http_client(snapshot: &Arc<axon_proxy::ProxySnapshot>) -> Result<Client
     reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(PROVIDER_HTTP_CONNECT_TIMEOUT_MS))
         .pool_idle_timeout(Duration::from_millis(PROVIDER_HTTP_POOL_IDLE_TIMEOUT_MS))
+        .pool_max_idle_per_host(pool_max_idle_per_host())
         .tcp_keepalive(Duration::from_millis(PROVIDER_HTTP_TCP_KEEPALIVE_MS))
         .http2_adaptive_window(true)
         .proxy(reqwest::Proxy::custom(move |url| snapshot.resolve(url)))
         .build()
         .map_err(|error| error.to_string())
+}
+
+fn pool_max_idle_per_host() -> usize {
+    std::env::var("AXON_PROVIDER_POOL_MAX_IDLE_PER_HOST")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(PROVIDER_HTTP_POOL_MAX_IDLE_PER_HOST)
 }
 
 pub(super) fn shared_runtime() -> AxonResult<&'static Runtime> {

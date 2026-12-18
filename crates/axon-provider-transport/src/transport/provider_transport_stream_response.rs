@@ -161,9 +161,31 @@ where
                 .with_failure_kind(ProviderStreamingTransportFailureKind::Incomplete),
         );
     }
+    // 收到完成标记后把响应体剩余字节排空到 EOF，hyper 才会把连接归还池。
+    // 上限 200ms：规范上游的 EOF 与完成标记同时到达，异常上游不会拖慢请求收口。
+    if sse_body_drain_enabled() {
+        let drain_deadline = std::time::Instant::now() + Duration::from_millis(200);
+        while std::time::Instant::now() < drain_deadline {
+            watchdog.keep_alive();
+            match watchdog
+                .guard_with_progress(stream.next(), cancel_token, on_progress)
+                .await
+            {
+                ProviderWait::Ready(Some(Ok(_))) => {}
+                ProviderWait::Ready(Some(Err(_))) | ProviderWait::Ready(None) => break,
+                ProviderWait::Deadline { .. } | ProviderWait::Cancelled => break,
+            }
+        }
+    }
     ProviderStreamingTransportOutcome::StreamCompleted {
         http_status: status,
     }
+}
+
+/// SSE 响应体排空开关；设为 `0` 退回旧行为（完成标记即丢弃响应体），用于压测对照。
+fn sse_body_drain_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AXON_PROVIDER_SSE_DRAIN").as_deref() != Ok("0"))
 }
 
 fn stream_read_error(

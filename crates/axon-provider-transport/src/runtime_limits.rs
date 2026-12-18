@@ -11,6 +11,8 @@ pub const PROVIDER_CALL_PROGRESS_TICK_MS: u64 = 250;
 pub const PROVIDER_HTTP_CONNECT_TIMEOUT_MS: u64 = 10_000;
 /// Provider HTTP 空闲连接在池中的保留时间。
 pub const PROVIDER_HTTP_POOL_IDLE_TIMEOUT_MS: u64 = 1_800_000;
+/// Provider HTTP 每个 host 保留的最大空闲连接数，覆盖高并发下的复用需求。
+pub const PROVIDER_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 128;
 /// Provider HTTP TCP keepalive 探测间隔。
 pub const PROVIDER_HTTP_TCP_KEEPALIVE_MS: u64 = 60_000;
 /// Provider WebSocket 建连超时时间，对齐 Codex。
