@@ -480,22 +480,11 @@ fn watch_inflight(
 fn observe_step(pending: &CronInflight, config_path: Option<&Path>) -> ObserveStep {
     let interaction_id = pending.interaction.interaction_id.as_str();
     match daemon_interaction_status(interaction_id, config_path) {
-        Ok(Some(InteractionStatus::Interrupted)) => {
-            return ObserveStep::Settled(CronAgentOutcome::Interrupted(
-                CRON_INTERRUPTED_REASON.to_owned(),
-            ));
+        Ok(status) => {
+            if let Some(outcome) = terminal_outcome_from_status(status) {
+                return ObserveStep::Settled(outcome);
+            }
         }
-        Ok(Some(InteractionStatus::Rejected)) => {
-            return ObserveStep::Settled(CronAgentOutcome::Failed(
-                "Daemon Primary Turn 已拒绝本次 Interaction".to_owned(),
-            ));
-        }
-        Ok(None) => {
-            return ObserveStep::Settled(CronAgentOutcome::Failed(
-                "Daemon 已找不到该 Interaction，无法接续观察".to_owned(),
-            ));
-        }
-        Ok(Some(_)) => {}
         Err(error) => {
             return ObserveStep::Retry(format!("查询 Interaction 状态失败：{error}"));
         }
@@ -519,5 +508,67 @@ fn observe_step(pending: &CronInflight, config_path: Option<&Path>) -> ObserveSt
             )),
             _ => ObserveStep::Retry(error),
         },
+    }
+}
+
+/// 由 durable 状态直接构成的终态结论；`None` 表示回合仍在推进（Received/Processing）。
+///
+/// `Understood` 是终态：此时若交给 `observe_daemon_interaction` 等待订阅回放，
+/// 新订阅只会从当前水位往后推事件，不会重放早已写完的 `turn_completed`，观察者
+/// 会把一轮已成功的回合永远当作仍在运行，阻塞该任务的后续触发点。
+fn terminal_outcome_from_status(status: Option<InteractionStatus>) -> Option<CronAgentOutcome> {
+    match status {
+        Some(InteractionStatus::Interrupted) => Some(CronAgentOutcome::Interrupted(
+            CRON_INTERRUPTED_REASON.to_owned(),
+        )),
+        Some(InteractionStatus::Rejected) => Some(CronAgentOutcome::Failed(
+            "Daemon Primary Turn 已拒绝本次 Interaction".to_owned(),
+        )),
+        Some(InteractionStatus::Understood) => Some(CronAgentOutcome::Completed(String::new())),
+        None => Some(CronAgentOutcome::Failed(
+            "Daemon 已找不到该 Interaction，无法接续观察".to_owned(),
+        )),
+        Some(InteractionStatus::Received | InteractionStatus::Processing) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn understood_status_settles_completed_without_waiting_for_replay() {
+        assert_eq!(
+            terminal_outcome_from_status(Some(InteractionStatus::Understood)),
+            Some(CronAgentOutcome::Completed(String::new()))
+        );
+    }
+
+    #[test]
+    fn live_statuses_keep_observing() {
+        assert_eq!(
+            terminal_outcome_from_status(Some(InteractionStatus::Received)),
+            None
+        );
+        assert_eq!(
+            terminal_outcome_from_status(Some(InteractionStatus::Processing)),
+            None
+        );
+    }
+
+    #[test]
+    fn terminal_failure_statuses_map_to_their_outcomes() {
+        assert!(matches!(
+            terminal_outcome_from_status(Some(InteractionStatus::Interrupted)),
+            Some(CronAgentOutcome::Interrupted(_))
+        ));
+        assert!(matches!(
+            terminal_outcome_from_status(Some(InteractionStatus::Rejected)),
+            Some(CronAgentOutcome::Failed(_))
+        ));
+        assert!(matches!(
+            terminal_outcome_from_status(None),
+            Some(CronAgentOutcome::Failed(_))
+        ));
     }
 }
