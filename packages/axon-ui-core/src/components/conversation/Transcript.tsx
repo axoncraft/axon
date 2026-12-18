@@ -28,6 +28,7 @@ import { useConversationActions, useUnfoldingInteractionId } from './actions';
 import { AssistantBlock } from './AssistantBlock';
 import { AttachmentTile } from './AttachmentTile';
 import { stripTranscriptHeads } from '../../conversation/speechTag';
+import { projectMemoryCitationText } from '../../conversation/memoryCitation';
 import { BUBBLE_RADIUS } from './chatChrome';
 import { DiffStat, DisclosureBody, DisclosureRow, DISCLOSURE_TITLE_COLUMN } from './DisclosureRow';
 import { FailureCard } from './FailureCard';
@@ -612,7 +613,7 @@ export const TranscriptCellView: React.FC<{
     case 'assistant':
       return (
         <AssistantBlock
-          text={stripTranscriptHeads(cell.text)}
+          text={stripTranscriptHeads(projectMemoryCitationText(cell.text))}
           streaming={cell.streaming}
           atMs={cell.atMs}
           source={cell.id}
