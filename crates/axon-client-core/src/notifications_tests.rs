@@ -235,7 +235,7 @@ fn lifecycle_and_completion_are_deduplicated_even_when_interleaved() {
         "interaction:first",
         EVENT_WIRE,
         serde_json::json!({"interactionId": "first", "kind": {"type": "turnLifecycle", "payload": {
-            "phase": "regularTurn", "status": "completed", "turnId": "turn-1"
+            "kind": "RunLifecycle", "phase": "regularTurn", "status": "completed", "turnId": "turn-1"
         }}}),
         false,
     );
@@ -256,10 +256,18 @@ fn turn_notice_recognises_both_terminal_facts() {
     assert_eq!(completed.title, "本轮执行失败");
     assert_eq!(completed.body, "出错了");
 
+    let interrupted = turn_notice(
+        EVENT_TURN_COMPLETED,
+        r#"{"interactionId":"i-2","status":"interrupted","response":""}"#,
+    )
+    .expect("中断收口应构成提示");
+    assert_eq!(interrupted.status, "interrupted");
+    assert_eq!(interrupted.title, "本轮已中断");
+
     // 生命周期事件本身不带正文：正文由订阅流上的回复帧补。
     let lifecycle = turn_notice(
             EVENT_WIRE,
-            r#"{"kind":{"type":"turnLifecycle","payload":{"phase":"regularTurn","status":"completed","turnId":"t-9","title":"本轮完成"}}}"#,
+            r#"{"kind":{"type":"turnLifecycle","payload":{"kind":"RunLifecycle","phase":"regularTurn","status":"completed","turnId":"t-9","title":"本轮完成"}}}"#,
         )
         .expect("生命周期终态应构成提示");
     assert_eq!(lifecycle.id, "t-9:completed");
@@ -268,6 +276,90 @@ fn turn_notice_recognises_both_terminal_facts() {
 
     assert!(turn_notice(EVENT_WIRE, r#"{"kind":{"type":"turnLifecycle","payload":{"phase":"regularTurn","status":"running"}}}"#).is_none());
     assert!(turn_notice("runtime_observation", "{}").is_none());
+}
+
+#[test]
+fn streaming_completion_never_swallows_the_turn_end_notice() {
+    let mut state = NotificationState::default();
+    // 真实会话每个 provider 轮结束都会发一条 StreamingCompleted（同为 regularTurn + completed），
+    // 首轮尚无 assistantMessage，旧逻辑会在此登记去重并把整轮通知永久吞掉。
+    let streaming = frame(
+        "interaction:live",
+        EVENT_WIRE,
+        serde_json::json!({
+            "interactionId": "live",
+            "kind": {"type": "turnLifecycle", "payload": {
+                "kind": "StreamingCompleted", "phase": "regularTurn",
+                "status": "completed", "turnId": "provider-stream"
+            }}
+        }),
+        false,
+    );
+    assert!(state.observe(&streaming).is_none(), "分段收口不是轮末");
+    // 压缩收口同样不能登记轮末。
+    let compacted = frame(
+        "interaction:live",
+        EVENT_WIRE,
+        serde_json::json!({
+            "interactionId": "live",
+            "kind": {"type": "turnLifecycle", "payload": {
+                "kind": "CompactionCompleted", "phase": "regularTurn",
+                "status": "completed", "turnId": "provider-stream"
+            }}
+        }),
+        false,
+    );
+    assert!(state.observe(&compacted).is_none());
+
+    state.observe(&reply("live", "最终答复", false));
+    let run_finished = frame(
+        "interaction:live",
+        EVENT_WIRE,
+        serde_json::json!({
+            "interactionId": "live",
+            "kind": {"type": "turnLifecycle", "payload": {
+                "kind": "RunLifecycle", "phase": "regularTurn",
+                "status": "completed", "turnId": "run"
+            }}
+        }),
+        false,
+    );
+    let notice = state.observe(&run_finished).expect("整轮收口必须通知");
+    assert_eq!(notice.status, "completed");
+    assert_eq!(notice.body, "最终答复");
+    // 同一轮的 turn_completed 只补位去重，绝不重放第二条。
+    assert!(state.observe(&terminal("live", false)).is_none());
+}
+
+#[test]
+fn run_lifecycle_failure_distinguishes_interrupted_from_failed() {
+    let lifecycle = |status: &str, summary: &str| {
+        turn_notice(
+            EVENT_WIRE,
+            &serde_json::json!({
+                "interactionId": "i-2",
+                "kind": {"type": "turnLifecycle", "payload": {
+                    "kind": "RunLifecycle", "phase": "regularTurn",
+                    "status": status, "summary": summary, "turnId": "run"
+                }}
+            })
+            .to_string(),
+        )
+    };
+    let interrupted = lifecycle("failed", "interrupted").expect("中断也要通知");
+    assert_eq!(interrupted.status, "interrupted");
+    assert_eq!(interrupted.title, "本轮已中断");
+
+    let failed = lifecycle("failed", "failed").expect("失败必须通知");
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.title, "本轮执行失败");
+
+    // 非 RunLifecycle 类别即使状态 completed 也不能当轮末。
+    assert!(turn_notice(
+        EVENT_WIRE,
+        r#"{"kind":{"type":"turnLifecycle","payload":{"kind":"StreamingCompleted","phase":"regularTurn","status":"completed","turnId":"provider-stream"}}}"#
+    )
+    .is_none());
 }
 
 #[test]

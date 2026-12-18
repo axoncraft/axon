@@ -218,10 +218,15 @@ const fn is_clip_tail(character: char) -> bool {
     character.is_whitespace() || is_clause_break(character) || matches!(character, '：' | ':')
 }
 
+/// 整轮终态生命周期的事件类别；`StreamingCompleted` 等分段收口不是轮末。
+const RUN_LIFECYCLE_KIND: &str = "RunLifecycle";
+
 /// 从一帧事件里判断是否构成「一轮结束」。
 ///
-/// 收口事件是首选；但订阅端未必收得到终态帧，而轮次生命周期是 durable 的
+/// 收口事件是首选；但订阅端未必收得到终态帧，而整轮 `RunLifecycle` 终态是 durable 的
 /// 运行事件、稳定到达，因此两条路都认，避免通知整体失效。
+/// 每段 provider 流结束都会发 `StreamingCompleted`（同为 regularTurn + completed），
+/// 把这种分段收口当轮末会在首段就登记去重，真正的轮末通知被永久吞掉。
 fn turn_notice(event_type: &str, payload_json: &str) -> Option<TurnNotice> {
     if event_type == EVENT_TURN_COMPLETED {
         let payload: serde_json::Value = serde_json::from_str(payload_json).unwrap_or_default();
@@ -255,16 +260,28 @@ fn turn_notice(event_type: &str, payload_json: &str) -> Option<TurnNotice> {
         return None;
     }
     let payload = kind.get("payload")?;
+    if payload.get("kind").and_then(serde_json::Value::as_str) != Some(RUN_LIFECYCLE_KIND) {
+        return None;
+    }
     if payload.get("phase").and_then(serde_json::Value::as_str) != Some("regularTurn") {
         return None;
     }
-    let status = payload
+    let raw_status = payload
         .get("status")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if status != "completed" && status != "failed" {
+    if raw_status != "completed" && raw_status != "failed" {
         return None;
     }
+    // 失败终态里「用户中断」与「真的失败」同为 failed，靠 summary 区分，
+    // 与 turn_completed 的 interrupted 口径对齐。
+    let status = if raw_status == "failed"
+        && payload.get("summary").and_then(serde_json::Value::as_str) == Some("interrupted")
+    {
+        "interrupted"
+    } else {
+        raw_status
+    };
     // 生命周期事件不带正文：正文由订阅流上的回复帧补，缺了就走空正文口径。
     Some(TurnNotice {
         id: envelope
