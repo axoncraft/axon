@@ -1,5 +1,6 @@
 import React from 'react';
-import { RailSplitter, RailTabBody, RailTabStrip } from './RailSurface';
+import { RailSplitter, RailTabBody } from './RailSurface';
+import { RailTabStrip } from './RailTabStrip';
 import { activePane, canCloseTab, DEFAULT_PAGE, type RailLayout } from './model';
 import { fileAddress } from './registry';
 import type { RailController } from './useRailLayout';
