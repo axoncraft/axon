@@ -43,6 +43,7 @@ Axon 使用以下用户级目录布局：
 | `agent.reasoning_effort` | 字符串 | `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` | `"medium"` |
 | `agent.max_subagent_threads` | 无符号整数 | `>= 1` | `16` |
 | `agent.max_subagent_active_turns` | 无符号整数 | `>= 1` | `16` |
+| `agent.primary_turn_max_concurrency` | 无符号整数 | `>= 1`；Daemon 主 turn 同时处理的会话上限，桌面保存配置后热生效 | `4` |
 | `agent.auto_compaction_threshold` | 浮点数 | `0.0..=1.0` | `0.8` |
 | `agent.post_turn_compact_threshold_percent` | 无符号整数（可省略） | `0..=100`；省略或 `0` 表示关闭 | 省略（关闭） |
 | `agent.log_level` | 字符串 | `trace`、`debug`、`info`、`warn`、`error` | `"warn"` |

@@ -91,6 +91,9 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "agent.max_subagent_active_turns" => Some(ConfigValue::Unsigned(
             u64::try_from(config.agent.max_subagent_active_turns).unwrap_or(u64::MAX),
         )),
+        "agent.primary_turn_max_concurrency" => Some(ConfigValue::Unsigned(
+            u64::try_from(config.agent.primary_turn_max_concurrency).unwrap_or(u64::MAX),
+        )),
         "agent.post_turn_compact_threshold_percent" => Some(ConfigValue::Unsigned(u64::from(
             config
                 .agent
@@ -186,6 +189,9 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         }
         "agent.max_subagent_active_turns" => {
             config.agent.max_subagent_active_turns = parse_usize(raw_value)?;
+        }
+        "agent.primary_turn_max_concurrency" => {
+            config.agent.primary_turn_max_concurrency = parse_usize(raw_value)?;
         }
         "agent.post_turn_compact_threshold_percent" => {
             let percent = parse_u32(raw_value)?;

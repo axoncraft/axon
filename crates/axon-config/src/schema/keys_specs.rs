@@ -76,6 +76,16 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         depends_on: &[],
     },
     ConfigKeySpec {
+        key: "agent.primary_turn_max_concurrency",
+        kind: ConfigValueKind::Unsigned,
+        editable: true,
+        description: "多会话同时运行的主 turn 并发上限",
+        setup_module: "agent",
+        default_value: "4",
+        options: &[],
+        depends_on: &[],
+    },
+    ConfigKeySpec {
         key: "channel_balancer.failure_threshold",
         kind: ConfigValueKind::Unsigned,
         editable: true,

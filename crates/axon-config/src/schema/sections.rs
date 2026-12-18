@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DEFAULT_AFFINITY_TTL_MS, DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD, DEFAULT_AGENT_LOG_LEVEL,
     DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS, DEFAULT_AGENT_MAX_SUBAGENT_THREADS,
-    DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT, DEFAULT_AGENT_REASONING_EFFORT,
-    DEFAULT_BREAKER_COOLDOWN_MS, DEFAULT_BREAKER_FAILURE_THRESHOLD, DEFAULT_GATEWAY_HTTP_BIND,
+    DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT, DEFAULT_AGENT_PRIMARY_TURN_MAX_CONCURRENCY,
+    DEFAULT_AGENT_REASONING_EFFORT, DEFAULT_BREAKER_COOLDOWN_MS, DEFAULT_BREAKER_FAILURE_THRESHOLD,
+    DEFAULT_GATEWAY_HTTP_BIND,
 };
 
 /// Agent 配置。
@@ -23,6 +24,8 @@ pub struct AgentConfig {
     pub max_subagent_threads: usize,
     /// 每个 run session 允许同时运行的子代理 turn 数。
     pub max_subagent_active_turns: usize,
+    /// 主 turn 最大并发 session 数（多会话同时运行上限）。
+    pub primary_turn_max_concurrency: usize,
     /// 自动压缩触发阈值（context_window 的比例，0.0-1.0）。
     pub auto_compaction_threshold: f64,
     /// turn 收口后主动换窗的阈值（占 context_window 的百分比，0-100）；None 表示关闭。
@@ -44,6 +47,7 @@ impl Default for AgentConfig {
             reasoning_effort: DEFAULT_AGENT_REASONING_EFFORT.to_owned(),
             max_subagent_threads: DEFAULT_AGENT_MAX_SUBAGENT_THREADS,
             max_subagent_active_turns: DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS,
+            primary_turn_max_concurrency: DEFAULT_AGENT_PRIMARY_TURN_MAX_CONCURRENCY,
             auto_compaction_threshold: DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD,
             post_turn_compact_threshold_percent: DEFAULT_AGENT_POST_TURN_COMPACT_THRESHOLD_PERCENT,
             log_level: DEFAULT_AGENT_LOG_LEVEL.to_owned(),

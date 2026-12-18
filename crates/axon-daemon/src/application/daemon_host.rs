@@ -20,7 +20,7 @@ use axon_session_runtime::{EventPublisher, RuntimeClock, TurnExecutor};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -34,6 +34,8 @@ mod daemon_host_tick_report;
 pub use daemon_host_tick_report::HostTickReport;
 #[path = "daemon_host_lease_lost.rs"]
 mod daemon_host_lease_lost;
+#[path = "daemon_host_primary_turn_concurrency.rs"]
+mod daemon_host_primary_turn_concurrency;
 
 #[cfg(test)]
 #[path = "daemon_host_capacity_tests.rs"]
@@ -93,23 +95,16 @@ use interaction_turn_runner::InteractionTurnRunner;
 pub use interaction_turn_runner::{PRIMARY_TURN_ACTION_KIND, primary_session_id_for_interaction};
 
 const UPGRADE_GRACE_PERIOD_MS: u64 = 300_000;
-/// 维护批量事务的收敛上限。
-///
-/// 中断收敛、`recovering` 结算与静默轮次收口各自在**一个写事务里**逐条结算，单次持锁
-/// 时间随批量线性增长：64 条每条约 2 到 3 条语句，一次就能把运行态库的单写者锁握住
-/// 数百毫秒，与逐帧写入共用同一个等待预算，突发时把对方挤成 `database is locked`。
-/// 降到 16 后单次持锁有上界，积压仍在几个 tick 内排空。
+/// 维护批量事务的收敛上限：单次写事务逐条结算，批量越大持锁越久，会把并发写入挤成
+/// `database is locked`；16 条让单次持锁有上界，积压仍在几个 tick 内排空。
 const MAINTENANCE_BATCH_LIMIT: u32 = 16;
-/// 会话停留在 `recovering` 的容忍时长。
-///
-/// supervisor 每轮都会重新接管失控会话，正常运行下 `recovering` 只存在一个 tick；
+/// 会话停留在 `recovering` 的容忍时长：supervisor 每轮都会重新接管失控会话，
 /// 两分钟仍未派发说明这一轮已经没有执行者，必须收口为中断而不是继续挂着。
 const RECOVERING_SETTLEMENT_TTL_MS: u64 = 120_000;
 /// 尚未领取 lease 时的租约到期哨兵值。
 const NO_LEASE_MS: u64 = 0;
 pub(super) const DEFAULT_QUEUE_LIMIT: u32 = 100;
 const DEFAULT_SCHEDULE_LEASE_DURATION_MS: u64 = 30_000;
-const PRIMARY_TURN_MAX_CONCURRENCY: usize = 4;
 use daemon_host_status::{decode as host_status_from_code, encode as host_status_code};
 
 /// 通用 Daemon Host。
@@ -126,6 +121,7 @@ pub struct DaemonHost<S, E, P, C, I> {
     host_lease_duration_ms: u64,
     action_lease_duration_ms: u64,
     primary_turn_worker_pool: PrimaryTurnWorkerPoolSlot,
+    primary_turn_max_concurrency: Arc<AtomicUsize>,
     stream_bridge: Arc<EventStreamBridge>,
     active_turn_steer_sink: Arc<dyn ActiveTurnSteerSink>,
     delivery_health: Option<Arc<dyn DeliveryHealthStore>>,
@@ -192,6 +188,9 @@ where
             host_lease_duration_ms,
             action_lease_duration_ms,
             primary_turn_worker_pool: PrimaryTurnWorkerPoolSlot::default(),
+            primary_turn_max_concurrency: Arc::new(AtomicUsize::new(
+                axon_config::DEFAULT_AGENT_PRIMARY_TURN_MAX_CONCURRENCY,
+            )),
             stream_bridge,
             active_turn_steer_sink: Arc::new(NoActiveTurnSteerSink),
             delivery_health: None,
@@ -420,7 +419,12 @@ where
             service = service.with_lease_lost(lease_lost);
         }
         service
-            .tick_concurrent(limit, PRIMARY_TURN_MAX_CONCURRENCY)
+            .tick_concurrent(
+                limit,
+                self.primary_turn_max_concurrency
+                    .load(Ordering::Acquire)
+                    .max(1),
+            )
             // 不折成 `Worker` 文案：代际失效必须保留 `Store(Fenced)`，否则 tick 循环
             // 会把「已被接管」当成可重试的瞬时故障一直跑下去。
             .map_err(DaemonHostError::from)
@@ -672,13 +676,8 @@ where
         self.host.as_ref().ok_or(DaemonHostError::NotStarted)
     }
 
-    /// 是否还接收**新**工作。
-    ///
-    /// 这是「续租线程活着但慢」与「真的被接管」的分界：宿主状态不再是 `running`（排空、
-    /// 停机）不接收；租约越过硬到期时刻也不接收，后者立刻只收紧**准入**，存量工作仍按
-    /// 维护路径收口（那条路径上的 fence 有 TTL/2 宽限）。越过硬到期时刻而豁免判死，是因为
-    /// 这个时刻由本进程续租线程刷新，它只是「这一拍续租没成功」的观测，不是「代际失效」的
-    /// 证据；真正的失效由租约库的续租结果给出，落成 `Fenced` 后走退出路径。
+    /// 是否还接收新工作：状态非 `running` 或租约越过硬到期时刻即停止准入；
+    /// 硬到期只收紧准入，存量工作仍按带 TTL/2 宽限的维护路径收口，真正失效以租约库续租结果为准。
     fn accepting_work(&self) -> bool {
         if self.status() != DaemonHostStatus::Running {
             return false;

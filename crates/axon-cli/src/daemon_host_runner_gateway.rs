@@ -1,7 +1,7 @@
 //! 守护进程网关适配器装配：单端口收敛（同口 HTTP+WS）、mDNS 自动发现与零配置内网穿透。
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicUsize};
 
 use axon_config::{RemoteGatewayConfig, RemotePushConfig, RemoteTunnelConfig};
 use axon_daemon::{
@@ -98,6 +98,7 @@ pub(super) fn prepare_tunnel_resources(
     tunnel_config: &RemoteTunnelConfig,
     on_voice_changed: Arc<dyn Fn() + Send + Sync>,
     mobile_push_dispatcher: Option<Arc<MobilePushDispatcher>>,
+    primary_turn_max_concurrency: Arc<AtomicUsize>,
 ) -> PreparedTunnelResources {
     let pairing_store = open_gateway_pairing_store(axon_root);
     let tunnel_status = create_tunnel_status_handle(axon_root, tunnel_config);
@@ -109,6 +110,7 @@ pub(super) fn prepare_tunnel_resources(
         on_voice_changed,
         Arc::clone(&tunnel_adapter),
         mobile_push_dispatcher,
+        primary_turn_max_concurrency,
     );
     PreparedTunnelResources {
         pairing_store,
@@ -151,6 +153,7 @@ pub(super) fn combine_config_reload_hook(
     on_voice_changed: Arc<dyn Fn() + Send + Sync>,
     tunnel_adapter: Arc<TunnelHostAdapter>,
     mobile_push_dispatcher: Option<Arc<MobilePushDispatcher>>,
+    primary_turn_max_concurrency: Arc<AtomicUsize>,
 ) -> Arc<dyn Fn() + Send + Sync> {
     let axon_root = axon_root.to_path_buf();
     let config_path = config_path.to_path_buf();
@@ -158,6 +161,10 @@ pub(super) fn combine_config_reload_hook(
         on_voice_changed();
         match axon_config::ConfigLoader::load_from_path(&config_path) {
             Ok(loaded) => {
+                primary_turn_max_concurrency.store(
+                    loaded.config.agent.primary_turn_max_concurrency.max(1),
+                    std::sync::atomic::Ordering::Release,
+                );
                 let tunnel = &loaded.config.remote.tunnel;
                 let relays = parse_relay_urls(&tunnel.relay_urls);
                 if let Err(error) = tunnel_adapter.reconfigure(tunnel.enabled, relays) {
@@ -319,23 +326,26 @@ mod tests {
             &RemoteTunnelConfig::default(),
             status,
         );
+        let concurrency = Arc::new(AtomicUsize::new(4));
         let hook = combine_config_reload_hook(
             dir.path(),
             &cfg_path,
             Arc::new(|| {}),
             tunnel_adapter,
             Some(Arc::clone(&dispatcher)),
+            Arc::clone(&concurrency),
         );
         assert!(!dispatcher.enabled());
         assert_eq!(dispatcher.default_privacy_mode(), PushPrivacyMode::Redacted);
 
         std::fs::write(
             &cfg_path,
-            "[remote.push]\nenabled = true\ndefault_privacy_mode = \"summary\"\n",
+            "[agent]\nprimary_turn_max_concurrency = 8\n[remote.push]\nenabled = true\ndefault_privacy_mode = \"summary\"\n",
         )
         .unwrap();
         hook();
         assert!(dispatcher.enabled());
         assert_eq!(dispatcher.default_privacy_mode(), PushPrivacyMode::Summary);
+        assert_eq!(concurrency.load(std::sync::atomic::Ordering::Acquire), 8);
     }
 }

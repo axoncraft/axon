@@ -78,6 +78,22 @@ test('保留的 6 个远控配置项全部具备新手友好的中文标签与�
   }
 });
 
+test('主轮并发配置项具备简洁中文标签与说明', () => {
+  assert.equal(hasConfigCopy('agent.primary_turn_max_concurrency'), true);
+  const spec = {
+    key: 'agent.primary_turn_max_concurrency',
+    kind: 'unsigned',
+    editable: true,
+    description: '',
+    setup_module: 'agent',
+    default_value: '4',
+    options: [],
+    depends_on: [],
+  };
+  assert.equal(configLabel(spec), '主轮并发');
+  assert.equal(configDetail(spec), '多会话同时运行');
+});
+
 test('设置下拉枚举项映射为中文展示，未命中时回落原值', () => {
   assert.equal(configOptionLabel('agent.reasoning_effort', 'none'), '不开启');
   assert.equal(configOptionLabel('agent.reasoning_effort', 'medium'), '适中');

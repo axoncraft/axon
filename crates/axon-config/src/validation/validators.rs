@@ -55,6 +55,11 @@ fn validate_agent(agent: &AgentConfig) -> AxonResult<()> {
             "agent.max_subagent_active_turns 必须大于 0",
         ));
     }
+    if agent.primary_turn_max_concurrency == 0 {
+        return Err(AxonError::config_invalid(
+            "agent.primary_turn_max_concurrency 必须大于 0",
+        ));
+    }
     Ok(())
 }
 

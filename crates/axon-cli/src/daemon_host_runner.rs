@@ -103,8 +103,7 @@ impl ActiveTurnSteerSink for DaemonPrimaryTurnSteerSink {
 }
 
 pub(super) fn run_daemon_host(command: &DaemonRunCommand) -> crate::CliRunResult {
-    // 停止请求标志必须由生产路径提供：守护进程可能以更高完整性级别运行，
-    // 外部无法结束它的进程，只能请求它自行退出（见 daemon_stop_request）。
+    // 停止请求标志必须由生产路径提供：守护进程可能以更高完整性级别运行，外部无法结束它，只能请求它自行退出。
     run_daemon_host_with_mode(command, Some(Arc::new(AtomicBool::new(false))))
 }
 
@@ -204,6 +203,7 @@ fn try_run_daemon_host(
         active_primary_turns.clone(),
         questions.primary_turn_port(),
         Arc::clone(&primary_turn_signal),
+        loaded_config.config.agent.primary_turn_max_concurrency,
     )?;
     // pid 锁先拿并抢在 host.start() 之前重排：start 内部的中断收敛会把这些执行标成终态。
     let _pid_file = DaemonPidFileGuard::acquire(&runtime_root)?;
@@ -277,6 +277,7 @@ fn try_run_daemon_host(
         &loaded_config.config.remote.tunnel,
         voice_wiring.on_voice_changed,
         mobile_push_dispatcher.clone(),
+        host.primary_turn_max_concurrency_handle(),
     );
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {
@@ -479,6 +480,7 @@ fn build_daemon_host(
     active_primary_turns: crate::run_commands::run_steer::ActivePrimaryTurnRegistry,
     user_question_port: Option<Arc<dyn axon_agent_runtime::UserQuestionPort>>,
     primary_turn_signal: Arc<DaemonMaintenanceSignal>,
+    primary_turn_max_concurrency: usize,
 ) -> Result<CliDaemonHost, String> {
     store
         .reap_dead_hosts(now_ms())
@@ -511,6 +513,7 @@ fn build_daemon_host(
         HOST_LEASE_DURATION_MS,
         ACTION_LEASE_DURATION_MS,
     )
+    .with_primary_turn_max_concurrency(primary_turn_max_concurrency)
     .with_active_turn_steer_sink(DaemonPrimaryTurnSteerSink {
         active_primary_turns: active_primary_turns.clone(),
     })
@@ -586,9 +589,7 @@ fn serve_daemon_ipc(
                 cwd,
             ));
         }
-        // 作答必须走统一答案入口：校验、CAS 结算、二选一投递与落库后的唤醒全部收敛在
-        // UserQuestionAnswerService 内。IPC 不允许存在「只结算、不投递」的第二条路径，
-        // 否则答案会落库却送不到等待中的提问工具，也不会开启续跑的一轮。
+        // 作答必须走统一答案入口：校验、CAS 结算、投递与落库后唤醒都收敛在 UserQuestionAnswerService，不允许「只结算、不投递」的第二条路径。
         if let axon_protocol::DaemonCommand::AnswerQuestion {
             session_id,
             call_id,
@@ -665,9 +666,7 @@ fn serve_daemon_ipc(
 }
 
 /// 处理显式 MCP 刷新请求：清除健康负缓存，作废并在后台重建该 Workspace 的启动快照。
-///
-/// 探测本身（握手 + `tools/list`）在后台线程执行，IPC 不等待：下一次 turn 的
-/// `acquire` 会等这次构建结束后直接复用结果。
+/// 探测（握手 + `tools/list`）在后台线程执行，IPC 不等待：下一次 turn 的 `acquire` 直接复用结果。
 fn handle_mcp_refresh_request(
     context: &McpRefreshContext,
     request_id: &str,
