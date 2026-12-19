@@ -2,32 +2,19 @@
 
 use std::path::Path;
 
-use axon_agent_runtime::{
-    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryConfig as AxonMemoryConfig,
-    MemoryConsolidationInput, MemoryConsolidationRuntime, MemoryOrchestrator,
-};
+use axon_agent_runtime::{MemoryConsolidationInput, MemoryConsolidationRuntime};
 use axon_config::ConfigLoader;
 
-use crate::runtime_paths::runtime_axon_root_path;
-
 /// 执行一次由常驻 Cron 调度的 Memory 巩固。
+///
+/// 必须复用进程级共享的 orchestrator 缓存（`axon_memory_read::init_memory_orchestrator`）：
+/// 巩固与召回、写入共用同一份 Tantivy `IndexWriter`。若在此另建 `MemoryOrchestrator`，
+/// 同进程已持有的 `.tantivy-writer.lock` 会让新写者直接拿到 LockBusy，定时巩固每小时必败。
 pub(crate) fn run_memory_consolidation_once(config_path: &Path) -> Result<String, String> {
     let loaded = ConfigLoader::load_from_path(config_path)
         .map_err(|error| format!("Memory 巩固读取配置失败：{error:?}"))?;
-    let axon_root = runtime_axon_root_path(config_path)?;
-    let dimension = if loaded.config.memory.embedding.enabled {
-        loaded.config.memory.embedding.dimension
-    } else {
-        MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-    };
-    let memory_config = AxonMemoryConfig::from_config_dir(
-        &axon_root,
-        loaded.config.memory.embedding.enabled,
-        dimension,
-    )
-    .map_err(|error| format!("Memory 巩固初始化配置失败：{error:?}"))?;
-    let orchestrator = MemoryOrchestrator::init(memory_config)
-        .map_err(|error| format!("Memory 巩固打开存储失败：{error:?}"))?;
+    let orchestrator = axon_memory_read::init_memory_orchestrator(config_path, &loaded.config)
+        .map_err(|error| format!("Memory 巩固初始化共享运行时失败：{error}"))?;
     let report = MemoryConsolidationRuntime
         .consolidate(&MemoryConsolidationInput {
             orchestrator: &orchestrator,

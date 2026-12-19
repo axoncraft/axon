@@ -25,6 +25,38 @@ mod memory_cli_query_tests;
 mod memory_consistency_cli_tests;
 
 #[test]
+fn memory_consolidation_reuses_shared_orchestrator_after_index_write() {
+    let root = test_root("consolidate-shared-orchestrator");
+    let config_path = write_config(&root, &AxonConfig::default());
+    seed_memory_records(&root);
+
+    // 模拟守护进程内经共享缓存写入：先落一条文本索引，让其 IndexWriter 持住写锁。
+    let loaded = ConfigLoader::load_from_path(&config_path).expect("测试配置应可加载");
+    let shared = axon_memory_read::init_memory_orchestrator(&config_path, &loaded.config)
+        .expect("共享 orchestrator 应可初始化");
+    shared
+        .text_index()
+        .expect("文本索引应可打开")
+        .upsert_document(&MemoryTextDocument {
+            memory_id: MemoryId(99),
+            content_ref: Some("memory-ref:shared-orchestrator".to_owned()),
+            evidence_ref: None,
+            tombstone_ref: None,
+            memory_summary: Some("shared orchestrator warm up".to_owned()),
+        })
+        .expect("共享 orchestrator 应可写入文本索引");
+
+    // 巩固必须复用同一 orchestrator 的写者，不能再新建 IndexWriter 撞写锁。
+    let result =
+        crate::runtime_memory_consolidation::run_memory_consolidation_once(&config_path);
+    assert!(
+        result.is_ok(),
+        "巩固不应因 Tantivy 写锁冲突失败：{result:?}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn memory_consolidate_deduplicates_sqlite_records_without_raw_text() {
     let root = test_root("consolidate");
     let config_path = write_config(&root, &AxonConfig::default());
