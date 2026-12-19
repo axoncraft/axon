@@ -87,7 +87,7 @@ fn call_native_save_image_to_album(bytes: &[u8], name: &str, mime: &str) -> Resu
     use jni::objects::JValue;
 
     let saved = crate::android_tls::with_android_bridge(|env, handles| {
-        let j_bytes = env.new_byte_array(bytes.len() as i32)?;
+        let j_bytes = env.new_byte_array(bytes.len())?;
         let signed: Vec<i8> = bytes.iter().map(|byte| *byte as i8).collect();
         env.set_byte_array_region(&j_bytes, 0, &signed)?;
         let j_name = env.new_string(name)?;
