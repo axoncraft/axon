@@ -81,6 +81,49 @@ impl ResultStore for SqliteRuntimeStore {
             .optional()
             .map_err(storage_error)
     }
+
+    fn latest_results_for_executions(
+        &self,
+        execution_ids: &[ExecutionId],
+    ) -> Result<std::collections::HashMap<ExecutionId, ResultRecord>, ResultStoreError> {
+        const CHUNK: usize = 256;
+        let mut latest = std::collections::HashMap::new();
+        if execution_ids.is_empty() {
+            return Ok(latest);
+        }
+        self.initialize().map_err(storage_error)?;
+        let connection = self.connection().map_err(storage_error)?;
+        for chunk in execution_ids.chunks(CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT result_id,goal_id,execution_id,succeeded,summary,
+                        receipt_refs_json,artifact_refs_json,error_kind,created_at_ms
+                 FROM (
+                    SELECT r.result_id,r.goal_id,r.execution_id,r.succeeded,r.summary,
+                           r.receipt_refs_json,r.artifact_refs_json,r.error_kind,r.created_at_ms,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY r.execution_id
+                               ORDER BY r.created_at_ms DESC, r.result_id ASC
+                           ) AS rn
+                    FROM goal_results AS r
+                    INDEXED BY goal_results_execution
+                    WHERE r.execution_id IN ({placeholders})
+                 ) WHERE rn = 1"
+            );
+            let mut statement = connection.prepare(&sql).map_err(storage_error)?;
+            let rows = statement
+                .query_map(
+                    rusqlite::params_from_iter(chunk.iter().map(ExecutionId::as_str)),
+                    read_result,
+                )
+                .map_err(storage_error)?;
+            for record in rows {
+                let record = record.map_err(storage_error)?;
+                latest.insert(record.execution_id.clone(), record);
+            }
+        }
+        Ok(latest)
+    }
 }
 
 fn read_result(row: &Row<'_>) -> rusqlite::Result<ResultRecord> {

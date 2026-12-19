@@ -122,8 +122,8 @@ pub use sqlite_runtime_store::{
     CONTROL_DATABASE_FILE_NAME, EventBodyTieringPlan, EventBodyTieringReport, EventLogRepackReport,
     SESSION_EVENT_ARCHIVE_SUBDIR, SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES,
     SESSION_EVENT_MISSING_ARCHIVE_TYPE, SqliteRuntimeStore, ThreadTurnFacts, TurnActivity,
-    WalCheckpoint, conclusive_work_items_without_terminal_kind_sql, message_is_transient_busy,
-    pending_write_batches, record_write_batch, reset_write_batches,
+    WalCheckpoint, conclusive_work_items_without_terminal_kind_sql, control_write_generation,
+    message_is_transient_busy, pending_write_batches, record_write_batch, reset_write_batches,
 };
 pub use sqlite_runtime_store::{
     action_repository::ActionRepository, lease_repository::LeaseRepository,

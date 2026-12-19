@@ -43,6 +43,14 @@ pub trait ResultStore: Send + Sync {
         execution_id: &ExecutionId,
     ) -> Result<Option<ResultRecord>, ResultStoreError>;
 
+    /// 批量读取一组 Execution 各自最新的一条 Result；默认实现返回空表，SQLite 实现走单条窗口查询。
+    fn latest_results_for_executions(
+        &self,
+        _execution_ids: &[ExecutionId],
+    ) -> Result<std::collections::HashMap<ExecutionId, ResultRecord>, ResultStoreError> {
+        Ok(std::collections::HashMap::new())
+    }
+
     /// 按作用域确认一批 Result，返回本次首次确认的数量。
     ///
     /// 不存在、属于其他作用域或已确认的 Result 均不会产生副作用；

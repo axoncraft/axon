@@ -185,6 +185,38 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn goal_list_cache_invalidates_on_ledger_write() {
+    use super::LIST_LIMIT;
+    let fixture = fixture();
+    let path = format!("{WORKBENCH_PATH_PREFIX}/goals");
+    let first = fixture
+        .adapter
+        .handle_request("GET", &path, None, &[])
+        .expect("首次列表");
+    let second = fixture
+        .adapter
+        .handle_request("GET", &path, None, &[])
+        .expect("缓存列表");
+    assert_eq!(first.body, second.body, "无写入时缓存应逐字节一致");
+
+    let scope = ScopeRef::workspace("workspace-perf-0").expect("scope");
+    let mut record = goal(GOALS + 1, scope, 9_999);
+    record
+        .transition(GoalStatus::Active, 10_000)
+        .expect("active");
+    fixture.store.create_goal(&record).expect("写入新目标");
+
+    let third = fixture
+        .adapter
+        .handle_request("GET", &path, None, &[])
+        .expect("写入后列表");
+    assert_ne!(first.body, third.body, "写入后缓存必须失效");
+    let body: serde_json::Value = serde_json::from_slice(&third.body).expect("JSON");
+    assert_eq!(body["returned"].as_u64(), Some(LIST_LIMIT as u64));
+    assert_eq!(body["truncated"].as_bool(), Some(true));
+}
+
+#[test]
 #[ignore = "release 构建专用：cargo test --release -- --ignored"]
 fn list_latency_and_body_size_stay_inside_the_contract_budget() {
     let fixture = fixture();
@@ -260,4 +292,95 @@ fn session_check_queries_stay_inside_the_contract_budget() {
         p95 <= SESSION_CHECK_BUDGET_US,
         "P-GB-04 超标：p95={p95}us > {SESSION_CHECK_BUDGET_US}us"
     );
+}
+
+#[test]
+#[ignore = "阶段剖析：cargo test --release -p axon-cli --lib goal_list_stage_profile -- --ignored --nocapture"]
+fn goal_list_stage_profile() {
+    use super::{GoalQueryService, LIST_LIMIT};
+    use axon_domain::{GoalListQuery, GoalQueryScope};
+    use axon_session::ResultStore;
+    use serde_json::json;
+
+    let fixture = fixture();
+    let store = runtime_store(fixture.adapter.axon_root.as_path());
+    let scope_ids: Vec<axon_domain::GoalId> = (0..GOALS)
+        .map(|index| axon_domain::GoalId::new(format!("goal-perf-{index:03}")).expect("id"))
+        .collect();
+    let execution_ids: Vec<axon_domain::ExecutionId> = (0..GOALS)
+        .flat_map(|index| {
+            (0..EXECUTIONS_PER_GOAL).map(move |attempt| {
+                axon_domain::ExecutionId::new(format!("execution-{index:03}-{attempt}"))
+                    .expect("eid")
+            })
+        })
+        .collect();
+    let mut scopes_us = Vec::new();
+    let mut goals_us = Vec::new();
+    let mut executions_us = Vec::new();
+    let mut results_us = Vec::new();
+    let mut cards_us = Vec::new();
+    let mut json_us = Vec::new();
+    for _ in 0..SAMPLES {
+        let t = Instant::now();
+        let (scopes, workspaces) = fixture
+            .adapter
+            .visible_scopes(None)
+            .expect("scopes")
+            .expect("visible");
+        scopes_us.push(t.elapsed().as_micros() as u64);
+        let t = Instant::now();
+        let page = GoalQueryService::new(store.clone())
+            .list(
+                &scopes,
+                &GoalListQuery {
+                    scope: GoalQueryScope::AllVisible,
+                    statuses: Vec::new(),
+                    limit: LIST_LIMIT,
+                    cursor: None,
+                },
+            )
+            .expect("page");
+        goals_us.push(t.elapsed().as_micros() as u64);
+        let t = Instant::now();
+        let latest = store
+            .latest_executions_for_goals(&scope_ids)
+            .expect("latest executions");
+        executions_us.push(t.elapsed().as_micros() as u64);
+        let t = Instant::now();
+        let results = store
+            .latest_results_for_executions(&execution_ids)
+            .expect("latest results");
+        results_us.push(t.elapsed().as_micros() as u64);
+        let t = Instant::now();
+        let cards = fixture
+            .adapter
+            .collect_cards(&page, &workspaces)
+            .expect("cards");
+        cards_us.push(t.elapsed().as_micros() as u64);
+        let t = Instant::now();
+        let body = serde_json::to_vec(&json!({
+            "goals": cards,
+            "returned": cards.len(),
+            "truncated": false,
+        }))
+        .expect("json");
+        json_us.push(t.elapsed().as_micros() as u64);
+        assert!(!body.is_empty() && !latest.is_empty());
+        let _ = results;
+    }
+    let report = |label: &str, values: &mut Vec<u64>| {
+        values.sort_unstable();
+        println!(
+            "STAGE {label} p50={}us p95={}us",
+            values[SAMPLES / 2],
+            values[SAMPLES * 95 / 100 - 1]
+        );
+    };
+    report("visible_scopes", &mut scopes_us);
+    report("list_goals", &mut goals_us);
+    report("latest_executions", &mut executions_us);
+    report("latest_results", &mut results_us);
+    report("collect_cards", &mut cards_us);
+    report("json_serialize", &mut json_us);
 }

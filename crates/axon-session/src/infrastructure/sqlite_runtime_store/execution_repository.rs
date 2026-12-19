@@ -21,7 +21,7 @@ pub(super) use execution_repository_status::{parse_status, status_code};
 const RETRY_BACKOFF_BASE_MS: u64 = 1_000;
 const RETRY_BACKOFF_MAX_EXPONENT: u32 = 6;
 const MAX_EXECUTION_CLAIM_BATCH: u32 = 64;
-const EXECUTION_COLUMNS: &str = "execution_id,goal_id,session_id,attempt,priority,dedupe_key,status,lease_json,retry_at_ms,checkpoint_json,created_at_ms,updated_at_ms,payload_json";
+pub(super) const EXECUTION_COLUMNS: &str = "execution_id,goal_id,session_id,attempt,priority,dedupe_key,status,lease_json,retry_at_ms,checkpoint_json,created_at_ms,updated_at_ms,payload_json";
 
 impl ExecutionStore for SqliteRuntimeStore {
     fn enqueue_execution_trigger(
@@ -327,6 +327,13 @@ impl ExecutionStore for SqliteRuntimeStore {
             .map_err(storage_error)
     }
 
+    fn latest_executions_for_goals(
+        &self,
+        goal_ids: &[GoalId],
+    ) -> Result<std::collections::HashMap<GoalId, ExecutionRecord>, ExecutionStoreError> {
+        super::execution_repository_batch::latest_executions_for_goals(self, goal_ids)
+    }
+
     fn claim_executions(
         &self,
         limit: u32,
@@ -621,11 +628,11 @@ pub(super) fn read_execution(row: &Row<'_>) -> rusqlite::Result<ExecutionRecord>
     })
 }
 
-fn runtime_error(error: impl std::fmt::Display) -> ExecutionStoreError {
+pub(super) fn runtime_error(error: impl std::fmt::Display) -> ExecutionStoreError {
     ExecutionStoreError::Storage(error.to_string())
 }
 
-fn storage_error(error: rusqlite::Error) -> ExecutionStoreError {
+pub(super) fn storage_error(error: rusqlite::Error) -> ExecutionStoreError {
     ExecutionStoreError::Storage(error.to_string())
 }
 

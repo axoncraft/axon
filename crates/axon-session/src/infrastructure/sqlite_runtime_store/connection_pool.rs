@@ -5,7 +5,7 @@
 //! 同一线程嵌套取用会拿到另一条连接，因此不会自死锁；只读池在 WAL 下并行读取，
 //! 写池由进程内可重入单写者门串行化，先把并发写者排成队列而不是争抢 SQLite 写锁。
 
-use super::{RuntimeStoreError, SqliteRuntimeStore, storage};
+use super::{CONTROL_WRITE_GENERATION, RuntimeStoreError, SqliteRuntimeStore, storage};
 use rusqlite::Connection;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -170,10 +170,12 @@ impl ConnectionPool {
             Some(connection) => connection,
             None => self.open()?,
         };
+        let initial_changes = connection.total_changes();
         Ok(PooledConnection {
             pool: self,
             connection: Some(connection),
             _write_gate: gate,
+            initial_changes,
         })
     }
 
@@ -216,6 +218,7 @@ pub(crate) struct PooledConnection<'a> {
     pool: &'a ConnectionPool,
     connection: Option<Connection>,
     _write_gate: Option<WriteGateGuard<'a>>,
+    initial_changes: u64,
 }
 
 impl Deref for PooledConnection<'_> {
@@ -235,6 +238,12 @@ impl DerefMut for PooledConnection<'_> {
 impl Drop for PooledConnection<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
+            if self._write_gate.is_some()
+                && !self.pool.read_only
+                && connection.total_changes() != self.initial_changes
+            {
+                CONTROL_WRITE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
             self.pool.release(connection);
         }
     }

@@ -69,13 +69,17 @@ struct MemoryTextShared {
     reader: Mutex<Option<IndexReader>>,
     reader_dirty: AtomicBool,
     pending_commit: AtomicBool,
-    writer: Mutex<IndexWriter>,
+    /// 写者按需创建：只读打开索引不能占用 `.tantivy-writer.lock`，
+    /// 否则同进程内并存的只读句柄会让修复/重建路径拿不到独占写锁。
+    writer: Mutex<Option<IndexWriter>>,
 }
 
 impl Drop for MemoryTextShared {
     fn drop(&mut self) {
         if self.pending_commit.swap(false, Ordering::AcqRel) {
-            if let Ok(mut writer) = self.writer.lock() {
+            if let Ok(mut slot) = self.writer.lock()
+                && let Some(writer) = slot.as_mut()
+            {
                 let _ = writer.commit();
             }
         }
@@ -115,9 +119,6 @@ impl MemoryTextIndex {
         index
             .tokenizers()
             .register(TOKENIZER_MEMORY_REF, MemoryRefTokenizer);
-        let writer = index
-            .writer(MEMORY_TANTIVY_WRITER_HEAP_BYTES)
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy writer 初始化失败"))?;
         Ok(Self {
             index,
             fields,
@@ -125,7 +126,7 @@ impl MemoryTextIndex {
                 reader: Mutex::new(None),
                 reader_dirty: AtomicBool::new(false),
                 pending_commit: AtomicBool::new(false),
-                writer: Mutex::new(writer),
+                writer: Mutex::new(None),
             }),
         })
     }
@@ -150,7 +151,8 @@ impl MemoryTextIndex {
         for document in &documents {
             validate_document(document)?;
         }
-        let writer = self.writer()?;
+        let mut guard = self.writer()?;
+        let writer = guard.as_mut().expect("Tantivy writer 已初始化");
         for document in documents {
             writer.delete_term(tantivy::Term::from_field_u64(
                 self.fields.memory_id,
@@ -172,7 +174,8 @@ impl MemoryTextIndex {
         if memory_ids.iter().any(|memory_id| memory_id.0 == 0) {
             return Err(AxonError::memory_persistence("Memory Tantivy 删除 ID 无效"));
         }
-        let writer = self.writer()?;
+        let mut guard = self.writer()?;
+        let writer = guard.as_mut().expect("Tantivy writer 已初始化");
         for memory_id in memory_ids {
             writer.delete_term(tantivy::Term::from_field_u64(
                 self.fields.memory_id,
@@ -188,7 +191,8 @@ impl MemoryTextIndex {
         if !self.shared.pending_commit.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        let mut writer = self.writer()?;
+        let mut guard = self.writer()?;
+        let writer = guard.as_mut().expect("Tantivy writer 已初始化");
         writer
             .commit()
             .map_err(|_| AxonError::memory_persistence("Memory Tantivy 索引提交失败"))?;
@@ -298,12 +302,24 @@ impl MemoryTextIndex {
             .expect("Memory Tantivy reader 必须存在"))
     }
 
-    fn writer(&self) -> AxonResult<MutexGuard<'_, IndexWriter>> {
-        Ok(self
+    fn writer(&self) -> AxonResult<MutexGuard<'_, Option<IndexWriter>>> {
+        let mut slot = self
             .shared
             .writer
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(
+                self.index
+                    .writer(MEMORY_TANTIVY_WRITER_HEAP_BYTES)
+                    .map_err(|error| {
+                        AxonError::memory_persistence(format!(
+                            "Memory Tantivy writer 初始化失败: {error:?}"
+                        ))
+                    })?,
+            );
+        }
+        Ok(slot)
     }
 
     fn tantivy_document(&self, document: &MemoryTextDocument) -> TantivyDocument {
@@ -556,5 +572,51 @@ mod tests {
         assert_eq!(hits.first().map(|hit| hit.memory_id), Some(MemoryId(42)));
         drop(index);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 只读打开索引不能占用 Tantivy 独占写锁；同目录并存多个句柄时，
+    /// 后打开者必须仍能按需创建 writer 并写入，防止 CLI 双 orchestrator 死锁。
+    #[test]
+    fn readonly_open_does_not_block_another_writer() {
+        let root = axon_test_support::test_temp_root().join(format!(
+            "axon-memory-lazy-writer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let config = MemoryConfig::from_config_dir(
+            &root,
+            false,
+            crate::MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION,
+        )
+        .unwrap();
+        let first = MemoryTextIndex::open(&config).unwrap();
+        let second = MemoryTextIndex::open(&config).unwrap();
+
+        first
+            .upsert_document(&MemoryTextDocument {
+                memory_id: MemoryId(42),
+                content_ref: Some("memory-ref:lazy-writer-first".to_owned()),
+                evidence_ref: None,
+                tombstone_ref: None,
+                memory_summary: Some("Rust 文件必须使用 UTF-8 无 BOM".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(first.search("Rust UTF-8", 4).unwrap().len(), 1);
+        drop(first);
+
+        second
+            .upsert_document(&MemoryTextDocument {
+                memory_id: MemoryId(43),
+                content_ref: Some("memory-ref:lazy-writer-second".to_owned()),
+                evidence_ref: None,
+                tombstone_ref: None,
+                memory_summary: Some("Rust 文件必须使用 UTF-8 无 BOM".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(second.search("Rust UTF-8", 4).unwrap().len(), 2);
     }
 }

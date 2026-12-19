@@ -1,5 +1,7 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -7,10 +9,20 @@ use axon_crypto::sha256_hex_prefix;
 use axon_domain::{CronJob, CronJobStatus, CronRunRecord};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
+#[path = "repository_cache.rs"]
+mod cache;
+#[path = "repository_pool.rs"]
+mod pool;
+
+use pool::{
+    CRON_POOL, CronPooledConnection, configure_connection, created_at, is_cron_initialized,
+    mark_cron_initialized,
+};
+
 const CRON_RUNTIME_DIR: &str = "cron";
 const CRON_DATABASE_FILE: &str = "cron.sqlite3";
 const CRON_DATABASE_SCHEMA_VERSION: i64 = 3;
-const CRON_BUSY_TIMEOUT_MS: u64 = 5_000;
+pub(super) const CRON_BUSY_TIMEOUT_MS: u64 = 5_000;
 const CRON_CLAIM_LEASE_MS: u64 = 120_000;
 const CRON_HISTORY_VACUUM_PAGE_BATCH: u32 = 256;
 /// `PRAGMA auto_vacuum` 的 INCREMENTAL 取值：增量回收只在这个模式下生效。
@@ -105,26 +117,16 @@ impl CronRepository {
     }
 
     pub(crate) fn jobs(&self, include_removed: bool) -> Result<Vec<CronJob>, String> {
-        let connection = self.connection()?;
-        let sql = if include_removed {
-            "SELECT payload_json FROM cron_jobs ORDER BY created_at_ms, job_id"
-        } else {
-            "SELECT payload_json FROM cron_jobs WHERE status <> ?1 ORDER BY created_at_ms, job_id"
-        };
-        let mut statement = connection
-            .prepare(sql)
-            .map_err(db_error("读取 cron jobs"))?;
-        let rows = if include_removed {
-            statement.query_map([], decode_job_row)
-        } else {
-            statement.query_map([CronJobStatus::Removed.as_str()], decode_job_row)
+        if !include_removed && let Some(cached) = self.cached_active_jobs() {
+            return Ok(cached);
         }
-        .map_err(db_error("查询 cron jobs"))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db_error("解析 cron jobs"))
+        self.jobs_uncached(include_removed)
     }
 
     pub(crate) fn find_job(&self, job_id: &str) -> Result<Option<CronJob>, String> {
+        if let Some(cached) = self.cached_active_jobs() {
+            return Ok(cached.into_iter().find(|job| job.job_id == job_id));
+        }
         let connection = self.connection()?;
         connection
             .query_row(
@@ -299,7 +301,8 @@ impl CronRepository {
 
     #[cfg(test)]
     pub(crate) fn append_run(&self, run: &CronRunRecord) -> Result<(), String> {
-        insert_run(&self.connection()?, run)
+        let connection = self.connection()?;
+        insert_run(&connection, run)
     }
 
     pub(crate) fn cleanup_history(&self, cutoff_ms: u64) -> Result<(usize, usize), String> {
@@ -384,8 +387,49 @@ impl CronRepository {
         Ok(changed == 1)
     }
 
-    pub(super) fn connection(&self) -> Result<Connection, String> {
-        let mut connection = Connection::open(&self.path).map_err(db_error("打开 cron SQLite"))?;
+    pub(super) fn connection(&self) -> Result<CronPooledConnection, String> {
+        let created = created_at(&self.path);
+        let pool = CRON_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+        let reusable = created.and_then(|created| {
+            pool.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut(&self.path)
+                .and_then(|slots| {
+                    slots
+                        .iter()
+                        .position(|(stored, _)| *stored == created)
+                        .map(|index| slots.swap_remove(index).1)
+                })
+        });
+        let connection = match reusable {
+            Some(connection) => connection,
+            None => {
+                let mut connection =
+                    Connection::open(&self.path).map_err(db_error("打开 cron SQLite"))?;
+                connection
+                    .busy_timeout(Duration::from_millis(CRON_BUSY_TIMEOUT_MS))
+                    .map_err(db_error("配置 cron SQLite busy timeout"))?;
+                if !is_cron_initialized(&self.path, created) {
+                    // WAL、auto_vacuum 与建表只做一次；随后每个连接只需连接级 PRAGMA。
+                    self.initialize_connection(&mut connection)?;
+                    mark_cron_initialized(&self.path, created);
+                }
+                configure_connection(&connection)?;
+                connection
+            }
+        };
+        let initial_changes = connection.total_changes();
+        Ok(CronPooledConnection {
+            path: self.path.clone(),
+            created,
+            inner: Some(connection),
+            initial_changes,
+        })
+    }
+}
+
+impl CronRepository {
+    fn initialize_connection(&self, connection: &mut Connection) -> Result<(), String> {
         connection
             .busy_timeout(Duration::from_millis(CRON_BUSY_TIMEOUT_MS))
             .map_err(db_error("配置 cron SQLite busy timeout"))?;
@@ -417,7 +461,7 @@ impl CronRepository {
         // 版本不匹配时只做「补齐 + 搬迁重建」，绝不清理业务表：这里曾经是整表 DROP
         // 重建，一次版本号变更就会清空全部定时任务与运行历史。
         if schema_version != CRON_DATABASE_SCHEMA_VERSION {
-            schema::align_schema(&mut connection, CRON_DATABASE_SCHEMA_VERSION)?;
+            schema::align_schema(connection, CRON_DATABASE_SCHEMA_VERSION)?;
         }
         connection
             .execute_batch(
@@ -463,7 +507,7 @@ impl CronRepository {
                 )
                 .map_err(db_error("补齐 Cron 在途观察者令牌列"))?;
         }
-        Ok(connection)
+        Ok(())
     }
 
     /// 读任务创建时绑定的 cron 会话标识；从未绑定过时返回 `None`。

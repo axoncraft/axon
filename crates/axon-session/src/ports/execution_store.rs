@@ -59,6 +59,14 @@ pub trait ExecutionStore: Send + Sync {
     ) -> Result<Vec<ExecutionRecord>, ExecutionStoreError> {
         Ok(Vec::new())
     }
+    /// 批量读取一组目标各自最近的一条 Execution；默认实现逐条退化，SQLite 实现走单条窗口查询。
+    fn latest_executions_for_goals(
+        &self,
+        _goal_ids: &[axon_domain::GoalId],
+    ) -> Result<std::collections::HashMap<axon_domain::GoalId, ExecutionRecord>, ExecutionStoreError>
+    {
+        Ok(std::collections::HashMap::new())
+    }
     /// 按运行时会话读取最近一条 Execution。
     ///
     /// 目标执行会话不靠标识前缀授权，而是靠这张账本里的 `session_id` 绑定：

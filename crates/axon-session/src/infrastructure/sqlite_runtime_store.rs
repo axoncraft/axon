@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ mod event_body_tiering;
 mod event_log_repository;
 #[path = "sqlite_runtime_store/execution_repository.rs"]
 mod execution_repository;
+#[path = "sqlite_runtime_store/execution_repository_batch.rs"]
+mod execution_repository_batch;
 #[path = "sqlite_runtime_store/failure_repository.rs"]
 mod failure_repository;
 #[path = "sqlite_runtime_store/goal_commit_repository.rs"]
@@ -134,6 +136,15 @@ pub use work_item_settlement::conclusive_work_items_without_terminal_kind_sql;
 
 /// 控制面库文件名：会话、队列、目标、调度、游标、账本。
 pub const CONTROL_DATABASE_FILE_NAME: &str = "control.sqlite3";
+
+/// 进程内控制面写入代数：每次通过写池提交变更都会递增，供只读投影缓存做零延迟精确失效。
+pub static CONTROL_WRITE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// 读取当前控制面写入代数。
+#[must_use]
+pub fn control_write_generation() -> u64 {
+    CONTROL_WRITE_GENERATION.load(Ordering::Acquire)
+}
 /// 待消费队列库文件名：Agent 消息、continuation、通知、用户提问、客户端在线。
 const OUTBOX_DATABASE_FILE_NAME: &str = "outbox.sqlite3";
 /// 会话事件日志根目录名。

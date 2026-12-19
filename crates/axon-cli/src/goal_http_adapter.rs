@@ -7,18 +7,26 @@
 //! 可见范围由服务端决定，不接受客户端传入任意作用域：固定为全局作用域加
 //! Workspace 注册表里的全部工作区。
 
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::Instant,
+};
 
 use axon_daemon::GatewayHttpResponse;
 use axon_daemon::GatewayHttpRouteHandler;
 use axon_daemon::infrastructure::gateway_bridge::normalize_workspace_root;
 use axon_daemon::infrastructure::goal_trace::{GOAL_LIST_FIELD, GoalTrace};
 use axon_domain::{
-    ExecutionRecord, GoalDetailQuery, GoalId, GoalListQuery, GoalQueryScope, GoalRecord, ScopeRef,
+    ExecutionId, ExecutionRecord, GoalDetailQuery, GoalId, GoalListQuery, GoalQueryScope,
+    GoalRecord, ScopeRef,
 };
 use axon_session::{
-    ExecutionStore, GoalPage, GoalQueryService, InteractionQueryStore, ResultStore, RuntimeStore,
-    SqliteRuntimeStore, WorkspaceRecord, WorkspaceStore,
+    AXON_RUNTIME_DATA_DIR, CONTROL_DATABASE_FILE_NAME, ExecutionStore, GoalPage, GoalQueryService,
+    InteractionQueryStore, ResultStore, RuntimeStore, SqliteRuntimeStore, WorkspaceRecord,
+    WorkspaceStore, control_write_generation,
 };
 use serde_json::json;
 
@@ -48,6 +56,77 @@ const WORKSPACE_MESSAGE: &str = "workspaceId 不是合法的 Workspace 标识";
 
 /// 可见作用域集合，以及这些作用域对应的工作区记录。
 type VisibleScopes = (Vec<ScopeRef>, Vec<WorkspaceRecord>);
+
+/// 目标看板读取缓存：进程内写入由 `control_write_generation` 原子代数即时失效；
+/// 外部进程写入由一条**只观察、绝不写入**的连接读 `PRAGMA data_version` 兜底（10ms 节流），
+/// 既保证命中路径无数据库访问，也把跨进程陈旧窗口压到 10ms。
+struct GoalListCacheState {
+    observer: rusqlite::Connection,
+    created: Option<std::time::SystemTime>,
+    data_version: i64,
+    generation: u64,
+    last_external_check: Instant,
+    responses: HashMap<Option<String>, GatewayHttpResponse>,
+}
+
+static GOAL_LIST_CACHE: LazyLock<Mutex<HashMap<PathBuf, GoalListCacheState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const GOAL_EXTERNAL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn goal_cache_path(axon_root: &Path) -> PathBuf {
+    axon_root
+        .join(AXON_RUNTIME_DATA_DIR)
+        .join(CONTROL_DATABASE_FILE_NAME)
+}
+
+fn goal_cache_version(
+    states: &mut HashMap<PathBuf, GoalListCacheState>,
+    db_path: &Path,
+    generation: u64,
+    force: bool,
+) -> Option<i64> {
+    let state = match states.entry(db_path.to_path_buf()) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let observer = rusqlite::Connection::open(db_path).ok()?;
+            let _ = observer.busy_timeout(std::time::Duration::from_secs(5));
+            entry.insert(GoalListCacheState {
+                observer,
+                created: fs::metadata(db_path)
+                    .and_then(|metadata| metadata.created())
+                    .ok(),
+                data_version: -1,
+                generation: u64::MAX,
+                last_external_check: Instant::now()
+                    .checked_sub(GOAL_EXTERNAL_CHECK_INTERVAL)
+                    .unwrap_or_else(Instant::now),
+                responses: HashMap::new(),
+            })
+        }
+    };
+    if state.generation != generation {
+        state.generation = generation;
+        state.responses.clear();
+    }
+    if !force && state.last_external_check.elapsed() < GOAL_EXTERNAL_CHECK_INTERVAL {
+        return Some(state.data_version);
+    }
+    let created = fs::metadata(db_path)
+        .and_then(|metadata| metadata.created())
+        .ok();
+    let version = state
+        .observer
+        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+        .ok()?;
+    state.last_external_check = Instant::now();
+    if state.created != created || state.data_version != version {
+        state.created = created;
+        state.data_version = version;
+        state.responses.clear();
+    }
+    Some(version)
+}
 
 /// 目标看板 HTTP 适配器。
 pub(crate) struct GoalHttpAdapter {
@@ -99,9 +178,41 @@ impl GoalHttpAdapter {
     /// 列表载荷。
     fn list(&self, query: Option<&str>) -> GatewayHttpResponse {
         let trace = GoalTrace::start(GOAL_LIST_FIELD);
-        let response = self.list_inner(query);
+        let response = self.cached_list(query);
         if let Some(trace) = trace {
             trace.finish(response.status.to_string().as_str());
+        }
+        response
+    }
+
+    fn cached_list(&self, query: Option<&str>) -> GatewayHttpResponse {
+        let db_path = goal_cache_path(&self.axon_root);
+        let key = query.map(ToOwned::to_owned);
+        let generation = control_write_generation();
+        let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if goal_cache_version(&mut states, &db_path, generation, false).is_none() {
+            return self.list_inner(query);
+        }
+        if let Some(hit) = states
+            .get(&db_path)
+            .and_then(|state| state.responses.get(&key))
+        {
+            return hit.clone();
+        }
+        drop(states);
+        let response = self.list_inner(query);
+        if response.status == 200 {
+            let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = control_write_generation();
+            if goal_cache_version(&mut states, &db_path, generation, true).is_some() {
+                if let Some(state) = states.get_mut(&db_path) {
+                    state.generation = generation;
+                    if state.responses.len() >= 32 {
+                        state.responses.clear();
+                    }
+                    state.responses.insert(key, response.clone());
+                }
+            }
         }
         response
     }
@@ -166,24 +277,25 @@ impl GoalHttpAdapter {
         workspaces: &[WorkspaceRecord],
     ) -> Result<Vec<GoalCardView>, String> {
         let store = runtime_store(&self.axon_root);
-        // 两次循环：先取每条目标的事实，再一次性取「执行会话 → 执行子会话」映射。
-        // 批量查一次即可覆盖整页，查询数因此与目标条数无关。
+        // 整页只做两次批量查询（最近执行 + 对应结果），加一次逐字稿会话判定，
+        // 查询数与目标条数解耦，消除按目标逐条查库。
+        let goal_ids: Vec<GoalId> = page.goals.iter().map(|goal| goal.goal_id.clone()).collect();
+        let latest_executions = store
+            .latest_executions_for_goals(&goal_ids)
+            .map_err(|error| format!("读取目标执行失败：{error}"))?;
+        let execution_ids: Vec<ExecutionId> = latest_executions
+            .values()
+            .map(|execution| execution.execution_id.clone())
+            .collect();
+        let latest_results = store
+            .latest_results_for_executions(&execution_ids)
+            .map_err(|error| format!("读取执行结果失败：{error}"))?;
         let mut facts = Vec::with_capacity(page.goals.len());
         for goal in &page.goals {
-            let latest_execution = store
-                .list_executions_for_goal(&goal.goal_id, 1)
-                .map_err(|error| format!("读取目标执行失败：{error}"))?
-                .into_iter()
-                .next();
+            let latest_execution = latest_executions.get(&goal.goal_id).cloned();
             let latest_result = latest_execution
                 .as_ref()
-                .map(|execution| {
-                    store
-                        .result_for_execution(&execution.execution_id)
-                        .map_err(|error| format!("读取执行结果失败：{error}"))
-                })
-                .transpose()?
-                .flatten();
+                .and_then(|execution| latest_results.get(&execution.execution_id).cloned());
             facts.push((goal, latest_execution, latest_result));
         }
         let roots: Vec<axon_domain::DaemonSessionId> = facts

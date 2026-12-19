@@ -45,9 +45,9 @@ pub use infrastructure::{
     SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES, SESSION_EVENT_MISSING_ARCHIVE_TYPE,
     SessionFactsSnapshot, SessionJobFact, SessionPlanFact, SessionPlanStepFact, SqliteRuntimeStore,
     ThreadTurnFacts, TurnActivity, WalCheckpoint, body_archive_path, body_archive_ref,
-    conclusive_work_items_without_terminal_kind_sql, message_is_transient_busy,
-    pending_write_batches, plan_fact_of, read_body_archive, record_write_batch,
-    reset_write_batches,
+    conclusive_work_items_without_terminal_kind_sql, control_write_generation,
+    message_is_transient_busy, pending_write_batches, plan_fact_of, read_body_archive,
+    record_write_batch, reset_write_batches,
 };
 pub use ports::ExecutionSettlement;
 pub use ports::ThreadActivationSnapshot;
