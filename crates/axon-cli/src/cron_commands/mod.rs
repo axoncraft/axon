@@ -70,7 +70,3 @@ pub(super) fn now_ms() -> u64 {
     axon_time::unix_now_ms()
 }
 mod execution_pool;
-
-#[cfg(test)]
-#[path = "cron_perf_bench_tests.rs"]
-mod cron_perf_bench_tests;

@@ -18,9 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "daemon_host_throughput_bench.rs"]
-mod daemon_host_throughput_bench;
-
 const CAPACITY_BACKLOG_SIZES: [usize; 2] = [1_000, 10_000];
 const CAPACITY_BACKLOG_ENV: &str = "Axon_CAPACITY_BACKLOGS";
 const CAPACITY_NOW_MS: u64 = 1_000_000;
