@@ -156,7 +156,7 @@ impl ContextAssemblerRuntime {
             fragment_builder.build_fragments(&crate::context::FragmentBuilderConfig {
                 context_snapshot: &snapshot,
                 prompt_context: &payload_input.prompt_context,
-                runtime_constraints: input.runtime_constraints.as_deref(),
+                runtime_constraints: payload_input.runtime_constraints.as_deref(),
                 user_prompt: Some(&payload_input.user_prompt),
                 document_symbol_provider: None,
             });
@@ -167,12 +167,148 @@ impl ContextAssemblerRuntime {
             fragments.push(Box::new(clock_fragment));
         }
 
-        let payload = AgentModelPayloadRuntime.build_with_fragments(&payload_input, fragments)?;
+        let mut payload =
+            AgentModelPayloadRuntime.build_with_fragments_owned(payload_input, fragments)?;
+        dedupe_injected_context(&mut payload);
 
         Ok(ContextAssemblyResult {
             payload,
             snapshot,
             repo_structure,
         })
+    }
+}
+
+const CLOCK_CONTEXT_MARKER: &str = "<clock-context>";
+
+/// 跨轮注入块内容级去重：与历史里最后一份同标记块逐字节一致的动态上下文不再重复注入，
+/// 只保留每轮刷新的 `<clock-context>`。这一步下沉到统一装配器，确保所有调用方
+/// （主 turn、子代理、压测与桌面端）共享同一份低冗余、可缓存前缀的载荷。
+fn dedupe_injected_context(payload: &mut AgentModelPayload) {
+    let injected_count = payload.injected_context_messages.len();
+    if injected_count == 0 {
+        return;
+    }
+    let Some(injected_end) = payload.messages.len().checked_sub(1) else {
+        return;
+    };
+    let Some(injected_start) = injected_end.checked_sub(injected_count) else {
+        return;
+    };
+    if injected_start == 0
+        || payload.messages[injected_start..injected_end] != payload.injected_context_messages[..]
+    {
+        return;
+    }
+
+    let prefix = &payload.messages[..injected_start];
+    let kept = payload
+        .injected_context_messages
+        .iter()
+        .filter(|message| {
+            context_block_marker(&message.content) == CLOCK_CONTEXT_MARKER
+                || !context_block_matches(
+                    prefix,
+                    context_block_marker(&message.content),
+                    &message.content,
+                )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if kept.len() == injected_count {
+        return;
+    }
+    payload.injected_context_messages = kept.clone();
+    payload.messages.splice(injected_start..injected_end, kept);
+}
+
+fn context_block_marker(content: &str) -> &str {
+    let trimmed = content.trim_start();
+    if trimmed.starts_with(crate::WORKSPACE_INSTRUCTIONS_START_MARKER) {
+        return crate::WORKSPACE_INSTRUCTIONS_START_MARKER;
+    }
+    trimmed.split('\n').next().unwrap_or_default().trim()
+}
+
+fn context_block_matches(
+    history: &[crate::AgentModelMessage],
+    marker: &str,
+    candidate: &str,
+) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    history
+        .iter()
+        .rev()
+        .find(|message| is_context_dedupe_candidate(message) && message.content.contains(marker))
+        .is_some_and(|message| message.content.trim() == candidate.trim())
+}
+
+fn is_context_dedupe_candidate(message: &crate::AgentModelMessage) -> bool {
+    message.kind == crate::AgentModelMessageKind::InjectedContext
+        || (matches!(message.role.as_str(), "developer" | "system")
+            && message.source == crate::AgentModelMessageSource::Context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn injected(content: &str) -> crate::AgentModelMessage {
+        crate::AgentModelMessage::injected_context("developer", content)
+    }
+
+    fn payload(
+        history: Vec<crate::AgentModelMessage>,
+        injected: Vec<crate::AgentModelMessage>,
+    ) -> AgentModelPayload {
+        let mut messages = history;
+        messages.extend(injected.iter().cloned());
+        messages.push(crate::AgentModelMessage::text("user", "本轮提问"));
+        AgentModelPayload {
+            messages,
+            model_tools: Vec::new(),
+            context_section_count: 0,
+            agent_pane_included: true,
+            injected_context_messages: injected,
+        }
+    }
+
+    #[test]
+    fn dedupe_keeps_information_in_history_and_always_keeps_clock() {
+        let snapshot = "<agent-context-snapshot>\ngit=master dirty\n</agent-context-snapshot>";
+        let clock = "<clock-context>\n2026-12-19T12:00:00+08:00\n</clock-context>";
+        let mut payload = payload(
+            vec![
+                injected(snapshot),
+                crate::AgentModelMessage::text("user", "上一轮"),
+            ],
+            vec![injected(snapshot), injected(clock)],
+        );
+        dedupe_injected_context(&mut payload);
+        assert_eq!(payload.injected_context_messages, vec![injected(clock)]);
+        assert!(
+            payload.messages.iter().any(|m| m.content == snapshot),
+            "重复块仍完整保留在 provider 可见历史里，不能失忆"
+        );
+        assert!(payload.messages.iter().any(|m| m.content == clock));
+    }
+
+    #[test]
+    fn dedupe_reinjects_when_context_changes_or_history_compacted() {
+        let old = "<agent-context-snapshot>\ngit=master clean\n</agent-context-snapshot>";
+        let new = "<agent-context-snapshot>\ngit=master dirty\n</agent-context-snapshot>";
+        let mut changed = payload(vec![injected(old)], vec![injected(new)]);
+        dedupe_injected_context(&mut changed);
+        assert_eq!(changed.injected_context_messages, vec![injected(new)]);
+
+        let mut compacted = payload(Vec::new(), vec![injected(new)]);
+        dedupe_injected_context(&mut compacted);
+        assert_eq!(
+            compacted.injected_context_messages,
+            vec![injected(new)],
+            "历史被压缩后不得依赖历史块而跳过注入"
+        );
     }
 }

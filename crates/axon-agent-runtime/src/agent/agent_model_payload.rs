@@ -211,6 +211,15 @@ impl AgentModelPayloadRuntime {
         input: &AgentModelPayloadInput,
         additional_fragments: Vec<Box<dyn axon_context_fragments::PromptFragment>>,
     ) -> AxonResult<AgentModelPayload> {
+        self.build_with_fragments_owned(input.clone(), additional_fragments)
+    }
+
+    /// 消费输入并直接移动稳定前缀、历史与注入块构造 payload，省去每轮全量深拷贝。
+    pub fn build_with_fragments_owned(
+        &self,
+        input: AgentModelPayloadInput,
+        additional_fragments: Vec<Box<dyn axon_context_fragments::PromptFragment>>,
+    ) -> AxonResult<AgentModelPayload> {
         let user_prompt = input.user_prompt.trim();
         if user_prompt.is_empty() {
             return Err(AxonError::EmptyInput);
@@ -241,18 +250,19 @@ impl AgentModelPayloadRuntime {
         let mut pipeline = PromptFragmentPipeline::new();
         pipeline.extend_fragments(fragments);
 
-        let mut dynamic_context_messages = input.dynamic_context_messages.clone();
+        let mut dynamic_context_messages = input.dynamic_context_messages;
         for message in &mut dynamic_context_messages {
             message.cache_excluded = true;
         }
         let mut injected_context_messages = dynamic_context_messages;
         injected_context_messages.extend(pipeline.into_messages());
 
-        let mut messages = input.stable_prefix.messages.clone();
-        messages.extend(input.stable_context_messages.clone());
-        messages.extend(input.workspace_stable_messages.clone());
-        messages.extend(input.history_messages.clone());
-        messages.extend(injected_context_messages.iter().cloned());
+        let mut messages = input.stable_prefix.messages;
+        messages.extend(input.stable_context_messages);
+        messages.extend(input.workspace_stable_messages);
+        messages.extend(input.history_messages);
+        let injected_tail = injected_context_messages.clone();
+        messages.extend(injected_context_messages);
 
         messages.push(AgentModelMessage::text("user", user_prompt));
 
@@ -261,7 +271,7 @@ impl AgentModelPayloadRuntime {
             model_tools,
             context_section_count,
             agent_pane_included: true,
-            injected_context_messages,
+            injected_context_messages: injected_tail,
         })
     }
 }
@@ -282,15 +292,25 @@ fn prompt_control_fragments(
     fragments
 }
 
+/// 内置工具全表进程内只读缓存：工具注册表与 JSON schema 在启动时不变，
+/// 每轮重建会让上下文装配反复支付注册与序列化成本，并给缓存前缀埋下漂移风险。
+static BUILTIN_MODEL_TOOLS: std::sync::OnceLock<Vec<ModelToolDefinition>> =
+    std::sync::OnceLock::new();
+
 /// 内置工具全表（未按身份裁剪）。
 ///
 /// 主 turn 专属能力（计划、Goal、委派、提问）**不得**出现在子代理可见的工具表里，
 /// 但裁剪点必须是唯一的：子代理执行器按 `MAIN_TURN_ONLY_TOOL_QUALIFIED_NAMES`
 /// 一次性收敛，保证所有子代理拿到逐字节相同的 `tools` 字段，彼此之间可共享前缀缓存。
 fn builtin_model_tools() -> AxonResult<Vec<ModelToolDefinition>> {
+    if let Some(tools) = BUILTIN_MODEL_TOOLS.get() {
+        return Ok(tools.clone());
+    }
     let mut registry = ToolRegistry::new();
     AgentToolRegistryRuntime::register_builtin_tools(&mut registry)?;
-    Ok(registry.model_tools())
+    let tools = registry.model_tools();
+    let _ = BUILTIN_MODEL_TOOLS.set(tools.clone());
+    Ok(tools)
 }
 
 /// 将 Memory 命中投影为 provider 可见的模型约束。
