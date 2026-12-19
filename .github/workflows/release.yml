@@ -204,7 +204,24 @@ jobs:
         run: |
           # 直接跑发布产物：cargo run 会为 debug profile 全量重编译（实测白花 16-24 分钟/架构），
           # 且验的不是真正要发布的二进制。
-          BIN="target/${{ matrix.target }}/release/axon"
+          # 交叉编译腿（如 Intel runner 出 aarch64 产物）物理上无法执行目标架构二进制，
+          # 仅在产物架构与 runner 架构一致时做 smoke；跨架构由同架构腿覆盖。
+          TARGET="${{ matrix.target }}"
+          HOST_ARCH="$(uname -m)"
+          case "${HOST_ARCH}" in
+            arm64|aarch64) HOST_ARCH="arm64" ;;
+            x86_64|amd64)  HOST_ARCH="x86_64" ;;
+          esac
+          case "${TARGET}" in
+            aarch64-*) WANT_ARCH="arm64" ;;
+            x86_64-*)  WANT_ARCH="x86_64" ;;
+            *)         WANT_ARCH="${HOST_ARCH}" ;;
+          esac
+          if [ "${HOST_ARCH}" != "${WANT_ARCH}" ]; then
+            echo "跳过跨架构 CLI doctor smoke：target=${TARGET} 需要 ${WANT_ARCH}，runner 为 $(uname -m)"
+            exit 0
+          fi
+          BIN="target/${TARGET}/release/axon"
           if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
           "${BIN}" doctor --check provider
 
