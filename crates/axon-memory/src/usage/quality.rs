@@ -1,13 +1,9 @@
 //! Personal Memory 运行时质量观测。
 
-use std::time::Duration;
-
 use axon_domain::{AxonError, AxonResult};
 use rusqlite::{Connection, params};
 
 use crate::MemoryConfig;
-
-const MEMORY_RUNTIME_QUALITY_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// 单个主代理 turn 的幂等质量观测。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,19 +57,13 @@ pub struct MemoryRuntimeQualityReport {
 
 /// Personal Memory 运行时质量 store。
 pub struct MemoryRuntimeQualityStore {
-    connection: Connection,
+    connection: crate::store::store_schema::PooledConnection,
 }
 
 impl MemoryRuntimeQualityStore {
     /// 打开质量 store。
     pub fn open(config: &MemoryConfig) -> AxonResult<Self> {
-        let connection = Connection::open(&config.db_path)
-            .map_err(|_| AxonError::memory_persistence("无法打开 Memory 质量数据库"))?;
-        connection
-            .busy_timeout(Duration::from_millis(
-                MEMORY_RUNTIME_QUALITY_BUSY_TIMEOUT_MS,
-            ))
-            .map_err(|_| AxonError::memory_persistence("Memory 质量 busy timeout 配置失败"))?;
+        let connection = crate::store::store_schema::open_connection(&config.db_path)?;
         Ok(Self { connection })
     }
 

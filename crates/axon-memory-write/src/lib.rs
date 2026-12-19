@@ -363,7 +363,17 @@ fn write_vector_index(
     let (Some(embedding), Some(vector_id)) = (embedding, vector_id) else {
         return false;
     };
-    let documents = vector_flush_documents(orchestrator, vector_id, embedding);
+    // 共享索引已含该 vector_id 时，直接增量写入这一条；
+    // 仅在索引尚未包含它（如进程重启后镜像落后）时才回读 SQLite 投影做批量补齐。
+    let documents = match orchestrator.vector_index() {
+        Ok(Some(index)) if index.contains_vector_id(vector_id).unwrap_or(false) => {
+            vec![MemoryVectorDocument {
+                vector_id,
+                embedding,
+            }]
+        }
+        _ => vector_flush_documents(orchestrator, vector_id, embedding),
+    };
     match orchestrator.vector_index() {
         Ok(Some(vector_index)) => vector_index.upsert_vectors(documents).is_ok(),
         _ => false,

@@ -1,10 +1,10 @@
 //! Memory embedding 向量投影权威 store。
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use axon_crypto::Sha256Hex;
 use axon_domain::{AxonError, AxonResult, MemoryId};
-use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
+use rusqlite::{OptionalExtension as _, params, params_from_iter};
 
 use crate::MemoryConfig;
 
@@ -13,8 +13,6 @@ pub const MEMORY_VECTOR_PROJECTION_SCHEMA_VERSION: i64 = 2;
 /// 向量投影在共享 schema 版本表中的组件名。
 const MEMORY_VECTOR_PROJECTION_COMPONENT: &str = "memory_vector_projections";
 const MEMORY_VECTOR_PROJECTION_QUERY_BATCH_SIZE: usize = 256;
-const MEMORY_VECTOR_PROJECTION_BUSY_TIMEOUT_MS: u64 = 5_000;
-
 /// 可从 SQLite 权威重建物理向量索引的 embedding 投影。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryVectorProjection {
@@ -36,7 +34,7 @@ pub struct MemoryVectorProjection {
 
 /// Memory 向量投影 store。
 pub struct MemoryVectorProjectionStore {
-    connection: Connection,
+    connection: crate::store::store_schema::PooledConnection,
     dimension: usize,
 }
 
@@ -310,15 +308,8 @@ pub fn memory_embedding_hash(embedding: &[f32]) -> String {
     hasher.finalize_tagged_hex()
 }
 
-fn open_connection(path: &Path) -> AxonResult<Connection> {
-    let connection = Connection::open(path)
-        .map_err(|_| AxonError::memory_persistence("无法打开 Memory 向量投影数据库"))?;
-    connection
-        .busy_timeout(Duration::from_millis(
-            MEMORY_VECTOR_PROJECTION_BUSY_TIMEOUT_MS,
-        ))
-        .map_err(|_| AxonError::memory_persistence("Memory 向量投影 busy timeout 配置失败"))?;
-    Ok(connection)
+fn open_connection(path: &Path) -> AxonResult<crate::store::store_schema::PooledConnection> {
+    crate::store::store_schema::open_connection(path)
 }
 
 fn validate_projection(projection: &MemoryVectorProjection, dimension: usize) -> AxonResult<()> {

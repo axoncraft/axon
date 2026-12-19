@@ -1,9 +1,7 @@
 //! Memory read usage telemetry。
 
-use std::time::Duration;
-
 use axon_domain::{AxonError, AxonResult, MemoryId};
-use rusqlite::{Connection, params};
+use rusqlite::params;
 
 use crate::MemoryConfig;
 
@@ -15,7 +13,6 @@ pub const MEMORY_USAGE_KIND_INJECTED: &str = "injected";
 pub const MEMORY_USAGE_KIND_CITED: &str = "cited";
 /// stale 命中信号。
 pub const MEMORY_USAGE_KIND_STALE: &str = "stale";
-const MEMORY_USAGE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// Memory usage 类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,17 +40,13 @@ pub struct MemoryUsageEvent {
 
 /// Memory usage store。
 pub struct MemoryUsageStore {
-    connection: Connection,
+    connection: crate::store::store_schema::PooledConnection,
 }
 
 impl MemoryUsageStore {
     /// 打开 usage store。
     pub fn open(config: &MemoryConfig) -> AxonResult<Self> {
-        let connection = Connection::open(&config.db_path)
-            .map_err(|_| AxonError::memory_persistence("无法打开 Memory usage 数据库"))?;
-        connection
-            .busy_timeout(Duration::from_millis(MEMORY_USAGE_BUSY_TIMEOUT_MS))
-            .map_err(|_| AxonError::memory_persistence("Memory usage busy timeout 配置失败"))?;
+        let connection = crate::store::store_schema::open_connection(&config.db_path)?;
         Ok(Self { connection })
     }
 

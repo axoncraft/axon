@@ -1,9 +1,9 @@
 //! Memory Phase1/Phase2 pipeline 状态表。
 
-use std::time::Duration;
-
 use axon_domain::{AxonError, AxonResult};
-use rusqlite::{Connection, OptionalExtension as _, params};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::{OptionalExtension as _, params};
 
 use crate::MemoryConfig;
 
@@ -13,7 +13,6 @@ pub const MEMORY_PIPELINE_KIND_PHASE1: &str = "phase1";
 pub const MEMORY_PIPELINE_KIND_PHASE2: &str = "phase2";
 /// 显式写入 job kind。
 pub const MEMORY_PIPELINE_KIND_EXPLICIT_WRITE: &str = "explicit_write";
-const MEMORY_PIPELINE_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// job 租约：`running` 超过这个时间没有更新，就判定执行进程已死。
 ///
 /// 一期/二期 job 是一次大模型整理，正常远短于一小时；取一小时而不是几分钟，
@@ -100,17 +99,13 @@ pub struct MemoryPipelineJobStats {
 
 /// Memory pipeline state store。
 pub struct MemoryPipelineStateStore {
-    connection: Connection,
+    connection: crate::store::store_schema::PooledConnection,
 }
 
 impl MemoryPipelineStateStore {
     /// 打开 pipeline state store。
     pub fn open(config: &MemoryConfig) -> AxonResult<Self> {
-        let connection = Connection::open(&config.db_path)
-            .map_err(|_| AxonError::memory_persistence("无法打开 Memory pipeline 数据库"))?;
-        connection
-            .busy_timeout(Duration::from_millis(MEMORY_PIPELINE_BUSY_TIMEOUT_MS))
-            .map_err(|_| AxonError::memory_persistence("Memory pipeline busy timeout 配置失败"))?;
+        let connection = crate::store::store_schema::open_connection(&config.db_path)?;
         Ok(Self { connection })
     }
 
@@ -400,7 +395,9 @@ mod tests {
 
     #[test]
     fn fresh_schema_never_creates_legacy_columns() {
-        let connection = Connection::open_in_memory().expect("内存库");
+        let connection = crate::store::store_schema::PooledConnection::unpooled(
+            Connection::open_in_memory().expect("内存库"),
+        );
         let store = MemoryPipelineStateStore { connection };
 
         store.initialize_schema().expect("新建库建表");
@@ -440,7 +437,9 @@ mod tests {
     #[test]
     fn running_job_carries_a_lease_and_terminal_states_clear_it() {
         let store = MemoryPipelineStateStore {
-            connection: Connection::open_in_memory().expect("内存库"),
+            connection: crate::store::store_schema::PooledConnection::unpooled(
+                Connection::open_in_memory().expect("内存库"),
+            ),
         };
 
         store
@@ -471,7 +470,9 @@ mod tests {
     #[test]
     fn expired_running_job_is_reclaimed_and_counted_by_startup() {
         let store = MemoryPipelineStateStore {
-            connection: Connection::open_in_memory().expect("内存库"),
+            connection: crate::store::store_schema::PooledConnection::unpooled(
+                Connection::open_in_memory().expect("内存库"),
+            ),
         };
         store.initialize_schema().expect("建表");
         let now = unix_now_ms();
@@ -530,7 +531,9 @@ mod tests {
     #[test]
     fn reclaim_only_touches_expired_leases() {
         let store = MemoryPipelineStateStore {
-            connection: Connection::open_in_memory().expect("内存库"),
+            connection: crate::store::store_schema::PooledConnection::unpooled(
+                Connection::open_in_memory().expect("内存库"),
+            ),
         };
         store.initialize_schema().expect("建表");
         for (job_key, lease_until_ms) in [("thread:crashed", 2_000_i64), ("thread:alive", 9_000)] {
@@ -564,7 +567,9 @@ mod tests {
     #[test]
     fn legacy_running_row_without_lease_column_value_is_still_reclaimed() {
         let store = MemoryPipelineStateStore {
-            connection: Connection::open_in_memory().expect("内存库"),
+            connection: crate::store::store_schema::PooledConnection::unpooled(
+                Connection::open_in_memory().expect("内存库"),
+            ),
         };
         store.initialize_schema().expect("建表");
         store

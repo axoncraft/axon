@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
+    time::SystemTime,
 };
 
 use axon_domain::{AxonError, AxonResult};
@@ -29,6 +30,8 @@ const U64_BYTES: usize = 8;
 const I64_BYTES: usize = 8;
 const F32_BYTES: usize = 4;
 const HNSW_HEADER_BYTES: usize = MEMORY_HNSW_MAGIC.len() + U32_BYTES + U64_BYTES + U64_BYTES;
+/// HNSW 增量插入的预留容量，避免每次新增向量都全量重建图。
+const MEMORY_HNSW_CAPACITY_SLACK: usize = 256;
 
 /// Memory 向量写入文档。
 #[derive(Debug, Clone, PartialEq)]
@@ -54,18 +57,23 @@ pub struct MemoryVectorIndex {
     dimension: usize,
     records: Vec<MemoryVectorDocument>,
     hnsw: Hnsw<'static, f32, DistCosine>,
+    hnsw_capacity: usize,
+    mirror_fingerprint: Option<(SystemTime, u64)>,
 }
 
 impl MemoryVectorIndex {
     /// 打开本机 HNSW 镜像；不存在时创建空索引。
     pub fn open(config: &MemoryConfig) -> AxonResult<Self> {
         let records = load_records(&config.hnsw_index_path, config.dimension)?;
-        let hnsw = build_hnsw(&records);
+        let hnsw_capacity = (records.len().saturating_add(MEMORY_HNSW_CAPACITY_SLACK)).max(1);
+        let hnsw = build_hnsw_with_capacity(&records, hnsw_capacity);
         Ok(Self {
             path: config.hnsw_index_path.clone(),
             dimension: config.dimension,
+            mirror_fingerprint: file_fingerprint(&config.hnsw_index_path),
             records,
             hnsw,
+            hnsw_capacity,
         })
     }
 
@@ -87,20 +95,58 @@ impl MemoryVectorIndex {
             validate_document(document, self.dimension)?;
         }
         let _lock = MemoryFileLock::acquire(&self.path)?;
-        self.records = load_records(&self.path, self.dimension)?;
+        self.refresh_records()?;
+        let mut replacements = Vec::new();
+        let mut additions: Vec<MemoryVectorDocument> = Vec::new();
         for document in documents {
             if let Some(existing) = self
                 .records
+                .iter()
+                .find(|record| record.vector_id == document.vector_id)
+            {
+                if existing.embedding != document.embedding {
+                    replacements.push(document);
+                }
+            } else if let Some(pending) = additions
                 .iter_mut()
                 .find(|record| record.vector_id == document.vector_id)
             {
-                *existing = document;
+                *pending = document;
             } else {
-                self.records.push(document);
+                additions.push(document);
             }
         }
-        self.hnsw = build_hnsw(&self.records);
-        persist_records(&self.path, self.dimension, &self.records)
+        let over_capacity =
+            self.hnsw.get_nb_point().saturating_add(additions.len()) > self.hnsw_capacity;
+        if replacements.is_empty() && !over_capacity {
+            for document in &additions {
+                let point_id = usize::try_from(document.vector_id)
+                    .map_err(|_| AxonError::memory_persistence("Memory HNSW vector_id 溢出"))?;
+                self.hnsw.insert((document.embedding.as_slice(), point_id));
+                self.records.push(document.clone());
+            }
+        } else {
+            for document in replacements {
+                if let Some(existing) = self
+                    .records
+                    .iter_mut()
+                    .find(|record| record.vector_id == document.vector_id)
+                {
+                    *existing = document;
+                }
+            }
+            self.records.extend(additions);
+            self.hnsw_capacity = (self
+                .records
+                .len()
+                .saturating_add(MEMORY_HNSW_CAPACITY_SLACK))
+            .max(self.hnsw_capacity.saturating_mul(2))
+            .max(1);
+            self.hnsw = build_hnsw_with_capacity(&self.records, self.hnsw_capacity);
+        }
+        persist_records(&self.path, self.dimension, &self.records)?;
+        self.mirror_fingerprint = file_fingerprint(&self.path);
+        Ok(())
     }
 
     /// 用完整向量投影替换本机镜像；用于一致性修复和批量恢复。
@@ -114,8 +160,16 @@ impl MemoryVectorIndex {
         }
         let _lock = MemoryFileLock::acquire(&self.path)?;
         self.records = documents;
-        self.hnsw = build_hnsw(&self.records);
-        persist_records(&self.path, self.dimension, &self.records)
+        self.hnsw_capacity = (self
+            .records
+            .len()
+            .saturating_add(MEMORY_HNSW_CAPACITY_SLACK))
+        .max(self.hnsw_capacity.saturating_mul(2))
+        .max(1);
+        self.hnsw = build_hnsw_with_capacity(&self.records, self.hnsw_capacity);
+        persist_records(&self.path, self.dimension, &self.records)?;
+        self.mirror_fingerprint = file_fingerprint(&self.path);
+        Ok(())
     }
 
     /// 批量移除向量，并只重建和持久化一次本机镜像。
@@ -129,11 +183,34 @@ impl MemoryVectorIndex {
             ));
         }
         let _lock = MemoryFileLock::acquire(&self.path)?;
-        self.records = load_records(&self.path, self.dimension)?;
+        self.refresh_records()?;
         self.records
             .retain(|record| !vector_ids.contains(&record.vector_id));
-        self.hnsw = build_hnsw(&self.records);
-        persist_records(&self.path, self.dimension, &self.records)
+        self.hnsw_capacity = (self
+            .records
+            .len()
+            .saturating_add(MEMORY_HNSW_CAPACITY_SLACK))
+        .max(1);
+        self.hnsw = build_hnsw_with_capacity(&self.records, self.hnsw_capacity);
+        persist_records(&self.path, self.dimension, &self.records)?;
+        self.mirror_fingerprint = file_fingerprint(&self.path);
+        Ok(())
+    }
+
+    /// 仅在镜像文件自上次加载后发生变化时从磁盘重读，避免每次写入都全量解析。
+    fn refresh_records(&mut self) -> AxonResult<()> {
+        if file_fingerprint(&self.path) == self.mirror_fingerprint {
+            return Ok(());
+        }
+        self.records = load_records(&self.path, self.dimension)?;
+        self.hnsw_capacity = (self
+            .records
+            .len()
+            .saturating_add(MEMORY_HNSW_CAPACITY_SLACK))
+        .max(1);
+        self.hnsw = build_hnsw_with_capacity(&self.records, self.hnsw_capacity);
+        self.mirror_fingerprint = file_fingerprint(&self.path);
+        Ok(())
     }
 
     /// 按 embedding 查询近邻。
@@ -177,11 +254,13 @@ impl MemoryVectorIndex {
     }
 }
 
-fn build_hnsw(records: &[MemoryVectorDocument]) -> Hnsw<'static, f32, DistCosine> {
-    let max_elements = records.len().saturating_add(1).max(1);
+fn build_hnsw_with_capacity(
+    records: &[MemoryVectorDocument],
+    max_elements: usize,
+) -> Hnsw<'static, f32, DistCosine> {
     let hnsw = Hnsw::new(
         MEMORY_HNSW_MAX_NB_CONNECTION,
-        max_elements,
+        max_elements.max(1),
         MEMORY_HNSW_MAX_LAYER,
         MEMORY_HNSW_EF_CONSTRUCTION,
         DistCosine {},
@@ -278,28 +357,39 @@ fn persist_records(
             .map_err(|_| AxonError::memory_persistence("无法创建 Memory HNSW 目录"))?;
     }
     let temp_path = path.with_extension("idx.tmp");
-    let mut file = fs::File::create(&temp_path)
-        .map_err(|_| AxonError::memory_persistence("Memory HNSW 临时镜像创建失败"))?;
     let dimension_u64 = u64_from_usize(dimension)?;
     let record_count = u64_from_usize(records.len())?;
-    file.write_all(MEMORY_HNSW_MAGIC)
-        .and_then(|()| file.write_all(&MEMORY_HNSW_SCHEMA_VERSION.to_le_bytes()))
-        .and_then(|()| file.write_all(&dimension_u64.to_le_bytes()))
-        .and_then(|()| file.write_all(&record_count.to_le_bytes()))
-        .map_err(|_| AxonError::memory_persistence("Memory HNSW 镜像头写入失败"))?;
+    let expected_len = dimension
+        .checked_mul(F32_BYTES)
+        .and_then(|bytes| bytes.checked_add(I64_BYTES))
+        .and_then(|bytes| bytes.checked_mul(records.len()))
+        .and_then(|bytes| bytes.checked_add(HNSW_HEADER_BYTES))
+        .ok_or(AxonError::memory_persistence("Memory HNSW 镜像长度溢出"))?;
+    let mut buffer = Vec::with_capacity(expected_len);
+    buffer.extend_from_slice(MEMORY_HNSW_MAGIC);
+    buffer.extend_from_slice(&MEMORY_HNSW_SCHEMA_VERSION.to_le_bytes());
+    buffer.extend_from_slice(&dimension_u64.to_le_bytes());
+    buffer.extend_from_slice(&record_count.to_le_bytes());
     for record in records {
         validate_document(record, dimension)?;
-        file.write_all(&record.vector_id.to_le_bytes())
-            .map_err(|_| AxonError::memory_persistence("Memory HNSW vector_id 写入失败"))?;
+        buffer.extend_from_slice(&record.vector_id.to_le_bytes());
         for value in &record.embedding {
-            file.write_all(&value.to_le_bytes())
-                .map_err(|_| AxonError::memory_persistence("Memory HNSW 向量写入失败"))?;
+            buffer.extend_from_slice(&value.to_le_bytes());
         }
     }
-    file.sync_all()
-        .map_err(|_| AxonError::memory_persistence("Memory HNSW 镜像同步失败"))?;
+    let mut file = fs::File::create(&temp_path)
+        .map_err(|_| AxonError::memory_persistence("Memory HNSW 临时镜像创建失败"))?;
+    file.write_all(&buffer)
+        .map_err(|_| AxonError::memory_persistence("Memory HNSW 镜像写入失败"))?;
+    // 镜像是可由 SQLite 向量投影权威表重建的派生文件，临时文件整缓冲写入后原子 rename，
+    // 不再每次追加 fsync；崩溃最坏情况是退回上一份完整镜像。
     fs::rename(&temp_path, path)
         .map_err(|_| AxonError::memory_persistence("Memory HNSW 镜像替换失败"))
+}
+
+fn file_fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 fn validate_document(document: &MemoryVectorDocument, dimension: usize) -> AxonResult<()> {

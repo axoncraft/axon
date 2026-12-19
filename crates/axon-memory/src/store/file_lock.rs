@@ -13,7 +13,7 @@ use axon_domain::{AxonError, AxonResult};
 /// Memory 文件锁获取超时，单位毫秒。
 pub const MEMORY_FILE_LOCK_TIMEOUT_MS: u64 = 5_000;
 /// Memory 文件锁轮询间隔，单位毫秒。
-const MEMORY_FILE_LOCK_POLL_MS: u64 = 25;
+const MEMORY_FILE_LOCK_POLL_MS: u64 = 5;
 /// Memory 文件锁过期清理阈值，单位毫秒。
 const MEMORY_FILE_LOCK_STALE_MS: u64 = 900_000;
 /// Memory sidecar lock 文件后缀。
@@ -36,7 +36,7 @@ impl MemoryFileLock {
         loop {
             match try_create_lock(&lock_path) {
                 Ok(()) => return Ok(Self { path: lock_path }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(error) if is_lock_contention(&error) => {
                     clear_stale_lock(&lock_path)?;
                     if elapsed_ms(started) >= MEMORY_FILE_LOCK_TIMEOUT_MS {
                         return Err(AxonError::memory_persistence("Memory 文件锁获取超时"));
@@ -62,9 +62,21 @@ fn try_create_lock(path: &Path) -> std::io::Result<()> {
     write_lock_owner(&mut file)
 }
 
+/// Windows 上 create_new 与另一个线程删除锁文件的竞争会短暂返回
+/// AlreadyExists / PermissionDenied / NotFound，均按锁竞争重试，不作硬失败。
+fn is_lock_contention(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::NotFound
+    )
+}
+
 fn write_lock_owner(file: &mut File) -> std::io::Result<()> {
-    file.write_all(std::process::id().to_string().as_bytes())?;
-    file.sync_all()
+    // 锁文件只用于跨进程互斥与过期判定，不承载业务数据；
+    // 每次加锁 fsync 会把微秒级元数据操作放大成毫秒级磁盘同步。
+    file.write_all(std::process::id().to_string().as_bytes())
 }
 
 fn clear_stale_lock(path: &Path) -> AxonResult<()> {
@@ -77,7 +89,11 @@ fn clear_stale_lock(path: &Path) -> AxonResult<()> {
     if elapsed_ms(modified) >= MEMORY_FILE_LOCK_STALE_MS {
         match fs::remove_file(path) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) => {}
             Err(_) => {
                 return Err(AxonError::memory_persistence("Memory 过期文件锁清理失败"));
             }

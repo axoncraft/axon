@@ -2,11 +2,14 @@
 //!
 //! 建库、WAL 配置、版本号与旧 schema 归档都收敛在这里；读写模块只消费已经初始化好的连接。
 
-use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap};
+use std::env;
+use std::fs;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axon_domain::{AxonError, AxonResult};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -23,6 +26,52 @@ const MEMORY_SQLITE_WAL_INIT_BACKOFF_MS: u64 = 20;
 /// DDL 全部 `IF NOT EXISTS`，事务回滚后重试幂等。
 const MEMORY_SQLITE_SCHEMA_INIT_RETRIES: usize = 8;
 const MEMORY_SQLITE_SCHEMA_INIT_BACKOFF_MS: u64 = 150;
+const MEMORY_SQLITE_POOL_MAX_PER_PATH: usize = 16;
+
+/// 进程内复用的 SQLite 连接。Drop 时仅在自动提交状态下归还连接池；
+/// 未提交事务的连接直接关闭，避免把脏事务状态带给下一个使用者。
+pub(crate) struct PooledConnection {
+    path: PathBuf,
+    created: Option<SystemTime>,
+    inner: Option<Connection>,
+}
+
+impl PooledConnection {
+    /// 包装不参与池化的连接（如单元测试的内存库）。
+    #[cfg(test)]
+    pub(crate) fn unpooled(connection: Connection) -> Self {
+        Self {
+            path: PathBuf::new(),
+            created: None,
+            inner: Some(connection),
+        }
+    }
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref().expect("Memory SQLite 连接有效")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.inner.take() else {
+            return;
+        };
+        let (Some(created), true) = (self.created, connection.is_autocommit()) else {
+            return;
+        };
+        let pool = CONNECTION_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut slots = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = slots.entry(self.path.clone()).or_default();
+        if entry.len() < MEMORY_SQLITE_POOL_MAX_PER_PATH {
+            entry.push((created, connection));
+        }
+    }
+}
 /// 初始化 schema 与 WAL。
 ///
 /// 同进程内先串行化：多个线程同时首次打开同一个库，本质是同一进程在自相争抢写锁；
@@ -236,39 +285,109 @@ fn archiving_now_ms() -> u128 {
         .map_or(0, |elapsed| elapsed.as_millis())
 }
 
-pub(super) fn open_connection(path: &Path) -> AxonResult<Connection> {
+pub(crate) fn open_connection(path: &Path) -> AxonResult<PooledConnection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|_| AxonError::memory_persistence("无法创建 Memory SQLite 目录"))?;
     }
-    let connection = Connection::open(path)
-        .map_err(|_| AxonError::memory_persistence("无法打开 Memory SQLite 数据库"))?;
-    connection
-        .busy_timeout(Duration::from_millis(MEMORY_SQLITE_BUSY_TIMEOUT_MS))
-        .map_err(|_| AxonError::memory_persistence("Memory SQLite busy timeout 配置失败"))?;
-    let mut wal_ready = false;
-    for attempt in 0..=MEMORY_SQLITE_WAL_INIT_RETRIES {
-        if connection
-            .pragma_update(None, "journal_mode", "WAL")
-            .is_ok()
-            || connection
-                .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
-                .is_ok_and(|mode| mode.eq_ignore_ascii_case("wal"))
-        {
-            wal_ready = true;
-            break;
+    let created = fs::metadata(path)
+        .and_then(|metadata| metadata.created())
+        .ok();
+    let pool = CONNECTION_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let reusable = created.and_then(|created| {
+        pool.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(path)
+            .and_then(|slots| {
+                slots
+                    .iter()
+                    .position(|(stored, _)| *stored == created)
+                    .map(|index| slots.swap_remove(index).1)
+            })
+    });
+    let (connection, reused) = match reusable {
+        Some(connection) => (connection, true),
+        None => (
+            Connection::open(path)
+                .map_err(|_| AxonError::memory_persistence("无法打开 Memory SQLite 数据库"))?,
+            false,
+        ),
+    };
+    if !reused {
+        // 连接级 PRAGMA 只在新建连接时设置一次；池化复用时全部跳过。
+        connection
+            .busy_timeout(Duration::from_millis(MEMORY_SQLITE_BUSY_TIMEOUT_MS))
+            .map_err(|_| AxonError::memory_persistence("Memory SQLite busy timeout 配置失败"))?;
+        // WAL 是数据库头部的持久属性：同一文件在进程内只需设置一次。
+        // 每次连接都执行 `PRAGMA journal_mode=WAL` 会拿写锁，读路径也因此互相阻塞。
+        if !is_wal_initialized(path) {
+            let mut wal_ready = false;
+            for attempt in 0..=MEMORY_SQLITE_WAL_INIT_RETRIES {
+                if connection
+                    .pragma_update(None, "journal_mode", "WAL")
+                    .is_ok()
+                    || connection
+                        .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                        .is_ok_and(|mode| mode.eq_ignore_ascii_case("wal"))
+                {
+                    wal_ready = true;
+                    break;
+                }
+                if attempt < MEMORY_SQLITE_WAL_INIT_RETRIES {
+                    thread::sleep(Duration::from_millis(MEMORY_SQLITE_WAL_INIT_BACKOFF_MS));
+                }
+            }
+            if !wal_ready {
+                return Err(AxonError::memory_persistence("Memory SQLite WAL 配置失败"));
+            }
+            mark_wal_initialized(path);
         }
-        if attempt < MEMORY_SQLITE_WAL_INIT_RETRIES {
-            thread::sleep(Duration::from_millis(MEMORY_SQLITE_WAL_INIT_BACKOFF_MS));
-        }
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(|_| AxonError::memory_persistence("Memory SQLite 外键配置失败"))?;
+        // WAL + NORMAL：进程崩溃时已提交事务不丢，省掉每次提交 fsync。
+        // 需要断电级零丢失时设置 AXON_MEMORY_SQLITE_SYNC=FULL。
+        let sync_mode = if env::var("AXON_MEMORY_SQLITE_SYNC").as_deref() == Ok("FULL") {
+            "FULL"
+        } else {
+            "NORMAL"
+        };
+        connection
+            .pragma_update(None, "synchronous", sync_mode)
+            .map_err(|_| AxonError::memory_persistence("Memory SQLite synchronous 配置失败"))?;
     }
-    if !wal_ready {
-        return Err(AxonError::memory_persistence("Memory SQLite WAL 配置失败"));
-    }
-    connection
-        .pragma_update(None, "foreign_keys", "ON")
-        .map_err(|_| AxonError::memory_persistence("Memory SQLite 外键配置失败"))?;
-    Ok(connection)
+    Ok(PooledConnection {
+        path: path.to_path_buf(),
+        created,
+        inner: Some(connection),
+    })
+}
+
+static CONNECTION_POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<(SystemTime, Connection)>>>> =
+    OnceLock::new();
+static WAL_INITIALIZED: OnceLock<Mutex<HashMap<PathBuf, SystemTime>>> = OnceLock::new();
+
+fn is_wal_initialized(path: &Path) -> bool {
+    let Ok(created) = fs::metadata(path).and_then(|metadata| metadata.created()) else {
+        return false;
+    };
+    let cache = WAL_INITIALIZED.get_or_init(|| Mutex::new(HashMap::new()));
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+        .is_some_and(|stored| *stored == created)
+}
+
+fn mark_wal_initialized(path: &Path) {
+    let Ok(created) = fs::metadata(path).and_then(|metadata| metadata.created()) else {
+        return;
+    };
+    let cache = WAL_INITIALIZED.get_or_init(|| Mutex::new(HashMap::new()));
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(path.to_path_buf(), created);
 }
 
 /// 旧库补列：样本量计数属于后加字段，缺列时原地 ALTER，不重建表、不归档用户数据。

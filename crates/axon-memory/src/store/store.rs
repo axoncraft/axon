@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use axon_domain::{AxonError, AxonResult, MemoryId, MemoryKind, MemoryRecord};
 #[cfg(test)]
 use axon_domain::{CellId, MemoryCandidateId, SessionId};
-use rusqlite::{Connection, OptionalExtension as _, params_from_iter};
+use rusqlite::{OptionalExtension as _, params_from_iter};
 
 use crate::MemoryConfig;
 
@@ -18,7 +18,7 @@ pub(crate) use store_codec::{
 };
 
 mod store_lifecycle;
-mod store_schema;
+pub(crate) mod store_schema;
 
 /// SQLite schema 版本。
 pub const MEMORY_SQLITE_SCHEMA_VERSION: i64 = 5;
@@ -229,7 +229,7 @@ impl MemoryArchiveStatus {
 
 /// SQLite 结构化 Memory store。
 pub struct MemorySqliteStore {
-    pub(crate) connection: Connection,
+    pub(crate) connection: store_schema::PooledConnection,
 }
 
 impl MemorySqliteStore {
@@ -408,3 +408,5 @@ mod migration_tests;
 #[cfg(test)]
 #[path = "store_test_fixtures.rs"]
 mod test_fixtures;
+#[cfg(test)]
+use rusqlite::Connection;

@@ -243,6 +243,7 @@ impl MemoryConfig {
 pub struct MemoryOrchestrator {
     config: MemoryConfig,
     vector_index: Arc<Mutex<Option<SharedMemoryVectorIndex>>>,
+    text_index: Arc<Mutex<Option<MemoryTextIndex>>>,
 }
 
 impl std::fmt::Debug for MemoryOrchestrator {
@@ -334,11 +335,12 @@ impl MemoryOrchestrator {
         MemoryUsageStore::open(&config)?.initialize_schema()?;
         MemoryRuntimeQualityStore::open(&config)?.initialize_schema()?;
         MemoryArtifactsWorkspace::new(&config).ensure_layout()?;
-        let _ = MemoryTextIndex::open(&config);
         let orchestrator = Self {
             config,
             vector_index: Arc::new(Mutex::new(None)),
+            text_index: Arc::new(Mutex::new(None)),
         };
+        let _ = orchestrator.text_index();
         if orchestrator.config.embedding_enabled {
             let _ = orchestrator.vector_index();
         }
@@ -377,7 +379,16 @@ impl MemoryOrchestrator {
 
     /// 打开 Tantivy 文本索引。
     pub fn text_index(&self) -> AxonResult<MemoryTextIndex> {
-        MemoryTextIndex::open(&self.config)
+        let mut cached = self
+            .text_index
+            .lock()
+            .map_err(|_| AxonError::memory_persistence("Memory Tantivy 索引缓存锁已损坏"))?;
+        if let Some(index) = cached.as_ref() {
+            return Ok(index.clone());
+        }
+        let index = MemoryTextIndex::open(&self.config)?;
+        *cached = Some(index.clone());
+        Ok(index)
     }
 
     /// 打开 HNSW 向量索引；未启用 embedding 时返回 None。

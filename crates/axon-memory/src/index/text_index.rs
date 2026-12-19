@@ -1,8 +1,13 @@
 //! Tantivy 文本检索索引。
 
 use axon_domain::{AxonError, AxonResult, MemoryId};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
+
 use tantivy::{
-    Index, IndexWriter, TantivyDocument,
+    Index, IndexReader, IndexWriter, TantivyDocument,
     collector::TopDocs,
     directory::MmapDirectory,
     query::QueryParser,
@@ -57,6 +62,34 @@ pub struct MemoryTextHit {
 pub struct MemoryTextIndex {
     index: Index,
     fields: MemoryTextFields,
+    shared: Arc<MemoryTextShared>,
+}
+
+struct MemoryTextShared {
+    reader: Mutex<Option<IndexReader>>,
+    reader_dirty: AtomicBool,
+    pending_commit: AtomicBool,
+    writer: Mutex<IndexWriter>,
+}
+
+impl Drop for MemoryTextShared {
+    fn drop(&mut self) {
+        if self.pending_commit.swap(false, Ordering::AcqRel) {
+            if let Ok(mut writer) = self.writer.lock() {
+                let _ = writer.commit();
+            }
+        }
+    }
+}
+
+impl Clone for MemoryTextIndex {
+    fn clone(&self) -> Self {
+        Self {
+            index: self.index.clone(),
+            fields: self.fields,
+            shared: Arc::clone(&self.shared),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,7 +115,19 @@ impl MemoryTextIndex {
         index
             .tokenizers()
             .register(TOKENIZER_MEMORY_REF, MemoryRefTokenizer);
-        Ok(Self { index, fields })
+        let writer = index
+            .writer(MEMORY_TANTIVY_WRITER_HEAP_BYTES)
+            .map_err(|_| AxonError::memory_persistence("Memory Tantivy writer 初始化失败"))?;
+        Ok(Self {
+            index,
+            fields,
+            shared: Arc::new(MemoryTextShared {
+                reader: Mutex::new(None),
+                reader_dirty: AtomicBool::new(false),
+                pending_commit: AtomicBool::new(false),
+                writer: Mutex::new(writer),
+            }),
+        })
     }
 
     /// 写入或重建单条 Memory 文本索引。
@@ -90,7 +135,10 @@ impl MemoryTextIndex {
         self.upsert_documents([document])
     }
 
-    /// 批量写入或重建 Memory 文本索引，并只提交一次 writer。
+    /// 批量写入或重建 Memory 文本索引；提交延迟到下一次读取，合并突发写入的段提交。
+    ///
+    /// SQLite 是权威存储，文本索引是可从权威表重建的派生投影；未落盘的写入仍在
+    /// `IndexWriter` 内存中，任何检索前都会 [`Self::flush_pending`] 使其可见。
     pub fn upsert_documents<'a>(
         &self,
         documents: impl IntoIterator<Item = &'a MemoryTextDocument>,
@@ -102,7 +150,7 @@ impl MemoryTextIndex {
         for document in &documents {
             validate_document(document)?;
         }
-        let mut writer = self.writer()?;
+        let writer = self.writer()?;
         for document in documents {
             writer.delete_term(tantivy::Term::from_field_u64(
                 self.fields.memory_id,
@@ -112,9 +160,7 @@ impl MemoryTextIndex {
                 .add_document(self.tantivy_document(document))
                 .map_err(|_| AxonError::memory_persistence("Memory Tantivy 文档写入失败"))?;
         }
-        writer
-            .commit()
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy 文档提交失败"))?;
+        self.shared.pending_commit.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -126,16 +172,27 @@ impl MemoryTextIndex {
         if memory_ids.iter().any(|memory_id| memory_id.0 == 0) {
             return Err(AxonError::memory_persistence("Memory Tantivy 删除 ID 无效"));
         }
-        let mut writer = self.writer()?;
+        let writer = self.writer()?;
         for memory_id in memory_ids {
             writer.delete_term(tantivy::Term::from_field_u64(
                 self.fields.memory_id,
                 memory_id.0,
             ));
         }
+        self.shared.pending_commit.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// 把内存中累积的文本投影变更提交为可检索段。
+    fn flush_pending(&self) -> AxonResult<()> {
+        if !self.shared.pending_commit.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let mut writer = self.writer()?;
         writer
             .commit()
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy 删除提交失败"))?;
+            .map_err(|_| AxonError::memory_persistence("Memory Tantivy 索引提交失败"))?;
+        self.shared.reader_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -144,10 +201,7 @@ impl MemoryTextIndex {
         if query_text.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let reader = self
-            .index
-            .reader()
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy reader 初始化失败"))?;
+        let reader = self.reader()?;
         let searcher = reader.searcher();
         let parser = QueryParser::for_index(
             &self.index,
@@ -190,10 +244,7 @@ impl MemoryTextIndex {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let reader = self
-            .index
-            .reader()
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy reader 初始化失败"))?;
+        let reader = self.reader()?;
         let searcher = reader.searcher();
         let top_docs = searcher
             .search(
@@ -219,10 +270,40 @@ impl MemoryTextIndex {
         Ok(memory_ids)
     }
 
-    fn writer(&self) -> AxonResult<IndexWriter> {
-        self.index
-            .writer(MEMORY_TANTIVY_WRITER_HEAP_BYTES)
-            .map_err(|_| AxonError::memory_persistence("Memory Tantivy writer 初始化失败"))
+    fn reader(&self) -> AxonResult<IndexReader> {
+        self.flush_pending()?;
+        let mut slot = self
+            .shared
+            .reader
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_ref() {
+            Some(reader) => {
+                if self.shared.reader_dirty.swap(false, Ordering::AcqRel) {
+                    reader.reload().map_err(|_| {
+                        AxonError::memory_persistence("Memory Tantivy reader 刷新失败")
+                    })?;
+                }
+            }
+            None => {
+                *slot = Some(self.index.reader().map_err(|_| {
+                    AxonError::memory_persistence("Memory Tantivy reader 初始化失败")
+                })?);
+                self.shared.reader_dirty.store(false, Ordering::Release);
+            }
+        }
+        Ok(slot
+            .as_ref()
+            .map(Clone::clone)
+            .expect("Memory Tantivy reader 必须存在"))
+    }
+
+    fn writer(&self) -> AxonResult<MutexGuard<'_, IndexWriter>> {
+        Ok(self
+            .shared
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     fn tantivy_document(&self, document: &MemoryTextDocument) -> TantivyDocument {
