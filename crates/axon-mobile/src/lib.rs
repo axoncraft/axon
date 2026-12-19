@@ -62,6 +62,7 @@ use commands::gateway_extra::{
     usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
     workspace_read_bytes, workspace_read_file, workspace_stat_path,
 };
+use commands::image_save::mobile_save_image_to_album;
 use commands::location::{
     client_location_state, client_refresh_location, location_refresh_daemon, location_status,
     location_test_provider, mobile_set_client_location_sample,
@@ -303,6 +304,7 @@ pub fn run() {
             mobile_push_deep_link,
             mobile_sync_system_bars,
             mobile_haptic,
+            mobile_save_image_to_album,
             mobile_device_capabilities,
             clipboard_read_text,
             clipboard_write_text,

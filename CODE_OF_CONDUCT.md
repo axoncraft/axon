@@ -1,4 +1,6 @@
 # 行为准则
+**Read this in other languages:** [English](./CODE_OF_CONDUCT.en.md)
+
 
 ## 我们的承诺
 

@@ -1,4 +1,6 @@
 # Axon 文档中心
+**Read this in other languages:** [English](./en/README.md)
+
 
 Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平台，**知你所想，办你所托**（*Knowing Your Intent, Delivering Your Outcome*）。它在桌面工作台、手机与平板、终端界面与命令行之间共享同一套会话、记忆与技能，在每一次交互中持续深化认知。
 

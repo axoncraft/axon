@@ -60,6 +60,7 @@ export const ImageLightbox: React.FC<{
         <img
           src={resolved}
           alt={alt}
+          data-axon-save-image={path ?? alt}
           className="max-w-full max-h-full object-contain"
           onClick={(event) => event.stopPropagation()}
         />

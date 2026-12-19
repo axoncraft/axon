@@ -11,14 +11,28 @@
   overflow: clip;
 }
 
-/* 移动端禁止 Web 浏览器常见默认行为（双击缩放、长按呼出菜单、整页弹性溢出）。 */
+/* 移动端禁止 Web 浏览器常见默认行为（双击缩放、整页弹性溢出），保留可选正文的原生复制/全选菜单。 */
 html,
 body {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  -webkit-touch-callout: none;
   touch-action: manipulation;
   overscroll-behavior: none;
+}
+
+/* 仅交互控件与图片屏蔽 iOS 长按 callout；正文、说明文字与代码块沿用系统选区菜单。 */
+.mobile-shell button,
+.mobile-shell a,
+.mobile-shell [role='button'],
+.mobile-shell [role='tab'],
+.mobile-shell [role='menuitem'],
+.mobile-shell [role='option'],
+.mobile-shell [role='separator'],
+.mobile-shell label,
+.mobile-shell kbd,
+.mobile-shell [data-no-select],
+.mobile-shell img {
+  -webkit-touch-callout: none;
 }
 
 /* 移动端隐藏桌面细滚动条轨道与滑块，改以顺滑触控惯性滚动。 */

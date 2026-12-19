@@ -7,11 +7,19 @@ import {
 import { currentTheme } from '@axon/ui-core/theme';
 import { LoadingState } from '@axon/ui-core/components/ui/surfaces';
 import {
+  exceededLongPressMove,
+  findSaveableImage,
+  IMAGE_LONG_PRESS_MS,
   registerBackHandler,
   shouldSuppressContextMenu,
+  saveImageToAlbum,
+  snapshotSaveableImage,
+  type SaveableImageSnapshot,
   syncSystemBars,
+  triggerHaptic,
 } from './layout/nativeBridge';
 import { MobileConnectPanel } from './components/MobileConnectPanel';
+import { MobileImageDownloadSheet } from './components/MobileImageDownloadSheet';
 import { MobileWorkspaceHome } from './components/MobileWorkspaceHome';
 import { useViewportInsets } from './layout/useViewportInsets';
 import { useViewportState } from './layout/windowClass';
@@ -23,7 +31,23 @@ export const App: React.FC = () => {
   const viewportInsets = useViewportInsets();
   const windowClass = viewportState.windowClass;
   const [connectViewOpen, setConnectViewOpen] = useState(false);
+  const [imageMenu, setImageMenu] = useState<SaveableImageSnapshot | null>(null);
   const autoProbedRef = useRef(false);
+  const imageLongPressRef = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const suppressImageClickRef = useRef(false);
+
+  const cancelImageLongPress = (): void => {
+    const pending = imageLongPressRef.current;
+    if (pending === null) return;
+    clearTimeout(pending.timer);
+    imageLongPressRef.current = null;
+  };
+
+  useEffect(() => cancelImageLongPress, []);
 
   useEffect(() => {
     ensureConnectionLoaded();
@@ -55,13 +79,56 @@ export const App: React.FC = () => {
   }, [connectViewOpen]);
 
   const handleRootContextMenu = (event: React.MouseEvent<HTMLDivElement>): void => {
-    const target = event.target as HTMLElement | null;
-    const tag = target?.tagName ?? '';
+    const target = event.target;
+    const tag = target instanceof HTMLElement ? target.tagName : '';
+    const hasTextSelection = (window.getSelection()?.toString() ?? '').trim().length > 0;
+    const style = target instanceof HTMLElement ? window.getComputedStyle(target) : null;
     const insideSelectable =
-      target?.closest("pre, code, [data-selectable='true'], .selectable-text, [data-copyable]") !== null;
-    if (shouldSuppressContextMenu(tag, insideSelectable)) {
+      style !== null &&
+      style.userSelect !== 'none' &&
+      style.getPropertyValue('-webkit-user-select') !== 'none';
+    if (shouldSuppressContextMenu(tag, insideSelectable, hasTextSelection)) {
       event.preventDefault();
     }
+  };
+
+  const handleRootPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+    suppressImageClickRef.current = false;
+    if (event.pointerType === 'mouse' || event.isPrimary === false) return;
+    const image = findSaveableImage(event.target);
+    if (image === null) return;
+    cancelImageLongPress();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const timer = setTimeout(() => {
+      imageLongPressRef.current = null;
+      suppressImageClickRef.current = true;
+      triggerHaptic('long_press');
+      setImageMenu(snapshotSaveableImage(image));
+    }, IMAGE_LONG_PRESS_MS);
+    imageLongPressRef.current = { timer, startX, startY };
+  };
+
+  const handleRootPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    const pending = imageLongPressRef.current;
+    if (pending === null) return;
+    if (exceededLongPressMove(event.clientX - pending.startX, event.clientY - pending.startY)) {
+      cancelImageLongPress();
+    }
+  };
+
+  const handleRootClickCapture = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (!suppressImageClickRef.current) return;
+    suppressImageClickRef.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const handleImageDownload = (): void => {
+    const target = imageMenu;
+    if (target === null) return;
+    setImageMenu(null);
+    void saveImageToAlbum(target).catch(() => undefined);
   };
 
   if (fact.snapshot === null && fact.busy) {
@@ -81,7 +148,15 @@ export const App: React.FC = () => {
     fact.snapshot.profiles.length === 0;
 
   return (
-    <div onContextMenu={handleRootContextMenu} className="flex-1 min-h-0 flex flex-col">
+    <div
+      onContextMenu={handleRootContextMenu}
+      onPointerDown={handleRootPointerDown}
+      onPointerMove={handleRootPointerMove}
+      onPointerUp={cancelImageLongPress}
+      onPointerCancel={cancelImageLongPress}
+      onClickCapture={handleRootClickCapture}
+      className="flex-1 min-h-0 flex flex-col"
+    >
       {needsOnboarding || connectViewOpen ? (
         <MobileConnectPanel
           onboardingMode={needsOnboarding}
@@ -106,6 +181,11 @@ export const App: React.FC = () => {
           onOpenConnect={() => setConnectViewOpen(true)}
         />
       )}
+      <MobileImageDownloadSheet
+        open={imageMenu !== null}
+        onClose={() => setImageMenu(null)}
+        onDownload={handleImageDownload}
+      />
     </div>
   );
 };

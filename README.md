@@ -1,4 +1,6 @@
 # Axon
+**Read this in other languages:** [English](./README.en.md)
+
 
 <p align="center">
   <img src="docs/images/axon-logo.png" alt="Axon Logo" width="220">

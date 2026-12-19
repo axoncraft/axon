@@ -184,6 +184,7 @@ export const MarkdownImage: React.FC<{
         <img
           src={source}
           alt={alt}
+          data-axon-save-image={destination}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"

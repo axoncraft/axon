@@ -12,6 +12,8 @@ pub mod conversation;
 pub mod device;
 /// 移动端对话渲染、只读看板扩展与深链网关转发命令。
 pub mod gateway_extra;
+/// 正文图片保存到系统相册命令。
+pub mod image_save;
 /// 移动端地理位置采集与状态查询命令。
 pub mod location;
 /// Android 原生位置权限与 LocationManager 定位桥接。

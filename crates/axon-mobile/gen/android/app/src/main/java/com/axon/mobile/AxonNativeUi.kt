@@ -6,9 +6,11 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.MediaScannerConnection
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -18,9 +20,12 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -154,6 +159,70 @@ object AxonNativeUi {
       }
     }
     return true
+  }
+
+  @JvmStatic
+  fun showToast(context: Context?, message: String) {
+    val app = context ?: return
+    Handler(Looper.getMainLooper()).post {
+      Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  /** 把正文图片字节写入系统相册（Android 10+ 走 MediaStore，旧版走公共 Pictures 目录）。 */
+  @JvmStatic
+  fun saveImageToAlbum(context: Context?, bytes: ByteArray, name: String, mime: String): Boolean {
+    val app = context ?: return false
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+          put(MediaStore.Images.Media.DISPLAY_NAME, name)
+          put(MediaStore.Images.Media.MIME_TYPE, mime)
+          put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Axon")
+          put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+          ?: return failToast(app, "保存图片失败：无法创建相册条目")
+        try {
+          app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            ?: return failToast(app, "保存图片失败：无法写入相册")
+        } catch (error: Exception) {
+          app.contentResolver.delete(uri, null, null)
+          val reason = error.message ?: "未知错误"
+          return failToast(app, "保存图片失败：$reason")
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        app.contentResolver.update(uri, values, null, null)
+      } else {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+          != PackageManager.PERMISSION_GRANTED
+        ) {
+          return failToast(app, "请先授予存储权限后再保存图片")
+        }
+        val dir = File(
+          Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+          "Axon",
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+          return failToast(app, "保存图片失败：无法创建相册目录")
+        }
+        val target = File(dir, name)
+        target.writeBytes(bytes)
+        MediaScannerConnection.scanFile(app, arrayOf(target.absolutePath), arrayOf(mime), null)
+      }
+      showToast(app, "已保存到相册")
+      true
+    } catch (error: Exception) {
+      Log.e("AxonNativeUi", "saveImageToAlbum failed", error)
+      val reason = error.message ?: "未知错误"
+      failToast(app, "保存图片失败：$reason")
+    }
+  }
+
+  private fun failToast(context: Context, message: String): Boolean {
+    showToast(context, message)
+    return false
   }
 
   @JvmStatic

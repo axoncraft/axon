@@ -1,4 +1,6 @@
 # 安全策略
+**Read this in other languages:** [English](./SECURITY.en.md)
+
 
 ## 支持的版本
 
