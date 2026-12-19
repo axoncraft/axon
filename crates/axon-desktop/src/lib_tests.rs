@@ -331,8 +331,8 @@ fn test_desktop_state_tolerates_utf8_bom() {
     let v2 = format!("\u{feff}{}", serde_json::to_string(&document).unwrap());
     std::fs::write(dir.join(super::connection::store::V2_FILE_NAME), v2).unwrap();
     let reloaded = super::connection::store::load_document_at(&dir, None);
-    assert_eq!(
-        reloaded.read_only, false,
+    assert!(
+        !reloaded.read_only,
         "带 BOM 的 v2 必须仍能解析出已登记工作区"
     );
     assert_eq!(

@@ -363,8 +363,10 @@ pub(crate) fn open_connection(path: &Path) -> AxonResult<PooledConnection> {
     })
 }
 
-static CONNECTION_POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<(SystemTime, Connection)>>>> =
-    OnceLock::new();
+type PooledConnectionSlot = (SystemTime, Connection);
+type ConnectionPool = HashMap<PathBuf, Vec<PooledConnectionSlot>>;
+
+static CONNECTION_POOL: OnceLock<Mutex<ConnectionPool>> = OnceLock::new();
 static WAL_INITIALIZED: OnceLock<Mutex<HashMap<PathBuf, SystemTime>>> = OnceLock::new();
 
 fn is_wal_initialized(path: &Path) -> bool {

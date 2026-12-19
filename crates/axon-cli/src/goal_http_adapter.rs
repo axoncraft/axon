@@ -252,13 +252,13 @@ impl GoalHttpAdapter {
         if response.status == 200 {
             let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let generation = control_write_generation();
-            if ensure_cache_state(&mut states, &db_path, generation).is_some() {
-                if let Some(state) = states.get_mut(&db_path) {
-                    if state.responses.len() >= 32 {
-                        state.responses.clear();
-                    }
-                    state.responses.insert(key, response.clone());
+            if ensure_cache_state(&mut states, &db_path, generation).is_some()
+                && let Some(state) = states.get_mut(&db_path)
+            {
+                if state.responses.len() >= 32 {
+                    state.responses.clear();
                 }
+                state.responses.insert(key, response.clone());
             }
         }
         response

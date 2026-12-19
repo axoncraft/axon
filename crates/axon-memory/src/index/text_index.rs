@@ -76,12 +76,11 @@ struct MemoryTextShared {
 
 impl Drop for MemoryTextShared {
     fn drop(&mut self) {
-        if self.pending_commit.swap(false, Ordering::AcqRel) {
-            if let Ok(mut slot) = self.writer.lock()
-                && let Some(writer) = slot.as_mut()
-            {
-                let _ = writer.commit();
-            }
+        if self.pending_commit.swap(false, Ordering::AcqRel)
+            && let Ok(mut slot) = self.writer.lock()
+            && let Some(writer) = slot.as_mut()
+        {
+            let _ = writer.commit();
         }
     }
 }

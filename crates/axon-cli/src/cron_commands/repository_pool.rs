@@ -57,9 +57,10 @@ impl Drop for CronPooledConnection {
     }
 }
 
-pub(super) static CRON_POOL: OnceLock<
-    Mutex<HashMap<PathBuf, Vec<(std::time::SystemTime, Connection)>>>,
-> = OnceLock::new();
+pub(super) type CronPoolEntry = (std::time::SystemTime, Connection);
+pub(super) type CronPool = HashMap<PathBuf, Vec<CronPoolEntry>>;
+
+pub(super) static CRON_POOL: OnceLock<Mutex<CronPool>> = OnceLock::new();
 pub(super) static CRON_INITIALIZED: OnceLock<Mutex<HashMap<PathBuf, std::time::SystemTime>>> =
     OnceLock::new();
 
