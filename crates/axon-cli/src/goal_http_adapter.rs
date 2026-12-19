@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
 
@@ -58,14 +58,13 @@ const WORKSPACE_MESSAGE: &str = "workspaceId 不是合法的 Workspace 标识";
 type VisibleScopes = (Vec<ScopeRef>, Vec<WorkspaceRecord>);
 
 /// 目标看板读取缓存：进程内写入由 `control_write_generation` 原子代数即时失效；
-/// 外部进程写入由一条**只观察、绝不写入**的连接读 `PRAGMA data_version` 兜底（10ms 节流），
-/// 既保证命中路径无数据库访问，也把跨进程陈旧窗口压到 10ms。
+/// 外部进程写入由后台观察线程读 `PRAGMA data_version` 兜底（约 10ms 节流）。
+/// 观察线程把文件系统和 SQLite 的耗时从请求临界区彻底移走，命中路径只剩代数比对与响应克隆。
 struct GoalListCacheState {
-    observer: rusqlite::Connection,
+    observer: Arc<Mutex<rusqlite::Connection>>,
     created: Option<std::time::SystemTime>,
     data_version: i64,
     generation: u64,
-    last_external_check: Instant,
     responses: HashMap<Option<String>, GatewayHttpResponse>,
 }
 
@@ -73,6 +72,9 @@ static GOAL_LIST_CACHE: LazyLock<Mutex<HashMap<PathBuf, GoalListCacheState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const GOAL_EXTERNAL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+/// 文件身份（创建时间）只做低频兜底：常规跨进程写入由 10ms 的 `PRAGMA data_version`
+/// 捕获，无需每次外部校验都付一次 Windows `GetFileAttributesEx` 成本。
+const GOAL_CREATED_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn goal_cache_path(axon_root: &Path) -> PathBuf {
     axon_root
@@ -80,53 +82,98 @@ fn goal_cache_path(axon_root: &Path) -> PathBuf {
         .join(CONTROL_DATABASE_FILE_NAME)
 }
 
-fn goal_cache_version(
+/// 请求路径上的状态就绪检查：只做代数比对，不做任何数据库或文件系统 I/O。
+fn ensure_cache_state(
     states: &mut HashMap<PathBuf, GoalListCacheState>,
     db_path: &Path,
     generation: u64,
-    force: bool,
-) -> Option<i64> {
-    let state = match states.entry(db_path.to_path_buf()) {
-        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            let observer = rusqlite::Connection::open(db_path).ok()?;
-            let _ = observer.busy_timeout(std::time::Duration::from_secs(5));
-            entry.insert(GoalListCacheState {
-                observer,
-                created: fs::metadata(db_path)
-                    .and_then(|metadata| metadata.created())
-                    .ok(),
-                data_version: -1,
-                generation: u64::MAX,
-                last_external_check: Instant::now()
-                    .checked_sub(GOAL_EXTERNAL_CHECK_INTERVAL)
-                    .unwrap_or_else(Instant::now),
-                responses: HashMap::new(),
-            })
+) -> Option<()> {
+    if let Some(state) = states.get_mut(db_path) {
+        if state.generation != generation {
+            state.generation = generation;
+            state.responses.clear();
         }
-    };
-    if state.generation != generation {
-        state.generation = generation;
-        state.responses.clear();
+        return Some(());
     }
-    if !force && state.last_external_check.elapsed() < GOAL_EXTERNAL_CHECK_INTERVAL {
-        return Some(state.data_version);
-    }
+    let observer = rusqlite::Connection::open(db_path).ok()?;
+    observer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .ok()?;
+    let data_version = observer
+        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+        .ok()?;
     let created = fs::metadata(db_path)
         .and_then(|metadata| metadata.created())
         .ok();
-    let version = state
-        .observer
-        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
-        .ok()?;
-    state.last_external_check = Instant::now();
-    if state.created != created || state.data_version != version {
-        state.created = created;
-        state.data_version = version;
-        state.responses.clear();
-    }
-    Some(version)
+    LazyLock::force(&GOAL_CACHE_WATCHER);
+    states.insert(
+        db_path.to_path_buf(),
+        GoalListCacheState {
+            observer: Arc::new(Mutex::new(observer)),
+            created,
+            data_version,
+            generation,
+            responses: HashMap::new(),
+        },
+    );
+    Some(())
 }
+
+/// 后台观察线程：按节流节拍刷新所有已登记库的 `data_version`，变化即刻清空响应缓存。
+/// SQLite 观察连接与 `fs::metadata` 都在全局缓存锁之外执行，绝不阻塞命中请求。
+static GOAL_CACHE_WATCHER: LazyLock<()> = LazyLock::new(|| {
+    let _ = std::thread::Builder::new()
+        .name("goal-cache-watcher".to_owned())
+        .spawn(|| {
+            let mut last_created_check = Instant::now()
+                .checked_sub(GOAL_CREATED_CHECK_INTERVAL)
+                .unwrap_or_else(Instant::now);
+            loop {
+                std::thread::sleep(GOAL_EXTERNAL_CHECK_INTERVAL / 2);
+                let paths: Vec<PathBuf> = GOAL_LIST_CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keys()
+                    .cloned()
+                    .collect();
+                if paths.is_empty() {
+                    continue;
+                }
+                let check_created = last_created_check.elapsed() >= GOAL_CREATED_CHECK_INTERVAL;
+                if check_created {
+                    last_created_check = Instant::now();
+                }
+                for path in paths {
+                    let observer = GOAL_LIST_CACHE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&path)
+                        .map(|state| Arc::clone(&state.observer));
+                    let Some(observer) = observer else {
+                        continue;
+                    };
+                    let version = observer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                        .ok();
+                    let created = check_created
+                        .then(|| fs::metadata(&path).and_then(|m| m.created()).ok())
+                        .flatten();
+                    let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(state) = states.get_mut(&path) {
+                        let version = version.unwrap_or(state.data_version);
+                        let created = created.or(state.created);
+                        if state.created != created || state.data_version != version {
+                            state.created = created;
+                            state.data_version = version;
+                            state.responses.clear();
+                        }
+                    }
+                }
+            }
+        });
+});
 
 /// 目标看板 HTTP 适配器。
 pub(crate) struct GoalHttpAdapter {
@@ -189,24 +236,24 @@ impl GoalHttpAdapter {
         let db_path = goal_cache_path(&self.axon_root);
         let key = query.map(ToOwned::to_owned);
         let generation = control_write_generation();
-        let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if goal_cache_version(&mut states, &db_path, generation, false).is_none() {
-            return self.list_inner(query);
-        }
-        if let Some(hit) = states
-            .get(&db_path)
-            .and_then(|state| state.responses.get(&key))
         {
-            return hit.clone();
+            let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if ensure_cache_state(&mut states, &db_path, generation).is_none() {
+                return self.list_inner(query);
+            }
+            if let Some(hit) = states
+                .get(&db_path)
+                .and_then(|state| state.responses.get(&key))
+            {
+                return hit.clone();
+            }
         }
-        drop(states);
         let response = self.list_inner(query);
         if response.status == 200 {
             let mut states = GOAL_LIST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let generation = control_write_generation();
-            if goal_cache_version(&mut states, &db_path, generation, true).is_some() {
+            if ensure_cache_state(&mut states, &db_path, generation).is_some() {
                 if let Some(state) = states.get_mut(&db_path) {
-                    state.generation = generation;
                     if state.responses.len() >= 32 {
                         state.responses.clear();
                     }

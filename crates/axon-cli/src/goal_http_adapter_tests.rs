@@ -417,3 +417,41 @@ fn latest_execution_falls_back_to_the_bound_session() {
         "goal-session-goal-plain"
     );
 }
+
+/// 绕过本进程 `control_write_generation` 的外部写（等价另一进程写库）必须由
+/// 后台观察线程通过 `PRAGMA data_version` 在节流窗口内失效缓存。
+#[test]
+fn goal_list_cache_invalidates_on_external_ledger_write() {
+    use super::goal_cache_path;
+    use std::time::{Duration, Instant};
+
+    let (directory, adapter, store) = fixture();
+    store
+        .create_goal(&goal("goal-external", ScopeRef::global(), 100))
+        .expect("goal");
+    let path = list_path();
+    let (status, first) = get(&adapter, &path, None);
+    assert_eq!(status, 200);
+    assert_eq!(first["returned"].as_u64(), Some(1));
+
+    let db_path = goal_cache_path(directory.path());
+    let external = rusqlite::Connection::open(&db_path).expect("外部连接");
+    external
+        .execute("DELETE FROM goals WHERE goal_id = ?1", ["goal-external"])
+        .expect("外部写库");
+    drop(external);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let (status, body) = get(&adapter, &path, None);
+        assert_eq!(status, 200);
+        if body["returned"].as_u64() == Some(0) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "外部写入后缓存未在观察线程节流窗口内失效"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

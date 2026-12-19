@@ -18,6 +18,10 @@
 //!
 //! 数字只在那套合成库上成立，换规模必须重测。
 
+/// 采样类用例串行锁：默认 `cargo test` 会并行跑多个 ignored 基准，
+/// 相互抢占 CPU/文件系统会把并发噪声误记成被测接口的 p95。
+static PERF_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use std::time::Instant;
 
 use super::GoalHttpAdapter;
@@ -219,6 +223,7 @@ fn goal_list_cache_invalidates_on_ledger_write() {
 #[test]
 #[ignore = "release 构建专用：cargo test --release -- --ignored"]
 fn list_latency_and_body_size_stay_inside_the_contract_budget() {
+    let _guard = PERF_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = fixture();
     let path = format!("{WORKBENCH_PATH_PREFIX}/goals");
     let mut samples = Vec::with_capacity(SAMPLES);
@@ -259,6 +264,7 @@ fn list_latency_and_body_size_stay_inside_the_contract_budget() {
 #[test]
 #[ignore = "release 构建专用：cargo test --release -- --ignored"]
 fn session_check_queries_stay_inside_the_contract_budget() {
+    let _guard = PERF_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = fixture();
     // 订阅校验新增的三条查询：执行绑定、目标、Workspace 注册表。
     let mut samples = Vec::with_capacity(SAMPLES);
@@ -297,6 +303,7 @@ fn session_check_queries_stay_inside_the_contract_budget() {
 #[test]
 #[ignore = "阶段剖析：cargo test --release -p axon-cli --lib goal_list_stage_profile -- --ignored --nocapture"]
 fn goal_list_stage_profile() {
+    let _guard = PERF_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     use super::{GoalQueryService, LIST_LIMIT};
     use axon_domain::{GoalListQuery, GoalQueryScope};
     use axon_session::ResultStore;
