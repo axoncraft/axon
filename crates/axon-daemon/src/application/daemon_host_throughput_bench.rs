@@ -26,6 +26,7 @@ use std::{
 
 const BENCH_CONCURRENCIES_ENV: &str = "AXON_BENCH_CONCURRENCIES";
 const BENCH_TURNS_ENV: &str = "AXON_BENCH_TURNS";
+const BENCH_TURNS_PER_SESSION_ENV: &str = "AXON_BENCH_TURNS_PER_SESSION";
 const BENCH_FRAMES_ENV: &str = "AXON_BENCH_FRAMES";
 const BENCH_DELAY_MS_ENV: &str = "AXON_BENCH_DELAY_MS";
 const BENCH_OUTPUT_ENV: &str = "AXON_BENCH_OUTPUT";
@@ -50,6 +51,7 @@ struct BenchStats {
     requeued: AtomicU64,
     history_integrity_errors: AtomicU64,
     turn_latencies: Mutex<Vec<Duration>>,
+    tick_latencies: Mutex<Vec<Duration>>,
     read_latencies: Mutex<Vec<Duration>>,
     history_latencies: Mutex<Vec<Duration>>,
     errors: Mutex<Vec<String>>,
@@ -165,6 +167,7 @@ fn single_writer_capacity_guard() {
 fn multisession_throughput_matrix() {
     let concurrencies = env_usize_list(BENCH_CONCURRENCIES_ENV, DEFAULT_CONCURRENCIES);
     let turns = env_usize(BENCH_TURNS_ENV, 1000);
+    let turns_per_session = env_usize(BENCH_TURNS_PER_SESSION_ENV, 1);
     let frames = env_usize(BENCH_FRAMES_ENV, 20);
     let delay_ms = env_u64(BENCH_DELAY_MS_ENV, 0);
     let output = std::env::var(BENCH_OUTPUT_ENV).ok();
@@ -172,8 +175,15 @@ fn multisession_throughput_matrix() {
 
     let mut baseline: Option<(f64, f64)> = None;
     for concurrency in concurrencies {
-        let report =
-            run_throughput_case("B1_burst", concurrency, turns, 1, frames, delay_ms, false);
+        let report = run_throughput_case(
+            "B1_burst",
+            concurrency,
+            turns,
+            turns_per_session,
+            frames,
+            delay_ms,
+            false,
+        );
         let line = report.to_string();
         println!("{line}");
         append_report(output.as_deref(), &line);
@@ -344,8 +354,14 @@ fn run_throughput_case(
     let mut diverged = false;
     while settled < total_turns {
         let remaining = (total_turns - settled) as u32;
+        let tick_started = Instant::now();
         match host.primary_turn_tick(remaining) {
             Ok(report) => {
+                stats
+                    .tick_latencies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(tick_started.elapsed());
                 consecutive_locked = 0;
                 rejected_total = rejected_total.saturating_add(report.rejected);
                 for failure in &report.failures {
@@ -409,6 +425,11 @@ fn run_throughput_case(
                 }
             }
             Err(error) => {
+                stats
+                    .tick_latencies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(tick_started.elapsed());
                 let message = error.to_string();
                 if !message.contains("database is locked") {
                     panic!("吞吐 tick 必须成功: {error}");
@@ -438,6 +459,12 @@ fn run_throughput_case(
     let mut turn_latencies = std::mem::take(
         &mut *stats
             .turn_latencies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let mut tick_latencies = std::mem::take(
+        &mut *stats
+            .tick_latencies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
@@ -517,6 +544,8 @@ fn run_throughput_case(
         "turn_p50_ms": percentile_ms(&mut turn_latencies, 50.0),
         "turn_p95_ms": percentile_ms(&mut turn_latencies, 95.0),
         "turn_p99_ms": percentile_ms(&mut turn_latencies, 99.0),
+        "tick_p50_ms": percentile_ms(&mut tick_latencies, 50.0),
+        "tick_p95_ms": percentile_ms(&mut tick_latencies, 95.0),
         "read_samples": read_latencies.len(),
         "read_p50_ms": percentile_ms(&mut read_latencies, 50.0),
         "read_p95_ms": percentile_ms(&mut read_latencies, 95.0),
@@ -525,6 +554,7 @@ fn run_throughput_case(
         "history_load_p95_ms": percentile_ms(&mut history_latencies, 95.0),
         "history_integrity_errors": stats.history_integrity_errors.load(Ordering::Relaxed),
         "errors": errors.len(),
+        "error_samples": errors.iter().take(5).cloned().collect::<Vec<_>>(),
         "rejected": rejected_total,
         "database_is_locked": db_locked,
         "requeued_stale": stats.requeued.load(Ordering::Relaxed),

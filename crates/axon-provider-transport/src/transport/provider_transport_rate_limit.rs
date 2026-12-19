@@ -15,11 +15,11 @@ use crate::runtime_limits::PROVIDER_RATE_BUCKET_IDLE_TIMEOUT_MS;
 
 const PROVIDER_RATE_BUCKET_CAPACITY: u32 = 4;
 const PROVIDER_RATE_REFILL_MS: u64 = 250;
-const PROVIDER_RATE_BUCKET_MAX_CAPACITY: u32 = 64;
-/// 无上游限流头时，连续成功多少次后向上探测一档速率。
+const PROVIDER_RATE_BUCKET_MAX_CAPACITY: u32 = 256;
+/// 无上游限流头时，第一轮保守探测需要连续成功多少次；之后按 TCP 慢启动逐轮减半窗口。
 const PROVIDER_RATE_PROBE_WINDOW: u32 = 8;
-/// 向上探测的补 token 间隔下限；配合 64 突发容量构成安全上限。
-const PROVIDER_RATE_MIN_REFILL_MS: u64 = 10;
+/// 向上探测的补 token 间隔下限；配合 256 突发容量，在无 429 时上限约 1000 req/s。
+const PROVIDER_RATE_MIN_REFILL_MS: u64 = 1;
 /// 限流桶分片数，消除全局单锁竞争。
 const PROVIDER_RATE_BUCKET_SHARDS: usize = 64;
 const REMAINING_REQUEST_HEADERS: &[&str] =
@@ -180,6 +180,7 @@ struct ProviderRateBucket {
     blocked_until: Option<StdInstant>,
     header_controlled: bool,
     probe_successes: u32,
+    probe_ramps: u32,
 }
 
 impl ProviderRateBucket {
@@ -194,6 +195,7 @@ impl ProviderRateBucket {
             blocked_until: None,
             header_controlled: false,
             probe_successes: 0,
+            probe_ramps: 0,
         }
     }
 
@@ -208,6 +210,7 @@ impl ProviderRateBucket {
         };
         self.header_controlled = true;
         self.probe_successes = 0;
+        self.probe_ramps = 0;
         self.capacity = request_limit.clamp(1, PROVIDER_RATE_BUCKET_MAX_CAPACITY);
         self.tokens = self.tokens.min(self.capacity);
         if let Some(request_reset) = request_reset.filter(|reset| !reset.is_zero()) {
@@ -217,13 +220,17 @@ impl ProviderRateBucket {
         }
     }
 
-    /// 连续成功触发一次保守向上探测：先放大突发容量，再缩短补充间隔。
+    /// 连续成功触发一次向上探测：首轮保持 8 次成功的保守起点，之后窗口逐轮减半
+    /// （8→4→2→1），容量与补充速率按 TCP 慢启动指数逼近上游真实承载；
+    /// 一旦出现 429 立刻由 `reset_probe` 退回保守起点。不触碰任何请求形状与缓存前缀。
     fn observe_probe_success(&mut self) {
         self.probe_successes += 1;
-        if self.probe_successes < PROVIDER_RATE_PROBE_WINDOW {
+        let window = (PROVIDER_RATE_PROBE_WINDOW >> self.probe_ramps.min(3)).max(1);
+        if self.probe_successes < window {
             return;
         }
         self.probe_successes = 0;
+        self.probe_ramps = self.probe_ramps.saturating_add(1);
         if self.capacity < PROVIDER_RATE_BUCKET_MAX_CAPACITY {
             self.capacity =
                 (self.capacity.saturating_mul(2)).min(PROVIDER_RATE_BUCKET_MAX_CAPACITY);
@@ -237,6 +244,7 @@ impl ProviderRateBucket {
         self.capacity = PROVIDER_RATE_BUCKET_CAPACITY;
         self.refill = Duration::from_millis(PROVIDER_RATE_REFILL_MS);
         self.probe_successes = 0;
+        self.probe_ramps = 0;
     }
 
     fn take_or_wait(&mut self) -> Duration {
@@ -365,308 +373,5 @@ fn retain_active_buckets(buckets: &mut HashMap<String, ProviderRateBucket>, now:
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axon_agent_runtime::{ProviderStreamingAuthHeaderPlan, ProviderStreamingHttpHeader};
-
-    fn request_plan(
-        endpoint: &str,
-        credential: Option<ProviderStreamingCredentialPlan>,
-    ) -> ProviderStreamingHttpRequestPlan {
-        ProviderStreamingHttpRequestPlan {
-            method: "POST",
-            url: endpoint.to_owned(),
-            headers: Vec::<ProviderStreamingHttpHeader>::new(),
-            auth_header: credential.map(|credential| ProviderStreamingAuthHeaderPlan {
-                credential,
-                header_name: "Authorization".to_owned(),
-                value_prefix: "Bearer ".to_owned(),
-            }),
-            body_text: "{}".to_owned(),
-            server_conversation_state_allowed: false,
-            remote_request_body_allowed: false,
-            reasons: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn rate_scope_groups_paths_by_origin() {
-        assert_eq!(
-            rate_scope(&request_plan("https://api.example.com/v1/responses", None)),
-            rate_scope(&request_plan("https://api.example.com/v1/models", None))
-        );
-        assert_ne!(
-            rate_scope(&request_plan("https://api.example.com/v1/responses", None)),
-            rate_scope(&request_plan(
-                "https://backup.example.com/v1/responses",
-                None
-            ))
-        );
-    }
-
-    #[test]
-    fn rate_scope_separates_credentials_sharing_an_origin() {
-        let endpoint = "https://api.example.com/v1/responses";
-        let first = request_plan(
-            endpoint,
-            Some(ProviderStreamingCredentialPlan::ApiKey("first".to_owned())),
-        );
-        let second = request_plan(
-            endpoint,
-            Some(ProviderStreamingCredentialPlan::ApiKey("second".to_owned())),
-        );
-
-        assert_ne!(rate_scope(&first), rate_scope(&second));
-    }
-
-    #[test]
-    fn response_headers_adapt_bucket_capacity_and_refill() {
-        let request = request_plan("https://adaptive.example/v1/responses", None);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-ratelimit-limit-requests",
-            reqwest::header::HeaderValue::from_static("10"),
-        );
-        headers.insert(
-            "x-ratelimit-remaining-requests",
-            reqwest::header::HeaderValue::from_static("7"),
-        );
-        headers.insert(
-            "x-ratelimit-reset-requests",
-            reqwest::header::HeaderValue::from_static("20s"),
-        );
-
-        observe_response(&request, StatusCode::OK, &headers);
-
-        let scope = rate_scope(&request);
-        let buckets = rate_bucket_shard(&scope)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = buckets.get(&scope).expect("自适应限流桶");
-        assert_eq!(bucket.capacity, 10);
-        assert_eq!(bucket.tokens, 7);
-        assert_eq!(bucket.refill, Duration::from_secs(2));
-        assert!(bucket.header_controlled);
-    }
-
-    #[test]
-    fn adaptive_probe_ramps_under_success_and_resets_on_429_without_touching_request() {
-        let request = request_plan("https://probe.example/v1/responses", None);
-        let before = request.clone();
-        let scope = rate_scope(&request);
-        let empty_headers = HeaderMap::new();
-        for _ in 0..PROVIDER_RATE_PROBE_WINDOW {
-            observe_response(&request, StatusCode::OK, &empty_headers);
-        }
-        {
-            let buckets = rate_bucket_shard(&scope)
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let bucket = &buckets[&scope];
-            assert_eq!(bucket.capacity, PROVIDER_RATE_BUCKET_CAPACITY * 2);
-            assert_eq!(
-                bucket.refill,
-                Duration::from_millis(PROVIDER_RATE_REFILL_MS)
-            );
-        }
-        observe_response(&request, StatusCode::TOO_MANY_REQUESTS, &empty_headers);
-        {
-            let buckets = rate_bucket_shard(&scope)
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let bucket = &buckets[&scope];
-            assert_eq!(bucket.capacity, PROVIDER_RATE_BUCKET_CAPACITY);
-            assert_eq!(
-                bucket.refill,
-                Duration::from_millis(PROVIDER_RATE_REFILL_MS)
-            );
-            assert_eq!(bucket.probe_successes, 0);
-        }
-        assert_eq!(request, before, "探测不得改变 Provider 可见请求形状");
-    }
-
-    #[test]
-    fn reset_header_accepts_milliseconds_seconds_and_plain_seconds() {
-        assert_eq!(parse_duration("250ms"), Some(Duration::from_millis(250)));
-        assert_eq!(parse_duration("2s"), Some(Duration::from_secs(2)));
-        assert_eq!(parse_duration("3"), Some(Duration::from_secs(3)));
-        assert_eq!(parse_duration("1m0s"), Some(Duration::from_mins(1)));
-        assert_eq!(
-            parse_duration("1h2m3s4ms"),
-            Some(Duration::from_millis(3_723_004))
-        );
-    }
-
-    #[test]
-    fn retry_after_blocks_429_even_with_positive_remaining_header() {
-        let request = request_plan("https://retry-after.example/v1/responses", None);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            reqwest::header::RETRY_AFTER,
-            reqwest::header::HeaderValue::from_static("1"),
-        );
-        headers.insert(
-            "x-ratelimit-remaining-requests",
-            reqwest::header::HeaderValue::from_static("1"),
-        );
-
-        observe_response(&request, StatusCode::TOO_MANY_REQUESTS, &headers);
-
-        let scope = rate_scope(&request);
-        let buckets = rate_bucket_shard(&scope)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(buckets[&scope].blocked_until.is_some());
-    }
-
-    #[test]
-    fn websocket_rate_limit_event_blocks_until_primary_reset() {
-        let request = request_plan("https://websocket-limit.example/v1/responses", None);
-        let reset_at = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            .saturating_add(60);
-        let payload = serde_json::json!({
-            "type": "codex.rate_limits",
-            "rate_limits": {
-                "allowed": false,
-                "primary": { "reset_at": reset_at },
-            },
-        })
-        .to_string();
-
-        observe_websocket_rate_limit_event(&request, &payload);
-
-        let scope = rate_scope(&request);
-        let buckets = rate_bucket_shard(&scope)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = &buckets[&scope];
-        assert_eq!(bucket.tokens, 0);
-        assert!(bucket.blocked_until.is_some());
-    }
-
-    #[test]
-    fn websocket_rate_limit_event_uses_secondary_reset_when_primary_is_missing() {
-        let request = request_plan(
-            "https://websocket-secondary-limit.example/v1/responses",
-            None,
-        );
-        let reset_at = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            .saturating_add(60);
-        let payload = serde_json::json!({
-            "type": "codex.rate_limits",
-            "rate_limits": {
-                "allowed": false,
-                "secondary": { "reset_at": reset_at },
-            },
-        })
-        .to_string();
-
-        observe_websocket_rate_limit_event(&request, &payload);
-
-        let scope = rate_scope(&request);
-        let buckets = rate_bucket_shard(&scope)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = &buckets[&scope];
-        assert_eq!(bucket.tokens, 0);
-        assert!(bucket.blocked_until.is_some());
-    }
-
-    #[test]
-    fn websocket_rate_limit_event_without_reset_still_exhausts_bucket() {
-        let request = request_plan("https://websocket-missing-reset.example/v1/responses", None);
-        let payload = serde_json::json!({
-            "type": "codex.rate_limits",
-            "rate_limits": { "limit_reached": true },
-        })
-        .to_string();
-
-        observe_websocket_rate_limit_event(&request, &payload);
-
-        let scope = rate_scope(&request);
-        let buckets = rate_bucket_shard(&scope)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = &buckets[&scope];
-        assert_eq!(bucket.tokens, 0);
-        assert!(bucket.blocked_until.is_none());
-    }
-
-    #[test]
-    fn idle_rate_buckets_are_reclaimed() {
-        let now = StdInstant::now();
-        let mut idle = ProviderRateBucket::new();
-        idle.last_used_at = now
-            .checked_sub(Duration::from_millis(PROVIDER_RATE_BUCKET_IDLE_TIMEOUT_MS))
-            .unwrap();
-        let mut active = ProviderRateBucket::new();
-        active.last_used_at = now;
-        let mut buckets = HashMap::from([("idle".to_owned(), idle), ("active".to_owned(), active)]);
-
-        retain_active_buckets(&mut buckets, now);
-
-        assert!(!buckets.contains_key("idle"));
-        assert!(buckets.contains_key("active"));
-    }
-
-    #[tokio::test]
-    async fn rate_wait_observes_cancellation() {
-        let request = request_plan("https://cancel-limit.example/v1/responses", None);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            reqwest::header::RETRY_AFTER,
-            reqwest::header::HeaderValue::from_static("1"),
-        );
-        observe_response(&request, StatusCode::TOO_MANY_REQUESTS, &headers);
-
-        let cancel_token = RunCancelToken::default();
-        let cancel_trigger = cancel_token.clone();
-        let trigger = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(5));
-            cancel_trigger.cancel();
-        });
-
-        assert!(!wait_for_rate_token(&request, &cancel_token).await);
-        trigger.join().unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn exhausted_endpoint_does_not_block_another_origin() {
-        const LIMITED_ENDPOINT: &str = "https://limited.example/v1/responses";
-        const HEALTHY_ENDPOINT: &str = "https://healthy.example/v1/responses";
-        const PROBE_TIMEOUT_MS: u64 = 1;
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-ratelimit-remaining-requests",
-            reqwest::header::HeaderValue::from_static("0"),
-        );
-        let limited = request_plan(LIMITED_ENDPOINT, None);
-        let healthy = request_plan(HEALTHY_ENDPOINT, None);
-        let cancel_token = RunCancelToken::default();
-        observe_response(&limited, StatusCode::OK, &headers);
-
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(PROBE_TIMEOUT_MS),
-                wait_for_rate_token(&healthy, &cancel_token),
-            )
-            .await
-            .is_ok()
-        );
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(PROBE_TIMEOUT_MS),
-                wait_for_rate_token(&limited, &cancel_token),
-            )
-            .await
-            .is_err()
-        );
-    }
-}
+#[path = "provider_transport_rate_limit_tests.rs"]
+mod tests;

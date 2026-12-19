@@ -2,9 +2,8 @@
 //!
 //! 全部查询都走既有索引做有界聚合，不读取明细记录，可在值守时安全高频调用。
 //!
-//! 入站事实的状态由工作项派生，但**不逐行 JOIN**：在途表与历史表各自的索引已经
-//! 能给出分组计数，「已收到」用总数相减得到。原先的单条 JOIN + GROUP BY 会把每个
-//! 入站行都做两次索引探测与回表，行数一大就退化成正表扫描。
+//! 写中读场景下，读连接持有时长直接决定写门排队：因此把原先 9 条独立 SQL 合并成
+//! 4 条（入站汇总、终态分组、目标与执行分组、积压），语义完全一致而少 5 次语句往返。
 
 use super::SqliteRuntimeStore;
 use super::helpers::{storage, u64_value};
@@ -12,28 +11,6 @@ use crate::ports::{HealthStore, RuntimeHealthCounters, RuntimeStore, RuntimeStor
 use axon_domain::{HealthBacklog, HealthStatusCounts};
 use rusqlite::Connection;
 
-/// 入站事实的「处理中」：只有主 turn 会占用 `running`。
-const INTERACTION_PROCESSING_SQL: &str =
-    "SELECT COUNT(*) FROM work_items WHERE inbox_id IS NOT NULL AND status='running'";
-/// 入站事实的「已收到」：还没有任何工作项（在途或历史）的入站行数。
-const INTERACTION_LINKED_SQL: &str = "SELECT (SELECT COUNT(*) FROM work_items WHERE inbox_id IS NOT NULL) \
-     + (SELECT COUNT(*) FROM work_item_history WHERE inbox_id IS NOT NULL)";
-/// 入站总数：`inbox` 的主键索引即可满足计数。
-const INTERACTION_TOTAL_SQL: &str = "SELECT COUNT(*) FROM inbox";
-/// 在途工作项里已终态的行，按终态类别分组。
-const INTERACTION_TERMINAL_IN_FLIGHT_SQL: &str = "SELECT COALESCE(terminal_kind,status),COUNT(*) \
-     FROM work_items WHERE inbox_id IS NOT NULL \
-       AND status IN ('completed','failed','cancelled') GROUP BY 1";
-/// 历史表里已终态的行，按终态类别分组。
-const INTERACTION_TERMINAL_ARCHIVED_SQL: &str =
-    "SELECT terminal_kind,COUNT(*) FROM work_item_history GROUP BY 1";
-/// 目标按状态分组；`goals_active` 索引可覆盖。
-const GOAL_STATUS_SQL: &str = "SELECT status,COUNT(*) FROM goals GROUP BY status";
-/// 在途 Execution 按状态分组：表本身只留在途行，规模随活跃度走。
-const EXECUTION_IN_FLIGHT_SQL: &str = "SELECT status,COUNT(*) FROM work_items GROUP BY status";
-/// 已归档 Execution 按状态分组；`work_item_history_status` 索引可覆盖。
-const EXECUTION_ARCHIVED_SQL: &str =
-    "SELECT status,COUNT(*) FROM work_item_history GROUP BY status";
 /// 积压：排队与等待中的行，走 `work_items_claim` 索引。
 const EXECUTION_BACKLOG_SQL: &str =
     "SELECT COUNT(*),MIN(created_at_ms) FROM work_items WHERE status IN ('queued','waiting')";
@@ -41,49 +18,67 @@ const EXECUTION_BACKLOG_SQL: &str =
 impl HealthStore for SqliteRuntimeStore {
     fn read_runtime_health(&self, now_ms: u64) -> Result<RuntimeHealthCounters, RuntimeStoreError> {
         self.initialize()?;
-        let connection = self.connection()?;
+        let connection = self.snapshot_connection()?;
+        let (total, linked, processing) = interaction_summary(&connection)?;
+        let mut interaction_statuses = Vec::new();
+        if processing > 0 {
+            interaction_statuses.push(("processing".to_owned(), processing));
+        }
+        interaction_statuses.extend(status_pairs(&connection, INTERACTION_TERMINAL_STATUS_SQL)?);
+        let received = total.saturating_sub(linked);
+        if received > 0 {
+            interaction_statuses.push(("received".to_owned(), received));
+        }
+        let grouped = status_pairs(&connection, GOAL_AND_EXECUTION_STATUS_SQL)?;
+        let goals = HealthStatusCounts::from_statuses(
+            grouped
+                .iter()
+                .filter(|(status, _)| status.starts_with(GOAL_TAG))
+                .map(|(status, count)| (status[GOAL_TAG.len()..].to_owned(), *count)),
+        );
+        let executions = HealthStatusCounts::from_statuses(
+            grouped
+                .iter()
+                .filter(|(status, _)| !status.starts_with(GOAL_TAG))
+                .map(|(status, count)| (status[WORK_TAG.len()..].to_owned(), *count)),
+        );
         Ok(RuntimeHealthCounters {
-            interactions: interaction_counts(&connection)?,
-            goals: HealthStatusCounts::from_statuses(status_pairs(&connection, GOAL_STATUS_SQL)?),
-            executions: execution_counts(&connection)?,
+            interactions: HealthStatusCounts::from_statuses(interaction_statuses),
+            goals,
+            executions,
             execution_backlog: execution_backlog(&connection, now_ms)?,
         })
     }
 }
 
-/// 入站事实的状态分布：处理中、各终态类别、已收到。
-fn interaction_counts(connection: &Connection) -> Result<HealthStatusCounts, RuntimeStoreError> {
-    let total = count(connection, INTERACTION_TOTAL_SQL)?;
-    let processing = count(connection, INTERACTION_PROCESSING_SQL)?;
-    let linked = count(connection, INTERACTION_LINKED_SQL)?;
-    let mut statuses = Vec::new();
-    if processing > 0 {
-        statuses.push(("processing".to_owned(), processing));
-    }
-    statuses.extend(status_pairs(
-        connection,
-        INTERACTION_TERMINAL_IN_FLIGHT_SQL,
-    )?);
-    statuses.extend(status_pairs(connection, INTERACTION_TERMINAL_ARCHIVED_SQL)?);
-    let received = total.saturating_sub(linked);
-    if received > 0 {
-        statuses.push(("received".to_owned(), received));
-    }
-    Ok(HealthStatusCounts::from_statuses(statuses))
-}
+const GOAL_TAG: &str = "g:";
+const WORK_TAG: &str = "w:";
+/// 三项入站汇总一次圆点查询取回，避免持读连接反复进入 SQLite。
+const INTERACTION_SUMMARY_SQL: &str = "SELECT (SELECT COUNT(*) FROM inbox), \
+            (SELECT COUNT(*) FROM work_items WHERE inbox_id IS NOT NULL) \
+          + (SELECT COUNT(*) FROM work_item_history WHERE inbox_id IS NOT NULL), \
+            (SELECT COUNT(*) FROM work_items WHERE inbox_id IS NOT NULL AND status='running')";
+/// 在途与历史终态分组合并成一次扫描。
+const INTERACTION_TERMINAL_STATUS_SQL: &str = "SELECT COALESCE(terminal_kind,status),COUNT(*) FROM work_items \
+      WHERE inbox_id IS NOT NULL AND status IN ('completed','failed','cancelled') GROUP BY 1 \
+      UNION ALL \
+      SELECT terminal_kind,COUNT(*) FROM work_item_history GROUP BY 1";
+/// 目标与执行（在途 + 历史）分组合并，用 tag 前缀区分来源，避免合成状态串撞名。
+const GOAL_AND_EXECUTION_STATUS_SQL: &str = "SELECT 'g:'||status,COUNT(*) FROM goals GROUP BY 1 \
+      UNION ALL SELECT 'w:'||status,COUNT(*) FROM work_items GROUP BY 1 \
+      UNION ALL SELECT 'h:'||status,COUNT(*) FROM work_item_history GROUP BY 1";
 
-/// Execution 的状态分布：在途表与历史表分别聚合后相加。
-fn execution_counts(connection: &Connection) -> Result<HealthStatusCounts, RuntimeStoreError> {
-    let mut statuses = status_pairs(connection, EXECUTION_IN_FLIGHT_SQL)?;
-    statuses.extend(status_pairs(connection, EXECUTION_ARCHIVED_SQL)?);
-    Ok(HealthStatusCounts::from_statuses(statuses))
-}
-
-fn count(connection: &Connection, sql: &str) -> Result<u64, RuntimeStoreError> {
-    let value: i64 = connection
-        .query_row(sql, [], |row| row.get(0))
+fn interaction_summary(connection: &Connection) -> Result<(u64, u64, u64), RuntimeStoreError> {
+    let (total, linked, processing): (i64, i64, i64) = connection
+        .query_row(INTERACTION_SUMMARY_SQL, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .map_err(storage)?;
-    u64_value(value).map_err(storage)
+    Ok((
+        u64_value(total).map_err(storage)?,
+        u64_value(linked).map_err(storage)?,
+        u64_value(processing).map_err(storage)?,
+    ))
 }
 
 fn status_pairs(

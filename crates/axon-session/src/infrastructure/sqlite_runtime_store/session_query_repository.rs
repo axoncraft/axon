@@ -56,7 +56,7 @@ fn read_session_summary(row: &Row<'_>) -> rusqlite::Result<SessionSummaryRow> {
 
 impl SessionQueryStore for SqliteRuntimeStore {
     fn list_session_summaries(&self) -> Result<Vec<SessionSummaryRow>, InteractionStoreError> {
-        let connection = self.connection().map_err(store_error)?;
+        let connection = self.snapshot_connection().map_err(store_error)?;
         let mut statement = connection
             .prepare(SELECT_SESSION_SUMMARIES)
             .map_err(store_error)?;

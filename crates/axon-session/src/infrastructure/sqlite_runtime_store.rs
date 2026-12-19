@@ -382,6 +382,12 @@ impl SqliteRuntimeStore {
         f(&connection).map_err(|error| RuntimeStoreError::Storage(error.to_string()))
     }
 
+    /// 取一条只读池连接，供需要多语句但全程只读的聚合路径复用（如健康汇总与会话列表）。
+    /// 带 `query_only`，不占用单写者门，写中读不会被并发写事务排队。
+    pub(crate) fn snapshot_connection(&self) -> Result<PooledConnection<'_>, RuntimeStoreError> {
+        self.control.read_connection()
+    }
+
     /// 在待消费队列库上执行一次只读查询。
     pub fn with_outbox_read_connection<T>(
         &self,

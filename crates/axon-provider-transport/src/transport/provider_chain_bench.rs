@@ -52,6 +52,9 @@ struct MockStats {
     head_requests: AtomicU64,
     sse_requests: AtomicU64,
     failures_503: AtomicU64,
+    prefix_hits: AtomicU64,
+    prefix_total: AtomicU64,
+    first_body_prefix: std::sync::Mutex<Option<String>>,
 }
 
 struct MockProvider {
@@ -109,7 +112,7 @@ impl Drop for MockProvider {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
+fn read_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
     // 借用 socket 而非 try_clone：Windows 上关闭复制句柄会中止共享连接，破坏 keep-alive。
     let mut reader = BufReader::new(&mut *stream);
     let mut request_line = String::new();
@@ -135,9 +138,17 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
     if content_length > 0 {
         let mut body = vec![0_u8; content_length];
         reader.read_exact(&mut body).ok()?;
+        let prefix_len = body.len().min(512);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hasher::write(&mut hasher, &body[..prefix_len]);
+        return Some((
+            request_line,
+            headers,
+            format!("{:016x}", std::hash::Hasher::finish(&hasher)),
+        ));
     }
     let _ = headers;
-    Some((request_line, headers))
+    Some((request_line, headers, String::new()))
 }
 
 fn serve_connection(mut stream: TcpStream, config: MockConfig, stats: Arc<MockStats>) {
@@ -147,12 +158,23 @@ fn serve_connection(mut stream: TcpStream, config: MockConfig, stats: Arc<MockSt
     let _ = stream.set_nodelay(true);
     let mut served = 0_u64;
     loop {
-        let Some((request_line, headers)) = read_request(&mut stream) else {
+        let Some((request_line, headers, body_prefix_hash)) = read_request(&mut stream) else {
             return;
         };
         let seq = stats.requests.fetch_add(1, Ordering::Relaxed) + 1;
         served += 1;
         let is_head = request_line.starts_with("HEAD ");
+        if !is_head && !body_prefix_hash.is_empty() {
+            stats.prefix_total.fetch_add(1, Ordering::Relaxed);
+            let mut first = stats
+                .first_body_prefix
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let expected = first.get_or_insert_with(|| body_prefix_hash.clone());
+            if expected == &body_prefix_hash {
+                stats.prefix_hits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let keep_alive = !headers.to_ascii_lowercase().contains("connection: close");
         if is_head {
             stats.head_requests.fetch_add(1, Ordering::Relaxed);
@@ -453,6 +475,21 @@ fn provider_chain_bench() {
             assert_eq!(sample.ok, sample.requests, "稳定态不得有失败请求");
         }
     }
+    let prefix_hits = prewarm.stats.prefix_hits.load(Ordering::Relaxed);
+    let prefix_total = prewarm.stats.prefix_total.load(Ordering::Relaxed);
+    let hit_rate = if prefix_total == 0 {
+        1.0
+    } else {
+        prefix_hits as f64 / prefix_total as f64
+    };
+    println!(
+        "[bench] cache_prefix_hits={prefix_hits}/{prefix_total} hit_rate={:.4}",
+        hit_rate * 100.0
+    );
+    assert!(
+        hit_rate >= 0.99,
+        "Provider 可见缓存前缀命中率必须 ≥99%，实测 {prefix_hits}/{prefix_total}"
+    );
 
     // 3. 断线重连：上游每应答一次即关闭连接，观察 transport 层是否能自愈。
     let reconnect = MockProvider::start(MockConfig {

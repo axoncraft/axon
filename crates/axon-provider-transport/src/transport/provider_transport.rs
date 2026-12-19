@@ -327,29 +327,41 @@ where
     // reqwest 不暴露「请求体写完」事件：建连、上传与等响应头在同一个 await 内，
     // 因此这一段按 ttft 预算收口（建连另有 client 级 connect_timeout 约束）。
     watchdog.enter(ProviderCallPhase::Ttft);
-    let response = match watchdog
-        .guard_with_progress(outbound.send(), cancel_token, &mut on_progress)
-        .await
-    {
-        ProviderWait::Ready(Ok(response)) => response,
-        ProviderWait::Ready(Err(error)) => {
-            let error = network_error(error);
-            return fallback_to_non_stream_responses_with_callback(
-                &input,
-                error,
-                cancel_token,
-                &mut watchdog,
-                &mut on_sse_line,
-                &mut on_progress,
-            )
-            .await;
-        }
-        ProviderWait::Deadline { phase, budget } => {
-            // 上游静默不触发 non-stream 兜底：同一上游同样会静默，只会再等一轮预算。
-            return Ok(ProviderCallWatchdog::timeout_outcome(phase, budget, None));
-        }
-        ProviderWait::Cancelled => {
-            return Ok(transport_error("provider streaming 已取消", None));
+    // 连接池复用的旧连接可能在上游刚关闭后被取到，首包发送会因对端 FIN 失败。
+    // 尚未收到任何响应字节时，用全新连接重试一次（仍受同一 ttft 预算与取消信号约束），
+    // 避免把可自愈的 stale keep-alive 竞态放大成用户可见失败，且不改变请求形状与缓存前缀。
+    let mut send_attempt = 0_u8;
+    let response = loop {
+        let Some(request) = outbound.try_clone() else {
+            return Ok(transport_error("provider 请求不可克隆", None));
+        };
+        match watchdog
+            .guard_with_progress(request.send(), cancel_token, &mut on_progress)
+            .await
+        {
+            ProviderWait::Ready(Ok(response)) => break response,
+            ProviderWait::Ready(Err(error)) if send_attempt == 0 && !error.is_timeout() => {
+                send_attempt += 1;
+            }
+            ProviderWait::Ready(Err(error)) => {
+                let error = network_error(error);
+                return fallback_to_non_stream_responses_with_callback(
+                    &input,
+                    error,
+                    cancel_token,
+                    &mut watchdog,
+                    &mut on_sse_line,
+                    &mut on_progress,
+                )
+                .await;
+            }
+            ProviderWait::Deadline { phase, budget } => {
+                // 上游静默不触发 non-stream 兜底：同一上游同样会静默，只会再等一轮预算。
+                return Ok(ProviderCallWatchdog::timeout_outcome(phase, budget, None));
+            }
+            ProviderWait::Cancelled => {
+                return Ok(transport_error("provider streaming 已取消", None));
+            }
         }
     };
     let status = response.status();

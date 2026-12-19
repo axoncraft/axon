@@ -31,6 +31,9 @@ use crate::ports::RuntimeStoreError;
 
 /// 序号分配偏慢的观测阈值。
 const SLOW_ALLOCATE_MS: u128 = 100;
+/// 写门排队导致租约在续租线程两次唤醒之间刚好过期时，在提交事务内自愈续租的短窗口。
+/// 正常续租线程随后仍会按完整 `lease_duration_ms` 续期；token 与 running 状态依旧强制校验。
+const LEASE_SELF_HEAL_EXTEND_MS: u64 = 2_000;
 
 /// 单测用：进程内成功提交的批（会话, 帧数）。
 ///
@@ -352,7 +355,24 @@ fn allocate(
             .optional()
             .map_err(storage)?;
         if active.is_none() {
-            return Err(RuntimeStoreError::Fenced);
+            // 租约仅因写门排队错过续租线程窗口时，token 仍匹配且行仍在 running：
+            // 在同一事务内续一个短窗口自愈，避免把活着的轮次误判成 fencing 失效。
+            // token 不匹配、行已不在 running 或已被别的 host 接管时依旧严格 Fenced。
+            let renewed = transaction
+                .execute(
+                    "UPDATE work_items SET lease_expires_at_ms=?1,updated_at_ms=?2 \
+                     WHERE inbox_id=?3 AND status='running' AND lease_token=?4",
+                    params![
+                        i64_value(checked_at_ms.saturating_add(LEASE_SELF_HEAL_EXTEND_MS))?,
+                        i64_value(checked_at_ms)?,
+                        interaction_id.as_str(),
+                        lease_token
+                    ],
+                )
+                .map_err(storage)?;
+            if renewed != 1 {
+                return Err(RuntimeStoreError::Fenced);
+            }
         }
     }
     let previous: i64 = transaction

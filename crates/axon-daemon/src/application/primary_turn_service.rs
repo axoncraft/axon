@@ -28,9 +28,9 @@ const LEASE_RENEWAL_THREAD_NAME: &str = "primary-turn-lease-renewal";
 /// 续租要覆盖一次写锁等待、一次 WAL 回写与一次 GC 抖动：按剩余一半续租时，
 /// 一次慢写入就能让 120 秒的租约在两次续租之间掉到零，supervisor 随后会把一个
 /// 其实还活着的轮次收口成中断，界面那边就只剩一张「运行证据已过期」的卡。
-const LEASE_RENEWAL_INTERVAL_DIVISOR: u64 = 3;
+const LEASE_RENEWAL_INTERVAL_DIVISOR: u64 = 4;
 /// 续租遇到存储抖动时的重新尝试间隔。
-const LEASE_RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(750);
+const LEASE_RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(300);
 /// 存储抖动期间的告警节流：约 30 秒留一条，风暴里不刷日志。
 const LEASE_RENEWAL_WARN_EVERY: u32 = 40;
 /// 批内补位轮询间隔。
