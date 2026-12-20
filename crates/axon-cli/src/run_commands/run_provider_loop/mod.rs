@@ -272,11 +272,12 @@ pub(super) fn run_provider_single_channel(
         performance.record(TurnPerformanceStage::ProviderRuntimeReady);
     }
 
-    // 阶段计时分级输出：每轮 debug（默认级别不落盘）；单阶段超过阈值升 warning；
+    // 阶段计时分级输出：每轮 debug（默认级别不落盘）；单轮或整轮工具阶段超过阈值才升 warning；
     // run 收尾汇总一条（正常 info，慢 run 升 warning 作为归因锚点）。
-    // 有界输出，避免无界日志膨胀浪费空间。
+    // 阈值按线上分位标定（工具单轮 p99≈31s），避免逐轮重复 WARN 刷屏。
     const PROVIDER_EXCHANGE_WARN_MS: u128 = 60_000;
-    const TOOL_EXECUTION_WARN_MS: u128 = 5_000;
+    const TOOL_EXECUTION_WARN_MS: u128 = 30_000;
+    const TOOL_EXECUTION_TURN_WARN_MS: u128 = 60_000;
     const TURN_ORCHESTRATION_WARN_MS: u128 = 120_000;
     let turn_orchestration_started = std::time::Instant::now();
     let provider_exchange_total_ms = Cell::new(0u64);
@@ -398,7 +399,9 @@ pub(super) fn run_provider_single_channel(
         tool_execution_rounds.get(),
         tool_execution_total_ms.get()
     );
-    if turn_orchestration_total_ms as u128 >= TURN_ORCHESTRATION_WARN_MS {
+    if turn_orchestration_total_ms as u128 >= TURN_ORCHESTRATION_WARN_MS
+        || tool_execution_total_ms.get() as u128 >= TOOL_EXECUTION_TURN_WARN_MS
+    {
         // 慢 run 在 Warning+ 级部署里也可见：总耗时减两阶段耗时即 harness 间隔。
         axon_logger::warning(&format!("慢 run 归因: {turn_phase_summary}"));
     } else {

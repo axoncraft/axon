@@ -1,14 +1,55 @@
 use std::path::Path;
 
 use axon_agent_runtime::{
-    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryConfig, MemoryOrchestrator, MemorySqliteRecord,
+    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryConfig, MemoryOrchestrator,
+    MemorySqliteRecord, MemoryTextDocument,
 };
+use axon_config::ConfigLoader;
 use axon_domain::{
     CellId, MemoryCandidateId, MemoryId, MemoryKind, MemoryRecord, MemorySourceOrigin,
     MemorySourceTrace, MemoryState, SessionId,
 };
 
 use super::*;
+
+#[test]
+fn open_memory_ops_context_reuses_shared_orchestrator_after_index_write() {
+    let root = axon_test_support::test_temp_root()
+        .join(format!("axon-memory-ops-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("config.toml");
+    let config = AxonConfig::default();
+    ConfigLoader::save_to_path(&config_path, &config).unwrap();
+
+    let shared = axon_memory_read::init_memory_orchestrator(&config_path, &config)
+        .expect("共享 orchestrator 应可初始化");
+    shared
+        .text_index()
+        .expect("文本索引应可打开")
+        .upsert_document(&MemoryTextDocument {
+            memory_id: MemoryId(99),
+            content_ref: Some("memory-ref:shared-ops".to_owned()),
+            evidence_ref: None,
+            tombstone_ref: None,
+            memory_summary: Some("shared orchestrator warm up".to_owned()),
+        })
+        .expect("共享 orchestrator 应可写入文本索引");
+
+    let context = open_memory_ops_context(&config_path, &config);
+    let context = match context {
+        Ok(context) => context,
+        Err(error) => panic!("memory ops 不应因 Tantivy 写锁冲突失败：{error}"),
+    };
+    // 必须实际触发一次写操作：Shared writer 是惰性创建的，仅 open 成功无法拦住旧实现。
+    context
+        .orchestrator
+        .text_index()
+        .expect("文本索引应可打开")
+        .delete_documents(&[MemoryId(99)])
+        .expect("memory ops 应复用共享写者完成投影清理");
+    let _ = std::fs::remove_dir_all(root);
+}
 
 #[test]
 fn export_import_v3_preserves_summary_scope_and_kind() {

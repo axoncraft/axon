@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use axon_agent_runtime::{
@@ -51,8 +51,6 @@ static MEMORY_SCHEMA_READY: LazyLock<Mutex<HashSet<PathBuf>>> =
 pub struct MemoryHttpAdapter {
     axon_root: PathBuf,
     config_path: PathBuf,
-    /// 投影清理专用运行时；构建代价高（Tantivy + 可选 HNSW），进程内只建一次。
-    projection_runtime: OnceLock<MemoryOrchestrator>,
 }
 
 impl MemoryHttpAdapter {
@@ -62,7 +60,6 @@ impl MemoryHttpAdapter {
         Self {
             axon_root: axon_root.into(),
             config_path: config_path.into(),
-            projection_runtime: OnceLock::new(),
         }
     }
 
@@ -101,19 +98,14 @@ impl MemoryHttpAdapter {
         Ok(store)
     }
 
-    /// 投影清理运行时；首次使用时构建，之后复用同一份索引句柄。
-    fn projection_runtime(&self) -> Result<&MemoryOrchestrator, MemoryHttpError> {
-        if let Some(runtime) = self.projection_runtime.get() {
-            return Ok(runtime);
-        }
-        let runtime = MemoryOrchestrator::init(self.memory_config()?).map_err(|error| {
-            MemoryHttpError::internal(format!("初始化 Memory 运行时失败：{error:?}"))
-        })?;
-        // 并发首用只保留先到者；重复构建幂等。
-        let _ = self.projection_runtime.set(runtime);
-        self.projection_runtime
-            .get()
-            .ok_or_else(|| MemoryHttpError::internal("初始化 Memory 运行时失败"))
+    /// 治理清理复用进程级共享运行时，与写入/召回/巩固共用同一份 Tantivy 写者，
+    /// 避免独立 `MemoryOrchestrator::init` 撞 `.tantivy-writer.lock` 引发 LockBusy。
+    fn projection_runtime(&self) -> Result<MemoryOrchestrator, MemoryHttpError> {
+        let loaded = ConfigLoader::load_from_path(&self.config_path)
+            .map_err(|error| MemoryHttpError::internal(format!("加载 Axon 配置失败：{error:?}")))?;
+        axon_memory_read::init_memory_orchestrator(&self.config_path, &loaded.config).map_err(
+            |error| MemoryHttpError::internal(format!("初始化 Memory 运行时失败：{error}")),
+        )
     }
 
     /// 解析当前登录 owner。

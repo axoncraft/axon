@@ -14,7 +14,7 @@ use axon_config::{
 use axon_geolocation::{
     GeoCoordinates, GeoPositionSource, GeocodeProvider, NATIVE_TIMEOUT_DESKTOP_MS,
     NATIVE_TIMEOUT_MANUAL_MS, NativeLocationError, REVERSE_GEOCODE_TIMEOUT_MS, ResolvedAddress,
-    filter::filter_coordinates,
+    filter::{LocationFilterRejection, filter_coordinates},
     native::{NativeCapabilityStatus, capture_native_location},
     now_unix_ms,
     reverse_geocode::{self, GeocodeCredentials},
@@ -277,10 +277,13 @@ fn resolve_client_for_turn(
     let filtered = match filter_coordinates(sample.coords) {
         Ok(coords) => coords,
         Err(rejection) => {
-            axon_logger::warning(&format!(
-                "client_location_rejected: {}",
-                rejection.message()
-            ));
+            let message = rejection.message();
+            if rejection == LocationFilterRejection::IpSourceBlocked {
+                // 反 IP 漂移拦截属设计内预期，不按 WARN 刷屏。
+                axon_logger::debug(&format!("client_location_rejected: {message}"));
+            } else {
+                axon_logger::warning(&format!("client_location_rejected: {message}"));
+            }
             return None;
         }
     };
@@ -309,6 +312,15 @@ fn daemon_failure_backoff_ms(error: &NativeLocationError) -> u64 {
         | NativeLocationError::Filtered(_) => DAEMON_HARD_FAILURE_BACKOFF_MS,
         NativeLocationError::Timeout => DAEMON_SOFT_FAILURE_BACKOFF_MS,
     }
+}
+
+/// 反 IP 漂移拦截在 Clash TUN 下是设计内预期，只记 DEBUG，不按 WARN 刷屏。
+fn is_expected_ip_source_filter(error: &NativeLocationError) -> bool {
+    matches!(
+        error,
+        NativeLocationError::Filtered(message)
+            if message == &LocationFilterRejection::IpSourceBlocked.message()
+    )
 }
 
 fn resolve_daemon_for_turn(
@@ -392,7 +404,13 @@ fn resolve_daemon_for_turn(
         }
         Err(error) => {
             let reason = error.to_string();
-            axon_logger::warning(&format!("daemon_location_capture_failed: {reason}"));
+            if is_expected_ip_source_filter(&error) {
+                // Clash TUN 下基于 IP 的定位回落属设计内预期，逐次记 DEBUG；
+                // 权限/超时/能力不可用等真实故障仍按 WARN 上报。退避状态照常记录。
+                axon_logger::debug(&format!("daemon_location_capture_failed: {reason}"));
+            } else {
+                axon_logger::warning(&format!("daemon_location_capture_failed: {reason}"));
+            }
             record_daemon_failure(runtime_root, reason, daemon_failure_backoff_ms(&error), now);
             None
         }

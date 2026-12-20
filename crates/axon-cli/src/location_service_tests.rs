@@ -7,7 +7,10 @@ use axon_config::{AxonConfig, ConfigLoader, set_provider_credential};
 use axon_geolocation::{GeoCoordinates, GeoPositionSource, GeocodeProvider, now_unix_ms};
 use serde_json::json;
 
-use super::{location_status, parse_client_sample, resolve_client_coords, resolve_turn_locations};
+use super::{
+    is_expected_ip_source_filter, location_status, parse_client_sample, resolve_client_coords,
+    resolve_turn_locations,
+};
 use crate::location_cache::{
     DAEMON_HARD_FAILURE_BACKOFF_MS, DaemonLocationCache, L2CacheEntry, L2FlightAcquire,
     acquire_or_wait_l2_flight, has_cached_capability_probe,
@@ -15,8 +18,32 @@ use crate::location_cache::{
     next_l2_revision, persist_l2_cache, persist_l2_cache_with_revision, record_daemon_failure,
     snapshot_daemon_status, store_daemon_l1,
 };
+use axon_geolocation::{NativeLocationError, filter::LocationFilterRejection};
 
 static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+#[test]
+fn ip_source_blocked_is_expected_while_real_location_failures_are_not() {
+    assert!(is_expected_ip_source_filter(
+        &NativeLocationError::Filtered(LocationFilterRejection::IpSourceBlocked.message())
+    ));
+    assert!(!is_expected_ip_source_filter(
+        &NativeLocationError::Filtered(
+            LocationFilterRejection::AccuracyTooLow {
+                accuracy_meters: 5_000,
+                limit_meters: 100,
+            }
+            .message()
+        )
+    ));
+    assert!(!is_expected_ip_source_filter(&NativeLocationError::Timeout));
+    assert!(!is_expected_ip_source_filter(
+        &NativeLocationError::PermissionDenied
+    ));
+    assert!(!is_expected_ip_source_filter(
+        &NativeLocationError::Unavailable("no provider".to_owned())
+    ));
+}
 
 fn lock_test_serial() -> MutexGuard<'static, ()> {
     TEST_SERIAL

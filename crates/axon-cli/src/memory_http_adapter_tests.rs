@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use axon_agent_runtime::MemoryTextDocument;
 use axon_config::AxonConfig;
 use axon_domain::{
     CellId, MemoryCandidateId, MemoryRecord, MemorySourceOrigin, MemorySourceTrace, MemoryState,
@@ -20,6 +21,48 @@ pub(super) fn test_adapter(test_name: &str) -> (MemoryHttpAdapter, PathBuf) {
     axon_config::ConfigLoader::save_to_path(&config_path, &AxonConfig::default())
         .expect("测试配置应可写入");
     (MemoryHttpAdapter::new(&root, &config_path), root)
+}
+
+#[test]
+fn governance_forget_reuses_shared_orchestrator_after_index_write() {
+    let (adapter, root) = test_adapter("governance-shared-orchestrator");
+    seed(
+        &root,
+        &[record(
+            99,
+            MemoryKind::Knowledge,
+            None,
+            "workspace:registered",
+        )],
+    );
+
+    // 模拟守护进程已通过共享缓存写文本索引，IndexWriter 持住写锁。
+    let config_path = root.join("config.toml");
+    let loaded = ConfigLoader::load_from_path(&config_path).expect("测试配置应可加载");
+    let shared = axon_memory_read::init_memory_orchestrator(&config_path, &loaded.config)
+        .expect("共享 orchestrator 应可初始化");
+    shared
+        .text_index()
+        .expect("文本索引应可打开")
+        .upsert_document(&MemoryTextDocument {
+            memory_id: MemoryId(99),
+            content_ref: Some("memory-ref:99".to_owned()),
+            evidence_ref: None,
+            tombstone_ref: None,
+            memory_summary: Some("shared orchestrator warm up".to_owned()),
+        })
+        .expect("共享 orchestrator 应可写入文本索引");
+
+    // 治理遗忘必须复用同一 orchestrator 的写者，不能再新建 IndexWriter 撞写锁。
+    let (status, payload) = post(&adapter, "/api/v1/memory/99/forget", &[]);
+    assert_eq!(
+        status, 200,
+        "治理遗忘不应因 Tantivy 写锁冲突失败：{payload}"
+    );
+    assert_eq!(
+        payload["needsRepair"], false,
+        "投影清理应复用共享写者：{payload}"
+    );
 }
 
 pub(super) fn record(

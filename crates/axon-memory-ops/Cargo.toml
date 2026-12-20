@@ -12,6 +12,7 @@ axon-crypto = { path = "../axon-crypto" }
 axon-display = { path = "../axon-display" }
 axon-domain = { path = "../axon-domain" }
 axon-jsonl = { path = "../axon-jsonl" }
+axon-memory-read = { path = "../axon-memory-read" }
 axon-time = { path = "../axon-time" }
 base64.workspace = true
 chacha20poly1305 = "0.11"

@@ -5,9 +5,7 @@
 
 use std::path::Path;
 
-use axon_agent_runtime::{
-    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryConfig as AxonMemoryConfig, MemoryOrchestrator,
-};
+use axon_agent_runtime::MemoryOrchestrator;
 use axon_config::AxonConfig;
 pub(crate) use axon_display::display_path;
 use axon_time::unix_now_ms;
@@ -67,16 +65,10 @@ pub fn open_memory_ops_context(
     config_path: &Path,
     config: &AxonConfig,
 ) -> Result<MemoryOpsContext, String> {
-    let axon_root = axon_config::runtime_axon_root_path(config_path)
-        .map_err(|_| "无法解析用户级 Axon 目录".to_owned())?;
-    let memory_config = AxonMemoryConfig::from_config_dir(
-        &axon_root,
-        config.memory.embedding.enabled,
-        memory_embedding_dimension(config),
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    let orchestrator =
-        MemoryOrchestrator::init(memory_config).map_err(|error| format!("{error:?}"))?;
+    // 统一复用进程级共享 orchestrator，与召回/写入/巩固共用 Tantivy 写者，
+    // 避免 session cleanup 或 memory ops 另建写者时撞 `.tantivy-writer.lock`。
+    let orchestrator = axon_memory_read::init_memory_orchestrator(config_path, config)
+        .map_err(|error| format!("memory orchestrator unavailable: {error}"))?;
     Ok(MemoryOpsContext { orchestrator })
 }
 
@@ -109,14 +101,6 @@ fn bounded_limit(limit: Option<usize>) -> Result<usize, &'static str> {
 
 fn now_ms() -> u64 {
     unix_now_ms()
-}
-
-fn memory_embedding_dimension(config: &AxonConfig) -> usize {
-    if config.memory.embedding.enabled {
-        config.memory.embedding.dimension
-    } else {
-        MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-    }
 }
 
 #[cfg(test)]
