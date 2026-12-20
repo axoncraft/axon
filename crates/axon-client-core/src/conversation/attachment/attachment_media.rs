@@ -224,8 +224,12 @@ fn read_local_chunk(path: &str, range: Option<&str>) -> Result<MediaChunk, Media
 }
 
 /// 远端媒体：先取首段拿总长，再按 `Range` 命中首段或重读目标区间。
+///
+/// 首段只取 512 KiB：足以覆盖 faststart MP4 的 `moov`（含索引），又把穿透
+/// 链路单次 JSON + base64 转发量降下来，避免回环代理写超时把起播打断。
 fn read_remote_chunk(path: &str, range: Option<&str>) -> Result<MediaChunk, MediaChunkError> {
-    let head_end = MAX_RANGE_BYTES.saturating_sub(1);
+    const FIRST_CHUNK_BYTES: u64 = 512 * 1024;
+    let head_end = FIRST_CHUNK_BYTES - 1;
     let (head, mime, total) = read_preview_range(path, 0, head_end)?;
     let head_span = (0, head_end.min(total.saturating_sub(1)));
     let span = match range {

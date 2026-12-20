@@ -42,6 +42,8 @@ export const MarkdownMedia: React.FC<{
   const [visible, setVisible] = React.useState(false);
   const [source, setSource] = React.useState<string | null>(null);
   const [failed, setFailed] = React.useState(false);
+  /** 具体失败原因；地址解析与播放器加载分开记，避免只剩一句笼统提示。 */
+  const [failureReason, setFailureReason] = React.useState<string | null>(null);
   /** 重试计数：变化时重新走一遍媒体地址解析。 */
   const [retry, setRetry] = React.useState(0);
 
@@ -74,70 +76,56 @@ export const MarkdownMedia: React.FC<{
     if (!visible) {
       setSource(null);
       setFailed(false);
+      setFailureReason(null);
       return undefined;
     }
     let disposed = false;
     setSource(null);
     setFailed(false);
+    setFailureReason(null);
     const current = candidatesRef.current;
     // 远程媒体交给 webview 自己取：这里只负责本地媒体的字节通道。
     if (current.length === 0) {
       setSource(destination);
       return undefined;
     }
-    const first = current[0];
-    /*
-     * 桌面宿主 + 本机绝对路径：把地址交给自定义协议，由 webview 按 Range 拉取。
-     * 这条路不经过 data URL，长视频的内存占用与文件大小解耦。
-     */
-    if (first !== undefined && isDesktopHost() && isAbsoluteMediaPath(first)) {
-      void attachmentMediaUrl(first).then(
-        (url) => {
+    const desktop = isDesktopHost();
+    const native = isNativeHost();
+    void (async () => {
+      let lastError = '没有可解析的媒体地址';
+      if (!desktop && !native) {
+        lastError = '当前运行环境不支持本地媒体流';
+      }
+      /*
+       * 候选按序逐个尝试，与图片通道同一口径：首个候选来自会话路径解析，未必
+       * 与文件实际位置一致，后面的清洗写法才是后备。桌面拿到 null 时退回自定义
+       * 协议；移动端拿不到地址则保留最后一个错误原因，交给失败态显示。
+       */
+      for (const candidate of current) {
+        if ((!desktop && !native) || !isAbsoluteMediaPath(candidate)) continue;
+        try {
+          const url = await attachmentMediaUrl(candidate);
           if (disposed) return;
           if (url !== null) {
             setSource(url);
             return;
           }
-          void import('@tauri-apps/api/core').then(
-            ({ convertFileSrc }) => {
-              if (!disposed) setSource(convertFileSrc(first, 'axon-attachment'));
-            },
-            () => {
-              if (!disposed) setFailed(true);
-            },
-          );
-        },
-        () => {
-          if (!disposed) setFailed(true);
-        },
-      );
-      return () => {
-        disposed = true;
-      };
-    }
-    /*
-     * 移动端云档案：向宿主要一个带查询串凭据的媒体 URL，播放器自己发 Range。
-     * 本机档案没有网关地址，宿主管线返回 null，明确失败并允许重试。
-     */
-    if (first !== undefined && isNativeHost() && isAbsoluteMediaPath(first)) {
-      void attachmentMediaUrl(first).then(
-        (url) => {
-          if (disposed) return;
-          if (url === null) {
-            setFailed(true);
-          } else {
-            setSource(url);
+          if (desktop) {
+            const { convertFileSrc } = await import('@tauri-apps/api/core');
+            if (disposed) return;
+            setSource(convertFileSrc(candidate, 'axon-attachment'));
+            return;
           }
-        },
-        () => {
-          if (!disposed) setFailed(true);
-        },
-      );
-      return () => {
-        disposed = true;
-      };
-    }
-    setFailed(true);
+          lastError = '当前档案没有可直连的媒体地址';
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      if (!disposed) {
+        setFailureReason(lastError);
+        setFailed(true);
+      }
+    })();
     return () => {
       disposed = true;
     };
@@ -145,7 +133,19 @@ export const MarkdownMedia: React.FC<{
 
   const label = alt.length > 0 ? alt : kind === 'audio' ? '音频' : '视频';
   /** 媒体元素加载失败时进入失败态，由用户点重试再走一遍地址解析。 */
-  const handleMediaError = () => {
+  const handleMediaError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
+    const code = event.currentTarget.error?.code;
+    const reason =
+      code === 1
+        ? '加载被中断'
+        : code === 2
+          ? '网络中断或地址不可达'
+          : code === 3
+            ? '媒体解码失败'
+            : code === 4
+              ? '格式不受支持或地址无效'
+              : null;
+    setFailureReason(reason);
     setFailed(true);
   };
 
@@ -159,6 +159,9 @@ export const MarkdownMedia: React.FC<{
         >
           {kind === 'audio' ? '音频无法播放' : '视频无法播放'}
         </span>
+        {failureReason !== null && (
+          <span className="text-meta text-text-tertiary">{failureReason}</span>
+        )}
         <button
           type="button"
           onClick={() => {

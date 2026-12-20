@@ -52,8 +52,10 @@ pub fn ensure_started() {
     });
 }
 
-/// 单连接读写超时。
-const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 请求头读取超时。
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 响应体写入超时；穿透链路分块转发可能跨越数秒，5 秒会把起播直接打断。
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// 请求行与单个请求头的长度上限。
 const MAX_LINE_BYTES: usize = 8 * 1024;
 /// 请求头总长度上限。
@@ -97,8 +99,8 @@ impl Drop for ActiveGuard {
 
 /// 处理一条播放器连接。
 fn handle_connection(mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     if ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_CONCURRENT {
         ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         write_error(&mut stream, 503, "too_many_connections", "媒体代理连接已满");
