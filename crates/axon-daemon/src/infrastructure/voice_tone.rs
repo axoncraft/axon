@@ -492,6 +492,44 @@ fn sanitize_hint(raw: &str) -> String {
         .join(" ")
 }
 
+/// 提示词泄漏特征：模型若复读给它的内部提示词，这些片段会直接进字幕与 TTS。
+/// 正常口语不会出现这些词，命中即视为泄漏。
+const PROMPT_LEAK_MARKERS: &[&str] = &[
+    "内部编号",
+    "handoff-",
+    "callId=",
+    "请以第一人称",
+    "请以你自己的第一人称口吻",
+    "不要提及委派",
+    "不要提及内部流程",
+    "以下是此前语音对话的近况",
+    "[语音近况]",
+    "（进度播报）",
+    "结果摘要：",
+];
+
+/// 文本是否混入了给模型的内部提示词痕迹。
+#[must_use]
+pub(super) fn contains_prompt_leak(text: &str) -> bool {
+    PROMPT_LEAK_MARKERS
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+/// 逐行剔除含提示词痕迹的内容；未命中时原样返回。
+#[must_use]
+pub(super) fn scrub_prompt_leak(text: &str) -> String {
+    if !contains_prompt_leak(text) {
+        return text.to_owned();
+    }
+    text.split('\n')
+        .filter(|line| !contains_prompt_leak(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
 #[cfg(test)]
 #[path = "voice_tone_tests.rs"]
 mod tests;

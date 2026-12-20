@@ -122,14 +122,19 @@ impl AgentTuiMessagePart {
     /// 用户消息正文里可能带结构化问答回执块（作答落库时的机器编码）。它在任何
     /// 界面上都不是可见正文，因此在唯一的用户文本入口处按编码器口径剥掉，
     /// 各条投递路径不必各自记得处理。
+    ///
+    /// 语音委派落库的正文还带着 `[语音近况]` 块（给后脑的执行上下文），同样
+    /// 不是用户说的话，在这里一并剥掉。
     #[must_use]
     pub fn user(id: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let text =
+            crate::r#loop::agent_tui::user_question_receipt::strip_question_receipt_block(&text);
+        let text = crate::r#loop::agent_tui::voice_context_block::strip_voice_context_block(&text);
         Self {
             id: id.into(),
             role: AgentTuiMessagePartRole::User,
-            text: crate::r#loop::agent_tui::user_question_receipt::strip_question_receipt_block(
-                &text.into(),
-            ),
+            text,
         }
     }
 }

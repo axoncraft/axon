@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
 
-/// 上行音频队列容量（帧）：每帧最多 256 ms，8 帧约 2 s 缓冲。
-const AUDIO_QUEUE_CAPACITY: usize = 8;
+/// 上行音频队列容量（帧）：每帧最多 256 ms，16 帧约 4 s 缓冲，吸收 ASR 抖动避免背压断连。
+const AUDIO_QUEUE_CAPACITY: usize = 16;
 /// 单帧音频上限（8 KiB + 1 字节帧头），与 PROTOCOL §2.2 一致。
 pub(super) const MAX_AUDIO_FRAME_BYTES: usize = 8 * 1024 + 1;
 /// 工作线程轮询步长。

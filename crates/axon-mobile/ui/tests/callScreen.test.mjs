@@ -128,17 +128,19 @@ test('resolveCallNames 与 initialOf: 正确解析人格称呼并安全兜底', 
 /* 通话字幕取数：没有 `[text]` 播报行时必须回退整条回复，否则页面永远只有「回复中」。 */
 
 const cell = (id, role, text, streaming = false) => ({ id, role, text, streaming });
+/** 语音前脑轮的 assistant part_id（与后端 `gateway_bridge_voice` 同格式）。 */
+const voiceId = (id) => `assistant:voice:${id}`;
 const turn = (id, cells) => ({ id, interactionId: id, cells });
 
 test('latestSpeechCell: 有 [text] 播报行时只取播报行，并剥掉语气头', () => {
   const turns = [
     turn('t1', [
       cell('u1', 'user', '现在几点'),
-      cell('a1', 'assistant', '[tone:warm] [text] 我这边十点整。\n[voice] 详细正文'),
+      cell(voiceId('a1'), 'assistant', '[tone:warm] [text] 我这边十点整。\n[voice] 详细正文'),
     ]),
   ];
   const picked = latestSpeechCell(turns);
-  assert.equal(picked.id, 'a1');
+  assert.equal(picked.id, voiceId('a1'));
   assert.equal(picked.text, '我这边十点整。');
 });
 
@@ -146,19 +148,19 @@ test('latestSpeechCell: 没有 [text] 行时回退整条回复，正文不带控
   const turns = [
     turn('t1', [
       cell('u1', 'user', '现在几点'),
-      cell('a1', 'assistant', '[tone:neutral] 我这边拿不到系统时钟，要我去查吗？'),
+      cell(voiceId('a1'), 'assistant', '[tone:neutral] 我这边拿不到系统时钟，要我去查吗？'),
     ]),
   ];
   const picked = latestSpeechCell(turns);
-  assert.equal(picked.id, 'a1');
+  assert.equal(picked.id, voiceId('a1'));
   assert.equal(picked.text, '我这边拿不到系统时钟，要我去查吗？');
   assert.ok(!picked.text.includes('[tone:'));
 });
 
 test('latestSpeechCell: 只取最后一条非空 assistant，忽略用户与空单元', () => {
   const turns = [
-    turn('t1', [cell('a1', 'assistant', '第一句回复')]),
-    turn('t2', [cell('u2', 'user', '再说一句'), cell('a2', 'assistant', '   ')]),
+    turn('t1', [cell(voiceId('a1'), 'assistant', '第一句回复')]),
+    turn('t2', [cell('u2', 'user', '再说一句'), cell(voiceId('a2'), 'assistant', '   ')]),
   ];
   assert.equal(latestSpeechCell(turns).text, '第一句回复');
   assert.equal(latestSpeechCell([turn('t1', [cell('u1', 'user', '你好')])]), null);
@@ -170,15 +172,15 @@ test('latestSpeechCell: 最新轮是口语回复时不回扫历史里的 [text]'
   const turns = [
     turn('t1', [
       cell('u1', 'user', '第一问'),
-      cell('a1', 'assistant', '[text] 第一轮播报句'),
+      cell(voiceId('a1'), 'assistant', '[text] 第一轮播报句'),
     ]),
     turn('t2', [
       cell('u2', 'user', '第二问'),
-      cell('a2', 'assistant', '[tone:neutral] 第二轮口语回复'),
+      cell(voiceId('a2'), 'assistant', '[tone:neutral] 第二轮口语回复'),
     ]),
   ];
   const picked = latestSpeechCell(turns);
-  assert.equal(picked.id, 'a2');
+  assert.equal(picked.id, voiceId('a2'));
   assert.equal(picked.text, '第二轮口语回复');
 });
 
@@ -186,12 +188,39 @@ test('latestSpeechCell: 只认最近两轮，更早的历史不参与', () => {
   const turns = [
     turn('t1', [
       cell('u1', 'user', '很久以前'),
-      cell('a1', 'assistant', '[text] 一段旧播报'),
+      cell(voiceId('a1'), 'assistant', '[text] 一段旧播报'),
     ]),
-    turn('t2', [cell('u2', 'user', '上一问'), cell('a2', 'assistant', '上一轮正文')]),
-    turn('t3', [cell('u3', 'user', '这一问'), cell('a3', 'assistant', '这一轮正文')]),
+    turn('t2', [cell('u2', 'user', '上一问'), cell(voiceId('a2'), 'assistant', '上一轮正文')]),
+    turn('t3', [cell('u3', 'user', '这一问'), cell(voiceId('a3'), 'assistant', '这一轮正文')]),
   ];
   const picked = latestSpeechCell(turns);
-  assert.equal(picked.id, 'a3');
+  assert.equal(picked.id, voiceId('a3'));
   assert.equal(picked.text, '这一轮正文');
+});
+
+test('latestSpeechCell: 后脑普通 assistant 正文不串进通话字幕', () => {
+  // 通话里同一 session 的后脑（主会话）会在语音轮之后产出普通 assistant 单元；
+  // 它的 part_id 不是 `assistant:voice:`，内容又是完整答复，绝不能当字幕。
+  const turns = [
+    turn('t1', [
+      cell('u1', 'user', '帮我查日志'),
+      cell(voiceId('a1'), 'assistant', '[text] 好，我让后台去看。'),
+    ]),
+    turn('t2', [
+      cell('u2', 'user', '帮我查日志'),
+      cell('assistant:main:turn2', 'assistant', '## 排查结论\n1. 已定位到问题…'),
+    ]),
+  ];
+  const picked = latestSpeechCell(turns);
+  assert.equal(picked.id, voiceId('a1'));
+  assert.equal(picked.text, '好，我让后台去看。');
+  // 窗口里只有后脑的普通 assistant 时，字幕宁可为空也不显示它的正文。
+  const brainOnly = [
+    turn('t1', [cell('u1', 'user', '帮我查日志')]),
+    turn('t2', [
+      cell('u2', 'user', '帮我查日志'),
+      cell('assistant:main:turn2', 'assistant', '## 排查结论\n1. 已定位到问题…'),
+    ]),
+  ];
+  assert.equal(latestSpeechCell(brainOnly), null);
 });

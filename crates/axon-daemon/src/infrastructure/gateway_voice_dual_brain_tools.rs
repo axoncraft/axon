@@ -69,6 +69,11 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 .map(str::trim)
                 .filter(|value| !value.is_empty())?
                 .to_owned();
+            let urgency = call
+                .arguments
+                .get("urgency")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("normal");
             if dual
                 .handoffs
                 .check_duplicate(&instruction, Instant::now())
@@ -80,9 +85,16 @@ pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCa
                 ));
             }
             dual.handoff_seq = dual.handoff_seq.saturating_add(1);
+            let backend_instruction = if urgency == "high" {
+                format!(
+                    "{instruction}\n（语音高紧急：跳过全量回归与长文档，只做定向验证，先给一句结论。）"
+                )
+            } else {
+                instruction.clone()
+            };
             let content = dual.history.recent_context(4).map_or_else(
-                || instruction.clone(),
-                |recent| axon_prompts::render_voice_handoff_content(&instruction, &recent),
+                || backend_instruction.clone(),
+                |recent| axon_prompts::render_voice_handoff_content(&backend_instruction, &recent),
             );
             let envelope = voice_envelope(
                 request,

@@ -24,7 +24,7 @@ impl ProviderRunSubagentExecutor {
             RunSubagentModelIntent::Inherit => {
                 self.inherit_child_model_selection(input, session_id)
             }
-            // 快速委托由槽位决定模型：调用方传入的模型名与档位在这里不生效。
+            // 快速委托由槽位决定模型并强制关闭思考：调用方传入的模型名与档位在这里不生效。
             RunSubagentModelIntent::FastDelegate => self.agent_slot_child_model_selection(
                 &self.environment.config.agent.fast_model,
                 FAST_MODEL_SLOT_NAME,
@@ -90,7 +90,7 @@ impl ProviderRunSubagentExecutor {
             model: balanced.model,
             channel_chain: balanced.chain,
             routing_key: balanced.routing_key,
-            reasoning_effort: None,
+            reasoning_effort: Some(axon_config::REASONING_EFFORT_NONE.to_owned()),
         })
     }
 }

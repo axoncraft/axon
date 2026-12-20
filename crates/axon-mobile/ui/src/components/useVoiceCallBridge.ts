@@ -4,6 +4,9 @@ import type { TurnState } from '@axon/ui-core/conversation/transcript';
 import { hasSpeechLine, speechTextFromReply } from '@axon/ui-core/conversation/speechTag';
 import { commitCallLine, setCallDraft } from './callStream';
 
+/** 后端语音前脑轮的 assistant part_id 前缀（`gateway_bridge_voice` 固定格式）。 */
+const VOICE_ASSISTANT_PART_PREFIX = 'assistant:voice:';
+
 /*
  * 通话页与主对话之间的桥：字幕同步，以及把「开始／挂断」暴露给宿主。
  *
@@ -38,6 +41,13 @@ export function latestSpeechCell(
     for (let cellIndex = cells.length - 1; cellIndex >= 0; cellIndex -= 1) {
       const cell = cells[cellIndex];
       if (cell.role !== 'assistant') continue;
+      /*
+       * 只认语音前脑轮的正文（后端 `gateway_bridge_voice` 固定用
+       * `assistant:voice:<interaction_id>` 做 part_id）。通话期间主会话同一
+       * session 里还跑着后脑的普通 assistant 轮，那是给眼睛看的完整答复（含
+       * 工具过程与内部措辞），绝不能串进通话字幕。
+       */
+      if (!cell.id.startsWith(VOICE_ASSISTANT_PART_PREFIX)) continue;
       if (cell.text.trim().length === 0) continue;
       if (hasSpeechLine(cell.text)) {
         const text = speechTextFromReply(cell.text);

@@ -25,6 +25,16 @@ const DIRECTORY_SCORE_BONUS = 8;
 
 /** 结构化输入块的标题；与 TUI 提交投影逐字一致。 */
 const STRUCTURED_INPUT_TITLE = '[结构化输入]';
+/**
+ * 语音委派时附带近况的块标题；与 `axon-prompts` 的 `handoff_context.md` 逐字一致。
+ *
+ * 这段是给后脑（主会话）的执行上下文，不是用户说的话：会话历史里落的是
+ * `instruction + [语音近况] 块`，展示前必须整块剥掉，绝不能让给后脑的提示词
+ * 露进气泡。
+ */
+const VOICE_CONTEXT_BLOCK_HEADER = '[语音近况]';
+/** 语音近况块内的固定说明行；块校验以此为准，防止正文同名标题被误剥。 */
+const VOICE_CONTEXT_NOTE_PREFIX = '（以下是此前语音对话的近况';
 /** 文件引用的展示前缀；与 TUI 提交投影逐字一致。 */
 const REFERENCE_LINE_PREFIX = '已引用文件：';
 /** 入站附件的展示前缀：只有附件、没有正文时，它承担这条消息的正文。 */
@@ -173,7 +183,26 @@ export function structuredInputBlock(
  * 两者都不该当正文展示，这里各剥掉结尾那一段，正文里出现的同名文字不受影响。
  */
 export function visibleUserText(content: string): string {
-  return stripStructuredInputBlock(stripQuestionReceiptBlock(content));
+  return stripVoiceContextBlock(
+    stripStructuredInputBlock(stripQuestionReceiptBlock(content)),
+  );
+}
+
+/**
+ * 剥掉结尾的语音近况块（`[语音近况]` 标题独占一行 + 固定说明行 + 近况正文）。
+ *
+ * 标题必须独占一行、块内必须有固定说明行才算完整块；正文里恰好写了同名标题
+ * （例如用户自己复述这段格式）不会被误剥。
+ */
+function stripVoiceContextBlock(content: string): string {
+  const lines = content.split('\n');
+  for (let start = lines.length - 1; start >= 0; start -= 1) {
+    if (lines[start].trim() !== VOICE_CONTEXT_BLOCK_HEADER) continue;
+    const body = lines.slice(start + 1);
+    if (!body.some((line) => line.includes(VOICE_CONTEXT_NOTE_PREFIX))) continue;
+    return lines.slice(0, start).join('\n').trimEnd();
+  }
+  return content;
 }
 
 /**

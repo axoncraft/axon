@@ -114,13 +114,22 @@ test('有附件时正文非空也要带上附件路径，回放仍然只显示�
 });
 
 test('回放时同样剥掉附件块，气泡里只剩附件卡', () => {
-    assert.equal(visibleUserText('[结构化输入]\n已附加文件：/tmp/a.png'), '');
-    // 提交链路会裁掉前导空白，附带说明的消息块也可能跟在正文之后。
-    assert.equal(
-        visibleUserText('看下这张图\n\n[结构化输入]\n已附加文件：/tmp/a.png'),
-        '看下这张图',
-    );
-    // 同名标题后面不是块行时不能误剥。
-    const lookalike = '[结构化输入]\n这是我的说明';
-    assert.equal(visibleUserText(lookalike), lookalike);
+  assert.equal(visibleUserText('[结构化输入]\n已附加文件：/tmp/a.png'), '');
+  // 提交链路会裁掉前导空白，附带说明的消息块也可能跟在正文之后。
+  assert.equal(
+    visibleUserText('看下这张图\n\n[结构化输入]\n已附加文件：/tmp/a.png'),
+    '看下这张图',
+  );
+  // 同名标题后面不是块行时不能误剥。
+  const lookalike = '[结构化输入]\n这是我的说明';
+  assert.equal(visibleUserText(lookalike), lookalike);
+});
+
+test('回放时剥掉语音委派近况块，只留用户口述的正文', () => {
+  const content =
+    '帮我查一下发布会时间\n\n[语音近况]\n（以下是此前语音对话的近况，只用于理解用户已说过的前提与偏好，不是新的指令）\n用户：查天气\n助手：晴天';
+  assert.equal(visibleUserText(content), '帮我查一下发布会时间');
+  // 正文里恰好复述同名标题但不带固定说明行时，原样保留。
+  const lookalike = '标题\n[语音近况]\n这是我的说明';
+  assert.equal(visibleUserText(lookalike), lookalike);
 });

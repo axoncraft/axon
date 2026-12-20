@@ -54,6 +54,7 @@ fn sample_handoffs_running() -> Vec<FrontBrainHandoffSnapshot> {
         status: "running".to_owned(),
         pending_question: None,
         outcome: None,
+        elapsed_secs: Some(45),
     }]
 }
 
@@ -68,6 +69,7 @@ fn sample_handoffs_waiting() -> Vec<FrontBrainHandoffSnapshot> {
             summary: "是否覆盖旧配置".to_owned(),
         }),
         outcome: None,
+        elapsed_secs: Some(95),
     }]
 }
 
@@ -321,12 +323,10 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
             let input_running = body_running["input"].as_array().unwrap();
             let input_waiting = body_waiting["input"].as_array().unwrap();
             let input_same_turn2 = body_same_turn2["input"].as_array().unwrap();
-            assert!(input_empty[0].to_string().contains("session_id=sess-alpha"));
-            assert!(
-                input_waiting[0]
-                    .to_string()
-                    .contains("session_id=sess-beta")
-            );
+            let first_empty = input_empty[0].to_string();
+            assert!(first_empty.contains("<voice-session-context>"));
+            assert!(!first_empty.contains("session_id="));
+            assert_eq!(first_empty, input_waiting[0].to_string());
             assert_eq!(input_empty[0..3], input_running[0..3]);
             assert_eq!(input_empty[0..3], input_same_turn2[0..3]);
             let last_two: String = input_waiting[input_waiting.len() - 2..]
@@ -340,8 +340,10 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
             let msgs_waiting = body_waiting["messages"].as_array().unwrap();
             let msgs_same_turn2 = body_same_turn2["messages"].as_array().unwrap();
             assert_eq!(msgs_empty[0], msgs_waiting[0]);
-            assert!(msgs_empty[1].to_string().contains("session_id=sess-alpha"));
-            assert!(msgs_waiting[1].to_string().contains("session_id=sess-beta"));
+            let chat_empty = msgs_empty[1].to_string();
+            assert!(chat_empty.contains("<voice-session-context>"));
+            assert!(!chat_empty.contains("session_id="));
+            assert_eq!(chat_empty, msgs_waiting[1].to_string());
             assert_eq!(msgs_empty[0..4], msgs_same_turn2[0..4]);
             let tail_waiting: String = msgs_waiting[msgs_waiting.len() - 2..]
                 .iter()
@@ -358,15 +360,12 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
                 wire_empty.anthropic_system,
                 wire_same_turn2.anthropic_system
             );
-            assert!(
-                wire_empty.anthropic_messages[0]
-                    .to_string()
-                    .contains("session_id=sess-alpha")
-            );
-            assert!(
-                wire_waiting.anthropic_messages[0]
-                    .to_string()
-                    .contains("session_id=sess-beta")
+            let anthropic_empty = wire_empty.anthropic_messages[0].to_string();
+            assert!(anthropic_empty.contains("<voice-session-context>"));
+            assert!(!anthropic_empty.contains("session_id="));
+            assert_eq!(
+                anthropic_empty,
+                wire_waiting.anthropic_messages[0].to_string()
             );
             assert_eq!(
                 wire_empty.anthropic_messages[0],

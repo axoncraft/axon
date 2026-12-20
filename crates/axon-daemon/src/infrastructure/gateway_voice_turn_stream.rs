@@ -82,6 +82,30 @@ pub(super) fn spawn_turn_subscription(
     sink: tokio_mpsc::Sender<TurnSignal>,
     stop: Arc<AtomicBool>,
 ) {
+    spawn_turn_subscription_mapped(
+        context,
+        workspace_id,
+        interaction_id,
+        epoch,
+        sink,
+        |signal| signal,
+        stop,
+    );
+}
+
+/// 拉起事件订阅线程并 direct-map 到目标通道，省掉中间转发协程与缓冲跳。
+pub(super) fn spawn_turn_subscription_mapped<T, F>(
+    context: GatewayContext,
+    workspace_id: String,
+    interaction_id: String,
+    epoch: u32,
+    sink: tokio_mpsc::Sender<T>,
+    map: F,
+    stop: Arc<AtomicBool>,
+) where
+    T: Send + 'static,
+    F: Fn(TurnSignal) -> T + Send + 'static,
+{
     std::thread::spawn(move || {
         let request = GatewaySubscriptionRequest {
             workspace_id,
@@ -91,7 +115,7 @@ pub(super) fn spawn_turn_subscription(
         let mut stream = match context.subscribe(request) {
             Ok(stream) => stream,
             Err(_) => {
-                let _ = sink.blocking_send(TurnSignal::Closed { epoch });
+                let _ = sink.blocking_send(map(TurnSignal::Closed { epoch }));
                 return;
             }
         };
@@ -121,13 +145,13 @@ pub(super) fn spawn_turn_subscription(
                             | TurnSignal::Failed { .. }
                             | TurnSignal::Interrupted { .. }
                     );
-                    if sink.blocking_send(signal).is_err() || terminal {
+                    if sink.blocking_send(map(signal)).is_err() || terminal {
                         return;
                     }
                 }
                 Ok(None) => {}
                 Err(_) => {
-                    let _ = sink.blocking_send(TurnSignal::Closed { epoch });
+                    let _ = sink.blocking_send(map(TurnSignal::Closed { epoch }));
                     return;
                 }
             }

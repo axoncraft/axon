@@ -44,7 +44,7 @@ fn queue_drops_oldest_audio_and_keeps_controls() {
 
 #[test]
 fn queue_capacity_is_the_documented_value() {
-    assert_eq!(AUDIO_QUEUE_CAPACITY, 8);
+    assert_eq!(AUDIO_QUEUE_CAPACITY, 16);
 }
 
 #[test]

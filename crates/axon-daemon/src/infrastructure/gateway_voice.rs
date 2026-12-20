@@ -74,8 +74,8 @@ impl Default for VoiceTimeouts {
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
 const BACKPRESSURE_DISCONNECT_AFTER: Duration = Duration::from_secs(10);
-/// 下行输出有界通道容量（约 64 块音频或控制帧）。
-const VOICE_OUT_CAPACITY: usize = 64;
+/// 下行输出有界通道容量：覆盖前脑流式与后脑直通播报叠加时的帧峰值，压低背压断连概率。
+const VOICE_OUT_CAPACITY: usize = 256;
 /// 回合事件订阅有界通道容量。
 const TURN_SIGNAL_CAPACITY: usize = 128;
 
@@ -164,10 +164,24 @@ async fn serve_session(
         let listening = listening_started
             .filter(|_| voice.phase() == TurnPhase::Listening)
             .map(|s| now.saturating_duration_since(s));
-        if let Some(stage) = timeout_stage(idle, idle_applies, listening, timeouts) {
+        if let Some(stage) = timeout_stage(idle, idle_applies, listening, timeouts)
+            && !(stage == "listening" && dual.has_active_handoff())
+        {
             send_json(&mut socket, error_json("session_idle", stage)).await;
             close(&mut socket).await;
             break;
+        }
+        // 安静 Listening 时主动排空待播报结果/过程句，交由前脑按人格、情绪标签与长度设定组织播报。
+        if voice.phase() == TurnPhase::Listening
+            && !dual.user_speaking_now(now)
+            && dual.has_pending_announcements()
+        {
+            for frame in dual
+                .maybe_announce_next(&mut socket, state, &mut voice, metrics, request.as_ref())
+                .await
+            {
+                send_json(&mut socket, frame).await;
+            }
         }
         // 回执超时与慢工具/TTS 收尾必须在循环开头判定：持续有帧时不一定走到超时分支。
         if voice.on_drain_timeout(now) {

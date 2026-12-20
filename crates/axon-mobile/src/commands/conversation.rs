@@ -382,7 +382,9 @@ pub fn attachment_preview(path: String) -> Result<String, String> {
 pub fn attachment_media_url(path: String) -> Result<Option<String>, String> {
     android_tls::wait_ready();
     // 穿透档案或直连凭据缺失时不要中断，继续走本机回环代理拆 Range 分块。
-    let direct = attachment::attachment_media_url(path.clone()).ok().flatten();
+    let direct = attachment::attachment_media_url(path.clone())
+        .ok()
+        .flatten();
     if let Some(url) = direct {
         return Ok(Some(url));
     }

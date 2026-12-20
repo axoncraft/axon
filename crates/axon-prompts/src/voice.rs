@@ -73,6 +73,8 @@ pub struct VoiceHandoffSnapshotItem<'a> {
     pub pending_question: Option<(&'a str, &'a str)>,
     /// 已收口委派的结论摘要（完成结果或失败原因）。
     pub outcome: Option<&'a str>,
+    /// 仍在进行中的委派已等待秒数；已收口条目为 `None`。
+    pub elapsed_secs: Option<u64>,
 }
 
 /// 返回语音模板原始文本，供审计与测试检查。
@@ -210,12 +212,23 @@ pub fn render_voice_front_brain_handoff_snapshot(
     let formatted_items = items
         .iter()
         .map(|item| {
+            let status_text = match item.status {
+                "running" | "Running" => "正在处理",
+                "waiting_question" | "WaitingQuestion" => "等你确认",
+                "completed" | "Completed" => "已办妥",
+                "failed" | "Failed" => "未能完成",
+                "cancelled" | "Cancelled" => "已取消",
+                other => other,
+            };
             let mut line = format!(
-                "- [{}] 状态={} 事项={}",
-                item.handoff_id, item.status, item.instruction
+                "- [{}] {}「{}」",
+                item.handoff_id, status_text, item.instruction
             );
+            if let Some(secs) = item.elapsed_secs {
+                line.push_str(&format!(" 已等待约 {} 分 {} 秒", secs / 60, secs % 60));
+            }
             if let Some((call_id, summary)) = item.pending_question {
-                line.push_str(&format!("（待作答 callId={call_id} 问题={summary}）"));
+                line.push_str(&format!("（待作答标识 {call_id} 问题={summary}）"));
             }
             if let Some(outcome) = item.outcome.map(str::trim).filter(|text| !text.is_empty()) {
                 line.push_str(&format!("（结论：{outcome}）"));
@@ -399,7 +412,7 @@ mod tests {
         assert!(render_voice_front_brain_session_context("  ").is_none());
         let session_ctx = render_voice_front_brain_session_context("sess-01").expect("会话上下文");
         assert!(session_ctx.contains("<voice-session-context>"));
-        assert!(session_ctx.contains("session_id=sess-01"));
+        assert!(!session_ctx.contains("session_id="));
         assert!(!session_ctx.contains("{{ "));
 
         assert!(render_voice_front_brain_handoff_snapshot(&[]).is_none());
@@ -409,11 +422,14 @@ mod tests {
             instruction: "修复构建配置",
             pending_question: Some(("call-9", "是否覆盖旧配置")),
             outcome: None,
+            elapsed_secs: Some(95),
         }])
         .expect("非空委派应渲染快照");
         assert!(snap.contains("<voice-handoff-snapshot>"));
         assert!(snap.contains("[handoff-1]"));
-        assert!(snap.contains("callId=call-9"));
+        assert!(snap.contains("等你确认"));
+        assert!(snap.contains("已等待约 1 分 35 秒"));
+        assert!(snap.contains("待作答标识 call-9"));
         assert!(!snap.contains("{{ "));
 
         let warning = render_voice_front_brain_budget_warning(14, 4600);
@@ -422,27 +438,31 @@ mod tests {
         assert!(!warning.contains("{{ "));
 
         let done = render_voice_announcement_completed("handoff-1", "跑单测", "全部通过");
-        assert!(done.contains("handoff-1"));
         assert!(done.contains("跑单测"));
         assert!(done.contains("全部通过"));
+        assert!(!done.contains("handoff-1"));
+        assert!(!done.contains("（内部编号"));
         assert!(!done.contains("{{ "));
 
         let done_brief = render_voice_announcement_completed("handoff-2", "检查日志", "  ");
-        assert!(done_brief.contains("handoff-2"));
+        assert!(!done_brief.contains("handoff-2"));
         assert!(!done_brief.contains("{{ "));
 
         let failed = render_voice_announcement_failed("handoff-3", "修复测试", "工具超时");
-        assert!(failed.contains("handoff-3"));
         assert!(failed.contains("修复测试"));
         assert!(failed.contains("工具超时"));
+        assert!(!failed.contains("handoff-3"));
         assert!(!failed.contains("{{ "));
 
         let question = render_voice_announcement_question("handoff-1", "call-9", "确认覆盖？");
-        assert!(question.contains("callId=call-9"));
         assert!(question.contains("确认覆盖？"));
+        assert!(!question.contains("callId=call-9"));
         assert!(!question.contains("{{ "));
 
-        assert!(render_voice_mode_environment_hint().contains("voice_mode: true"));
+        let voice_hint = render_voice_mode_environment_hint();
+        assert!(voice_hint.contains("voice_mode: true"));
+        assert!(voice_hint.contains("探索约束"));
+        assert!(voice_hint.contains("红线不降级"));
         assert!(render_voice_asr_correction_system_prompt().contains("语音转写纠错器"));
         let ctx_with_terms = render_voice_front_brain_session_context_with_terms(
             "sess-01",
@@ -474,6 +494,35 @@ mod tests {
         let question = render_voice_announcement_question("handoff-4", "call-4", "是否继续");
         assert!(question.contains("第一人称"));
         assert!(question.contains("不要提及内部编号"));
+    }
+
+    #[test]
+    fn announcements_never_embed_internal_ids_in_spoken_prompt() {
+        let templates = [
+            VoiceTemplateKind::AnnouncementCompleted,
+            VoiceTemplateKind::AnnouncementCompletedBrief,
+            VoiceTemplateKind::AnnouncementFailed,
+            VoiceTemplateKind::AnnouncementQuestion,
+        ];
+        for kind in templates {
+            let source = voice_template_source(kind);
+            assert!(
+                !source.contains("{{ handoff_id }}"),
+                "{kind:?} 不应渲染内部编号"
+            );
+            assert!(
+                !source.contains("{{ call_id }}"),
+                "{kind:?} 不应渲染 callId"
+            );
+            assert!(!source.contains("内部编号 {{"), "{kind:?} 不应出现编号占位");
+        }
+        assert!(
+            !voice_template_source(VoiceTemplateKind::FrontBrainSessionContext)
+                .contains("session_id=")
+        );
+        assert!(
+            voice_template_source(VoiceTemplateKind::FrontBrainSystem).contains("已过约 30 秒")
+        );
     }
 
     #[test]

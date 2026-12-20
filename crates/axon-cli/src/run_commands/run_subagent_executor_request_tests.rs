@@ -567,3 +567,46 @@ fn child_request_inherits_parent_client_channel() {
         let _ = fs::remove_dir_all(config_path.parent().unwrap());
     }
 }
+
+#[test]
+fn fast_delegate_child_forces_none_effort_while_inherit_keeps_parent_effort() {
+    let config_path = temp_config_path("fast-delegate-effort");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let executor = ProviderRunSubagentExecutor::new(fixture_environment(config_path.clone()));
+
+    let mut fast = fixture_execution_input("/root/delegate_fast_1");
+    fast.model_intent = RunSubagentModelIntent::FastDelegate;
+    fast.model_override = Some("fixture-chat".to_owned());
+    fast.reasoning_effort_override = Some("high".to_owned());
+    let fast_request = executor
+        .child_request(&fast, None)
+        .expect("快速委托应能生成子代理请求");
+    assert_eq!(
+        fast_request.reasoning_effort.as_deref(),
+        Some(axon_config::REASONING_EFFORT_NONE),
+        "快速委托必须强制关闭思考，不回落全局配置"
+    );
+
+    let inherited = fixture_execution_input("/root/inherit_child");
+    let inherited_request = executor
+        .child_request(&inherited, None)
+        .expect("继承子代理应能生成子代理请求");
+    assert_eq!(
+        inherited_request.reasoning_effort.as_deref(),
+        Some("high"),
+        "普通子代理保持父代理档位"
+    );
+
+    let mut explicit_low = fixture_execution_input("/root/inherit_child_low");
+    explicit_low.reasoning_effort_override = Some("low".to_owned());
+    let explicit_low_request = executor
+        .child_request(&explicit_low, None)
+        .expect("带显式档位的继承子代理应能生成请求");
+    assert_eq!(
+        explicit_low_request.reasoning_effort.as_deref(),
+        Some("low"),
+        "普通子代理的显式档位覆盖保持有效"
+    );
+
+    let _ = fs::remove_dir_all(config_path.parent().unwrap());
+}

@@ -12,7 +12,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use super::super::gateway_voice_frames::StartRequest;
 use super::super::gateway_voice_metrics::VoiceMetrics;
 use super::super::gateway_voice_turn::{SpeakFrame, TurnCompletePlan, VoiceTurn};
-use super::super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
+use super::super::gateway_voice_turn_stream::spawn_turn_subscription_mapped;
 use super::super::gateway_voice_worker::VoiceWorker;
 use super::{GatewayHttpState, HandoffEvent};
 use crate::application::ExternalEventEnvelope;
@@ -82,30 +82,19 @@ pub(super) fn spawn_handoff_subscription(
     handoff_tx: tokio_mpsc::Sender<HandoffEvent>,
     stop: Arc<AtomicBool>,
 ) {
-    let (sig_tx, mut sig_rx) = tokio_mpsc::channel(64);
     let iid_for_sub = interaction_id.clone();
-    spawn_turn_subscription(context, workspace_id, iid_for_sub, epoch, sig_tx, stop);
-    tokio::spawn(async move {
-        while let Some(signal) = sig_rx.recv().await {
-            let terminal = matches!(
-                signal,
-                TurnSignal::Completed { .. } | TurnSignal::Closed { .. }
-            );
-            if handoff_tx
-                .send(HandoffEvent {
-                    interaction_id: interaction_id.clone(),
-                    signal,
-                })
-                .await
-                .is_err()
-            {
-                break;
-            }
-            if terminal {
-                break;
-            }
-        }
-    });
+    spawn_turn_subscription_mapped(
+        context,
+        workspace_id,
+        iid_for_sub,
+        epoch,
+        handoff_tx,
+        move |signal| HandoffEvent {
+            interaction_id: interaction_id.clone(),
+            signal,
+        },
+        stop,
+    );
 }
 
 pub(in crate::infrastructure::gateway_http) fn send_speaks(

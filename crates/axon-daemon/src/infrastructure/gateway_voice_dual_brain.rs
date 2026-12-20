@@ -26,7 +26,9 @@ use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn
 use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::VoiceWorker;
 use super::voice_front_brain::{FrontBrainHistory, FrontBrainRequest, FrontBrainTurnOutput};
-use super::voice_tone::{StreamingToneParser, strip_tone_header_with_tone_tags};
+use super::voice_tone::{
+    StreamingToneParser, contains_prompt_leak, scrub_prompt_leak, strip_tone_header_with_tone_tags,
+};
 
 #[path = "gateway_voice_dual_brain_handoff_events.rs"]
 mod handoff_events;
@@ -97,6 +99,8 @@ struct ActiveFrontTurn {
     is_announcement: bool,
     tone_tags: Vec<String>,
     tone_parser: StreamingToneParser,
+    /// 本轮前脑输出已命中内部提示词痕迹：后续片段不再进字幕与 TTS，终态用兜底语。
+    prompt_leak: bool,
 }
 
 /// 单条语音 WS 会话的双脑编排状态。
@@ -138,6 +142,16 @@ impl DualBrainSession {
             handoff_tx,
             handoff_rx,
         }
+    }
+
+    /// 仍有主会话异步委派在运行：通话超时判决需豁免，避免长任务等待被强制断线。
+    pub(super) fn has_active_handoff(&self) -> bool {
+        self.handoffs.has_active()
+    }
+
+    /// 安全播报队列是否有待播报通知。
+    pub(super) fn has_pending_announcements(&self) -> bool {
+        !self.announcer.is_empty()
     }
 
     /// 在 `start` 阶段将当前语音 WS 不可变绑定到客户端声明的主会话标识。
@@ -362,6 +376,7 @@ impl DualBrainSession {
             is_announcement,
             tone_tags: active_tone_tags.clone(),
             tone_parser: StreamingToneParser::with_tone_tags(&active_tone_tags),
+            prompt_leak: false,
         });
 
         let mut front_request = FrontBrainRequest {
@@ -429,15 +444,20 @@ impl DualBrainSession {
                     voice.set_turn_style(directive.map(|item| item.instruction));
                 }
                 if !clean.is_empty() {
-                    emit_front_clean_text(
-                        state,
-                        voice,
-                        worker,
-                        &active.session_id,
-                        &active.interaction_id,
-                        &mut active.accumulated,
-                        &clean,
-                    );
+                    if contains_prompt_leak(&clean) {
+                        active.prompt_leak = true;
+                    }
+                    if !active.prompt_leak {
+                        emit_front_clean_text(
+                            state,
+                            voice,
+                            worker,
+                            &active.session_id,
+                            &active.interaction_id,
+                            &mut active.accumulated,
+                            &clean,
+                        );
+                    }
                 }
                 Vec::new()
             }
@@ -479,16 +499,19 @@ impl DualBrainSession {
             connection_session_id,
         } = outcome;
         let pending_tail = active.tone_parser.finish();
-        if !pending_tail.is_empty() {
-            emit_front_clean_text(
-                state,
-                voice,
-                worker,
-                &active.session_id,
-                &active.interaction_id,
-                &mut active.accumulated,
-                &pending_tail,
-            );
+        if !pending_tail.is_empty() && !active.prompt_leak {
+            let tail = scrub_prompt_leak(&pending_tail);
+            if !tail.is_empty() {
+                emit_front_clean_text(
+                    state,
+                    voice,
+                    worker,
+                    &active.session_id,
+                    &active.interaction_id,
+                    &mut active.accumulated,
+                    &tail,
+                );
+            }
         }
         let mut extra_frames = Vec::new();
         let mut compacted_in_turn = false;
@@ -497,6 +520,9 @@ impl DualBrainSession {
                 metrics.record_front_brain_turn(output.ttft_ms);
                 let (final_directive, mut spoken) =
                     strip_tone_header_with_tone_tags(&output.spoken_text, &active.tone_tags);
+                if active.prompt_leak || contains_prompt_leak(&spoken) {
+                    spoken = "抱歉，刚才那句没组织好，麻烦你再说一遍。".to_owned();
+                }
                 if active.tone_parser.resolved_instruction().is_none()
                     && let Some(directive) = final_directive
                 {

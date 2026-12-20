@@ -165,6 +165,8 @@ mod transcript_view_navigation;
 pub(crate) mod tui_event;
 #[path = "agent_tui/user_question_receipt.rs"]
 mod user_question_receipt;
+#[path = "agent_tui/voice_context_block.rs"]
+mod voice_context_block;
 #[cfg(test)]
 #[path = "agent_tui/wire_event_test_support.rs"]
 pub(crate) mod wire_event_test_support;

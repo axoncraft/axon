@@ -26,21 +26,29 @@ use progress::{ProgressAnnouncements, ProgressOutcome};
 
 /// 同事项语义去重时间窗口：15 秒内正在运行同事项委派时直接复用，不重复派单。
 const HANDOFF_DEDUP_WINDOW: Duration = Duration::from_secs(15);
-/// 安全播报队列上限：超限时淘汰最早一条，防止长时间静默积压内存。
-const MAX_SAFE_ANNOUNCEMENTS: usize = 16;
+/// 安全播报队列上限：超限时优先淘汰最早过程句，终态结果永不因积压被挤掉。
+const MAX_SAFE_ANNOUNCEMENTS: usize = 64;
 /// 台账容量上限：超限时只淘汰已收口的最早记录，进行中的委派永不被挤掉。
 const MAX_HANDOFF_ENTRIES: usize = 32;
 /// 委派结果、失败原因与提问摘要的保留字数上限，防止超长工具输出撑大台账与播报提示词。
 const MAX_SUMMARY_CHARS: usize = 400;
 
-/// 截断到 [`MAX_SUMMARY_CHARS`] 个字符并以省略号收尾；未超限时原样返回。
+/// 截断到 [`MAX_SUMMARY_CHARS`] 个字符：优先在句末收尾，否则硬截并标明省略；未超限时原样返回。
 #[must_use]
 pub(super) fn clip_summary(text: &str) -> String {
-    if text.chars().count() <= MAX_SUMMARY_CHARS {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX_SUMMARY_CHARS {
         return text.to_owned();
     }
-    let mut clipped: String = text.chars().take(MAX_SUMMARY_CHARS).collect();
-    clipped.push('…');
+    let window = &chars[..MAX_SUMMARY_CHARS];
+    let cut = window
+        .iter()
+        .rposition(|ch| matches!(ch, '。' | '！' | '？' | '；' | '\n'))
+        .filter(|pos| *pos >= MAX_SUMMARY_CHARS / 2)
+        .map(|pos| pos + 1)
+        .unwrap_or(MAX_SUMMARY_CHARS);
+    let mut clipped: String = window[..cut].iter().collect();
+    clipped.push_str("（其余细节已省略）");
     clipped
 }
 
@@ -113,6 +121,12 @@ impl VoiceHandoffRegistry {
     /// 创建空委派台账。
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    /// 是否仍有主会话委派在运行或等待用户作答。
+    #[must_use]
+    pub(super) fn has_active(&self) -> bool {
+        self.entries.iter().any(|entry| entry.status.is_active())
     }
 
     /// 15 秒语义去重检查：若同事项委派仍在运行或等待提问，返回其 `handoff_id`。
@@ -348,6 +362,7 @@ impl VoiceHandoffRegistry {
     /// 导出当前主会话委派快照，供尾部动态注入前脑。
     #[must_use]
     pub(super) fn snapshot(&self) -> Vec<FrontBrainHandoffSnapshot> {
+        let now = Instant::now();
         self.entries
             .iter()
             .rev()
@@ -376,6 +391,10 @@ impl VoiceHandoffRegistry {
                     status: entry.status.label().to_owned(),
                     pending_question,
                     outcome,
+                    elapsed_secs: entry
+                        .status
+                        .is_active()
+                        .then(|| now.saturating_duration_since(entry.dispatched_at).as_secs()),
                 }
             })
             .collect()
@@ -458,10 +477,15 @@ impl SafeAnnouncer {
         Self::default()
     }
 
-    /// 写入待播报事件；超上限时丢弃最早一条。
+    /// 写入待播报事件；超上限时优先淘汰最早过程句，保住完成/失败/提问终态。
     pub(super) fn push(&mut self, item: SafeAnnouncement) {
         if self.queue.len() >= MAX_SAFE_ANNOUNCEMENTS {
-            self.queue.pop_front();
+            let drop_index = self
+                .queue
+                .iter()
+                .position(|entry| matches!(entry, SafeAnnouncement::Progress { .. }))
+                .unwrap_or(0);
+            self.queue.remove(drop_index);
         }
         self.queue.push_back(item);
     }
@@ -531,10 +555,23 @@ fn normalize_instruction(instruction: &str) -> String {
 }
 
 fn format_entry_summary(entry: &VoiceHandoffEntry) -> String {
+    let suffix = match entry
+        .status
+        .is_active()
+        .then(|| entry.dispatched_at.elapsed().as_secs())
+    {
+        Some(secs) => format!("（已等待约 {} 分 {} 秒）", secs / 60, secs % 60),
+        None => String::new(),
+    };
     match &entry.status {
-        VoiceHandoffStatus::Running => format!("「{}」正在处理中。", entry.instruction),
+        VoiceHandoffStatus::Running => {
+            format!("「{}」正在处理中{}。", entry.instruction, suffix)
+        }
         VoiceHandoffStatus::WaitingQuestion { summary, .. } => {
-            format!("「{}」正在等你确认：{}。", entry.instruction, summary)
+            format!(
+                "「{}」正在等你确认：{}{}。",
+                entry.instruction, summary, suffix
+            )
         }
         VoiceHandoffStatus::Completed(result) => {
             if result.trim().is_empty() {
@@ -551,124 +588,5 @@ fn format_entry_summary(entry: &VoiceHandoffEntry) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn voice_handoff_registry_deduplicates_within_fifteen_seconds() {
-        let mut registry = VoiceHandoffRegistry::new();
-        let now = Instant::now();
-        let stop = Arc::new(AtomicBool::new(false));
-        let first_id = registry.register(
-            "int-1".to_owned(),
-            "Run   cargo test".to_owned(),
-            Arc::clone(&stop),
-            now,
-        );
-        assert_eq!(first_id, "handoff-1");
-        assert_eq!(
-            registry.check_duplicate("  run cargo   test ", now + Duration::from_secs(5)),
-            Some("handoff-1".to_owned())
-        );
-        assert_eq!(
-            registry.check_duplicate("run cargo test", now + Duration::from_secs(16)),
-            None
-        );
-
-        drop(registry);
-        assert!(stop.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn safe_announcer_defers_when_speaking_or_busy_and_drains_when_quiet() {
-        let mut announcer = SafeAnnouncer::new();
-        announcer.push(SafeAnnouncement::Completed {
-            handoff_id: "handoff-1".to_owned(),
-            instruction: "构建项目".to_owned(),
-            summary: "全部通过".to_owned(),
-        });
-        assert!(
-            announcer
-                .pop_if_ready(TurnPhase::Thinking, false, false)
-                .is_none()
-        );
-        assert!(
-            announcer
-                .pop_if_ready(TurnPhase::Listening, true, false)
-                .is_none()
-        );
-        assert!(
-            announcer
-                .pop_if_ready(TurnPhase::Listening, false, true)
-                .is_none()
-        );
-        let item = announcer.pop_if_ready(TurnPhase::Listening, false, false);
-        assert!(matches!(item, Some(SafeAnnouncement::Completed { .. })));
-        assert!(
-            announcer
-                .pop_if_ready(TurnPhase::Listening, false, false)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn cancel_target_distinguishes_queued_and_running() {
-        let mut registry = VoiceHandoffRegistry::new();
-        let now = Instant::now();
-        let h1 = registry.register(
-            "int-1".to_owned(),
-            "任务一".to_owned(),
-            Arc::new(AtomicBool::new(false)),
-            now,
-        );
-        let h2 = registry.register(
-            "int-2".to_owned(),
-            "任务二".to_owned(),
-            Arc::new(AtomicBool::new(false)),
-            now + Duration::from_secs(20),
-        );
-        assert_eq!(
-            registry.cancel_target(Some(&h1)),
-            CancelTarget::Running(h1.clone())
-        );
-        assert_eq!(
-            registry.cancel_target(Some(&h2)),
-            CancelTarget::Queued(h2.clone())
-        );
-        assert!(
-            registry
-                .mark_completed("int-1", "done".to_owned())
-                .is_some()
-        );
-        assert_eq!(
-            registry.cancel_target(Some(&h1)),
-            CancelTarget::AlreadyFinished(h1)
-        );
-        assert_eq!(registry.cancel_target(Some(&h2)), CancelTarget::Running(h2));
-    }
-
-    #[test]
-    fn registry_evicts_finished_over_limit_and_clips_long_summary() {
-        let mut registry = VoiceHandoffRegistry::new();
-        let base = Instant::now();
-        for idx in 0..=MAX_HANDOFF_ENTRIES + 4 {
-            let iid = format!("int-{idx}");
-            registry.register(
-                iid.clone(),
-                format!("唯一指令-{idx}"),
-                Arc::new(AtomicBool::new(false)),
-                base + Duration::from_secs(idx as u64 * 20),
-            );
-            assert!(
-                registry
-                    .mark_completed(&iid, "字".repeat(MAX_SUMMARY_CHARS + 50))
-                    .is_some()
-            );
-        }
-        assert_eq!(registry.entries.len(), MAX_HANDOFF_ENTRIES);
-        let snap = registry.snapshot();
-        let outcome = snap.last().unwrap().outcome.as_deref().unwrap();
-        assert_eq!(outcome.chars().count(), MAX_SUMMARY_CHARS + 1);
-        assert!(outcome.ends_with('…'));
-    }
-}
+#[path = "gateway_voice_handoffs_tests.rs"]
+mod tests;

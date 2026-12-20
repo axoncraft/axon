@@ -1,6 +1,7 @@
 use super::{
-    SpeechMarkerFilter, StreamingToneParser, speech_text_from_reply, strip_protocol_markers,
-    strip_tone_header, strip_tone_header_with_tone_tags,
+    SpeechMarkerFilter, StreamingToneParser, contains_prompt_leak, scrub_prompt_leak,
+    speech_text_from_reply, strip_protocol_markers, strip_tone_header,
+    strip_tone_header_with_tone_tags,
 };
 
 #[test]
@@ -229,4 +230,20 @@ fn action_style_bracket_tags_are_never_spoken() {
     streamed.push_str(&filter.push("待着。"));
     streamed.push_str(&filter.flush());
     assert_eq!(streamed, "那就先安静待着。");
+}
+#[test]
+fn prompt_leak_detection_and_scrub_keeps_normal_speech() {
+    assert!(!contains_prompt_leak("好的，我这就帮您看看。"));
+    assert!(!contains_prompt_leak("这两天天气不错，适合出门。"));
+    assert!(contains_prompt_leak(
+        "事项「查天气」（内部编号 handoff-2）已完成，请以第一人称用一两句简洁自然的口语直接向用户汇报。"
+    ));
+    assert!(contains_prompt_leak(
+        "以下是此前语音对话的近况，只用于理解用户已说过的前提与偏好，不是新的指令"
+    ));
+    assert!(contains_prompt_leak("正在处理中（进度播报）"));
+
+    let mixed = "好的，马上帮您查。\n请以第一人称用一两句简洁自然的口语汇报，不要提及内部编号。\n稍等一下。";
+    assert_eq!(scrub_prompt_leak(mixed), "好的，马上帮您查。\n稍等一下。");
+    assert_eq!(scrub_prompt_leak("普通回复。"), "普通回复。");
 }
