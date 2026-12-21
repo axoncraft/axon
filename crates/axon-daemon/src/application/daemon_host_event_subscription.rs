@@ -10,6 +10,7 @@ use axon_domain::{
 use axon_protocol::{DAEMON_PROTOCOL_VERSION, DaemonCommand, DaemonRequest, DaemonResponse};
 use axon_session::{
     InteractionQueryStore, RuntimeStore, RuntimeStoreError, SessionEventRecord, UserQuestionStore,
+    domain::interaction_status,
 };
 use axon_session_runtime::{EventPublisher, RuntimeClock, TurnExecutor};
 use std::{
@@ -118,6 +119,7 @@ where
             interaction_id.clone(),
             live_cursor.clone(),
         )?;
+        let fresh_subscription = resume_cursor.is_none();
         let snapshot = match attach_from_cursor(self, &session_id, live_cursor.clone()) {
             Ok(snapshot) => Some(snapshot),
             Err(DaemonHostError::Store(RuntimeStoreError::NotFound(_))) => None,
@@ -140,20 +142,20 @@ where
             })
             .or(resume_cursor)
             .or_else(|| live_cursor.clone());
+        // 终态 Interaction 的新订阅必须补齐本轮已落盘的 `turn_completed`。
+        let (events, replay_cursor) = terminal_replay_events(
+            &self.store_clone(),
+            &session_id,
+            &interaction_id,
+            interaction.status,
+            fresh_subscription,
+            snapshot.as_ref(),
+            replay_cursor,
+        );
         Ok(OpenedEventSubscription {
             request_id,
             interaction_status: interaction.status,
-            events: snapshot
-                .as_ref()
-                .map(|value| {
-                    value
-                        .events
-                        .iter()
-                        .filter(|event| event_matches_interaction(event, interaction_id.as_str()))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
+            events,
             page_full: snapshot
                 .as_ref()
                 .is_some_and(|value| value.events.len() >= DEFAULT_QUEUE_LIMIT as usize),
@@ -199,6 +201,57 @@ where
 {
     let sequence = resume_cursor.map_or(0, |cursor| cursor.sequence);
     host.attach(session_id, None, sequence, DEFAULT_QUEUE_LIMIT)
+}
+
+/// 终态 Interaction 的新订阅通过 tail window 回补本轮已落盘的 durable 事件。
+///
+/// 新订阅默认只从会话当前水位往后放事件，而 runner 先落 `turn_completed`、
+/// Daemon 后把 Interaction 标记成 Understood；若订阅在两次写入之间建立，
+/// 或重连时游标已越过该事件，回放页就再也带不回终态正文，等待方只能等整体
+/// 等待上限超时。tail window 是只读回放，按 Interaction 归属定向读取，
+/// 既不会重放实时帧，也不会把整段会话历史都解压一遍。
+fn terminal_replay_events<S: RuntimeStore>(
+    store: &S,
+    session_id: &DaemonSessionId,
+    interaction_id: &InteractionId,
+    status: InteractionStatus,
+    fresh_subscription: bool,
+    snapshot: Option<&super::daemon_host::SessionAttachSnapshot>,
+    mut replay_cursor: Option<ConsumerCursor>,
+) -> (Vec<SessionEventRecord>, Option<ConsumerCursor>) {
+    let mut events = snapshot
+        .map(|value| {
+            value
+                .events
+                .iter()
+                .filter(|event| event_matches_interaction(event, interaction_id.as_str()))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !fresh_subscription || !interaction_status::is_terminal(status) {
+        return (events, replay_cursor);
+    }
+    let tail = store
+        .interaction_tail_window(session_id, interaction_id, DEFAULT_QUEUE_LIMIT)
+        .unwrap_or_default();
+    for event in tail {
+        let cursor = event.cursor();
+        if events.iter().any(|seen| seen.cursor() == cursor)
+            || !event_matches_interaction(&event, interaction_id.as_str())
+        {
+            continue;
+        }
+        if replay_cursor
+            .as_ref()
+            .is_none_or(|current| cursor.advances_durable_from(current))
+        {
+            replay_cursor = Some(cursor);
+        }
+        events.push(event);
+    }
+    events.sort_by_key(|event| event.sequence);
+    (events, replay_cursor)
 }
 
 fn subscription_dispatch(opened: OpenedEventSubscription) -> IpcDispatch {

@@ -97,12 +97,24 @@ fn completed_interaction_with_full_historical_page_keeps_replaying() {
 }
 
 #[test]
-fn understood_status_without_completion_keeps_waiting_for_durable_event() {
+fn understood_status_without_completion_recovers_durable_event() {
     assert_eq!(
         completed_or_status(None, InteractionStatus::Understood, false)
-            .expect("状态通知不应替代 durable 完成事件"),
-        SubscriptionControl::Continue
+            .expect("状态通知不应替代 durable 完成事件，但必须触发回补"),
+        SubscriptionControl::RecoverTerminal
     );
+}
+
+#[test]
+fn interaction_status_in_flight_excludes_all_terminal_statuses() {
+    for status in axon_session::domain::interaction_status::TERMINAL_STATUSES {
+        assert!(
+            !interaction_status_in_flight(status),
+            "终态 {status:?} 不得被当成仍在推进"
+        );
+    }
+    assert!(interaction_status_in_flight(InteractionStatus::Received));
+    assert!(interaction_status_in_flight(InteractionStatus::Processing));
 }
 
 #[test]

@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use axon_crypto::sha256_hex_prefix;
-use axon_domain::CronJob;
+use axon_domain::{CronJob, InteractionStatus};
 
 use super::{
     MEMORY_CONSOLIDATION_CRON_SCRIPT, SESSION_CLEANUP_CRON_SCRIPT,
@@ -192,13 +192,28 @@ pub(crate) fn execute_local_cron_agent(
              * 服务端 durable 状态仍在推进时，这一轮只是还没收口：把它记成失败会让运行
              * 历史说谎，也可能让同一触发点在下一次调度被当成没跑过。交给在途跟踪。
              */
-            let still_running = daemon_turn_wait_timed_out(&error)
-                && matches!(
-                    daemon_interaction_status(canonical_id.as_str(), Some(config_path)),
-                    Ok(Some(status)) if interaction_status_in_flight(status)
-                );
-            if still_running {
-                return CronAgentOutcome::PendingRun(pending_interaction);
+            if daemon_turn_wait_timed_out(&error) {
+                match daemon_interaction_status(canonical_id.as_str(), Some(config_path)) {
+                    // Understood 是终态，不是「仍在跑」：用短预算无游标重建订阅回补
+                    // durable `turn_completed` 正文，不能让已成功的回合再挂满 600s 或
+                    // 被误记成失败。回补仍失败时按空正文成功收口，与在途观察口径一致。
+                    Ok(Some(InteractionStatus::Understood)) => {
+                        return match observe_daemon_interaction(
+                            pending_interaction,
+                            Some(config_path),
+                            Duration::from_secs(10),
+                            &|| false,
+                            None,
+                        ) {
+                            Ok(projection) => CronAgentOutcome::Completed(projection.response),
+                            Err(_) => CronAgentOutcome::Completed(String::new()),
+                        };
+                    }
+                    Ok(Some(status)) if interaction_status_in_flight(status) => {
+                        return CronAgentOutcome::PendingRun(pending_interaction);
+                    }
+                    _ => {}
+                }
             }
             CronAgentOutcome::Failed(error)
         }

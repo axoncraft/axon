@@ -443,3 +443,32 @@ fn replay_empty_full_page_reconnects_with_advanced_watermark() {
         Some(ConsumerCursor::new(REPLAY_GENERATION, 12))
     );
 }
+
+/// 服务端已报 Understood 但 ready 页没带 `turn_completed` 时，必须触发回补而不是无限等待。
+#[test]
+fn ready_understood_without_turn_completed_recovers_terminal() {
+    let mut state = DaemonTurnState::new(REPLAY_INTERACTION_ID.to_owned(), None);
+    let message = SubscriptionMessage::Ready {
+        events: Vec::new(),
+        page_full: false,
+        snapshot_required: false,
+        replay_cursor: Some(ConsumerCursor::new(REPLAY_GENERATION, 12)),
+        interaction_status: InteractionStatus::Understood,
+    };
+
+    let control = handle_subscription_message(message, &mut state).expect("处理终态 ready");
+
+    assert_eq!(control, SubscriptionControl::RecoverTerminal);
+}
+
+#[test]
+fn interaction_status_understood_without_turn_completed_recovers_terminal() {
+    let mut state = DaemonTurnState::new(REPLAY_INTERACTION_ID.to_owned(), None);
+    let message = SubscriptionMessage::InteractionStatus {
+        status: InteractionStatus::Understood,
+    };
+
+    let control = handle_subscription_message(message, &mut state).expect("处理终态通知");
+
+    assert_eq!(control, SubscriptionControl::RecoverTerminal);
+}

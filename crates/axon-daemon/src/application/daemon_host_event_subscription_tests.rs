@@ -5,7 +5,7 @@ use axon_domain::{
     ReplyRoute, RuntimeHostId, ScopeRef,
 };
 use axon_session::{
-    CheckpointTelemetry, InteractionStore, SessionEventRecord, SqliteRuntimeStore,
+    CheckpointTelemetry, EventLogStore, InteractionStore, SessionEventRecord, SqliteRuntimeStore,
     WorkspaceResolver, WorkspaceStore,
 };
 use axon_session_runtime::{ActionExecutionRequest, TurnExecutionError, TurnExecutionOutcome};
@@ -424,6 +424,83 @@ fn subscription_replay_ignores_generation_for_durable_cursor() {
     let cursor = ConsumerCursor::new("previous-generation", 7);
     let snapshot = attach_from_cursor(&host, &session_id, Some(cursor)).expect("读取 replay");
     assert!(!snapshot.snapshot_required);
+}
+
+/// 回归：终态 Interaction 的新订阅必须从 tail window 补齐订阅前落盘的 `turn_completed`。
+/// 这是 mail-patrol 三轮在 :00:20 已落终态、cron 等待方却挂满 600s 的直接成因之一。
+#[test]
+fn terminal_subscription_backfills_turn_completed_after_watermark() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let workspace = WorkspaceResolver
+        .resolve(directory.path(), TEST_NOW_MS)
+        .expect("解析 Workspace");
+    store
+        .register_workspace(&workspace)
+        .expect("注册 Workspace");
+    let interaction = interaction(workspace.workspace_id.as_str());
+    store.append(&interaction).expect("持久化 Interaction");
+    let mut host = test_host(store.clone());
+    host.start().expect("启动 Host");
+    let session_id = primary_session_id_for_interaction(&interaction).expect("Session ID");
+    host.create_session(
+        session_id.clone(),
+        directory.path().to_string_lossy().as_ref(),
+    )
+    .expect("创建 Session");
+    let host_record = host.gateway_dependencies().host.expect("Host 记录");
+    let persisted = store
+        .append_attributed_events(
+            &session_id,
+            &host_record,
+            &interaction.interaction_id,
+            &[(
+                "turn_completed".to_owned(),
+                r#"{"interactionId":"subscription-interaction","response":"巡检完成"}"#.to_owned(),
+            )],
+            TEST_NOW_MS,
+        )
+        .expect("写入 turn_completed");
+    // 模拟订阅在控制面水位尚未覆盖 turn_completed 时建立（水位落后于已落盘事件）
+    let before_tail = ConsumerCursor::new(
+        host_record.generation.clone(),
+        persisted[0].sequence.saturating_sub(1),
+    );
+
+    let (events, cursor) = terminal_replay_events(
+        &store,
+        &session_id,
+        &interaction.interaction_id,
+        InteractionStatus::Understood,
+        true,
+        None,
+        Some(before_tail.clone()),
+    );
+
+    assert_eq!(events.len(), 1, "终态新订阅必须回补 turn_completed");
+    assert_eq!(events[0].event_type, "turn_completed");
+    assert_eq!(
+        events[0].cursor(),
+        persisted[0].cursor(),
+        "回补事件必须是已落盘的那一条，不得重复或改写"
+    );
+    assert!(
+        cursor
+            .as_ref()
+            .is_some_and(|value| value.advances_durable_from(&before_tail)),
+        "回放水位必须推进到回补事件之后"
+    );
+
+    let (_, unchanged) = terminal_replay_events(
+        &store,
+        &session_id,
+        &interaction.interaction_id,
+        InteractionStatus::Understood,
+        false,
+        None,
+        Some(before_tail.clone()),
+    );
+    assert_eq!(unchanged, Some(before_tail), "重连订阅不得重复回补");
 }
 
 fn reject_interaction_and_assert_terminal(

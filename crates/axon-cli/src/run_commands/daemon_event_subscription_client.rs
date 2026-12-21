@@ -3,7 +3,10 @@
 //! 只负责把一条订阅上的消息投影成 durable 进度与终态；重连/重试/恢复预算等
 //! 连接恢复策略在 `daemon_subscription_recovery`。
 
-use std::{thread, time::Instant};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use axon_daemon::infrastructure::ipc::JsonlIpcSubscription;
 use axon_domain::{ConsumerCursor, InteractionRecord, InteractionStatus, RuntimeObservationFrame};
@@ -22,6 +25,9 @@ use super::daemon_subscription_recovery::{
 
 /// 瞬态帧与 durable 帧共用同一个 wire 事件类型名。
 const WIRE_EVENT_TYPE: &str = "wire_event";
+/// 服务端已报终态但本条订阅没拿到 `turn_completed` 时，重建订阅回补正文的有限次数。
+const TERMINAL_RECOVERY_MAX_ATTEMPTS: u32 = 3;
+const TERMINAL_RECOVERY_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DaemonSubscriptionPhase {
@@ -85,6 +91,9 @@ pub(super) enum SubscriptionControl {
     Reconnect,
     Completed(String),
     Resync,
+    /// Interaction 已成功收口，但当前订阅水位错过了 durable `turn_completed`；
+    /// 需要清空游标重新订阅，让服务端从该 Interaction 的 tail window 回补终态正文。
+    RecoverTerminal,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +142,7 @@ pub(super) fn wait_for_daemon_turn(
     let mut retry_delay = SUBSCRIPTION_RETRY_INITIAL_INTERVAL;
     let mut retry_attempt = 0_u32;
     let mut lost_subscription: Option<(u64, u64, Instant)> = None;
+    let mut terminal_recovery_attempt = 0_u32;
     loop {
         ensure_wait_can_continue(deadline, is_cancelled)?;
         notify_subscription_phase(state, DaemonSubscriptionPhase::Reconnecting);
@@ -148,6 +158,21 @@ pub(super) fn wait_for_daemon_turn(
                 match receive_daemon_events(subscription, deadline, is_cancelled, state)? {
                     SubscriptionControl::Completed(response) => return Ok(response),
                     SubscriptionControl::Reconnect => continue,
+                    SubscriptionControl::RecoverTerminal => {
+                        terminal_recovery_attempt = terminal_recovery_attempt.saturating_add(1);
+                        if terminal_recovery_attempt > TERMINAL_RECOVERY_MAX_ATTEMPTS {
+                            return Err(
+                                "Daemon 已确认 Interaction 成功，但多次重建订阅仍未取到 durable turn_completed 正文"
+                                    .to_owned(),
+                            );
+                        }
+                        ensure_wait_can_continue(deadline, is_cancelled)?;
+                        state.cursor = None;
+                        state.wire_events.clear();
+                        notify_subscription_phase(state, DaemonSubscriptionPhase::Resyncing);
+                        thread::sleep(TERMINAL_RECOVERY_DELAY);
+                        continue;
+                    }
                     SubscriptionControl::Resync => {
                         let error = "Daemon 事件订阅连接中断".to_owned();
                         let status =
@@ -360,9 +385,12 @@ pub(super) fn completed_or_status(
     match status {
         InteractionStatus::Rejected => Err(INTERACTION_REJECTED_MESSAGE.to_owned()),
         InteractionStatus::Interrupted => Err(INTERACTION_INTERRUPTED_MESSAGE.to_owned()),
-        InteractionStatus::Received
-        | InteractionStatus::Processing
-        | InteractionStatus::Understood => Ok(SubscriptionControl::Continue),
+        InteractionStatus::Received | InteractionStatus::Processing => {
+            Ok(SubscriptionControl::Continue)
+        }
+        // 状态通知不能替代 durable 正文，但也不能对着已终态的回合无限 Continue：
+        // 返回 RecoverTerminal 触发无游标重建订阅，由服务端补齐 `turn_completed`。
+        InteractionStatus::Understood => Ok(SubscriptionControl::RecoverTerminal),
     }
 }
 
