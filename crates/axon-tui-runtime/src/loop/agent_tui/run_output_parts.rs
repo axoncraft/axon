@@ -372,12 +372,10 @@ fn status_render_line(status: AgentTuiStatusLine) -> Option<RenderCellRecord> {
 fn stable_part_id(id: &str) -> String {
     let trimmed = id.trim();
     if trimmed.is_empty() {
-        UNKNOWN_PART_ID.to_owned()
-    } else {
-        trimmed.to_owned()
+        return UNKNOWN_PART_ID.to_owned();
     }
+    trimmed.to_owned()
 }
-
 #[cfg(test)]
 #[path = "run_output_parts_identity_tests.rs"]
 mod identity_tests;

@@ -46,7 +46,7 @@ pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String,
 ///
 /// 换窗可能发生在轮次中途（长任务工具循环的常态），只按 `through_sequence` 的轮级边界
 /// 过滤会把整轮重放：换窗前该轮积累的多个窗口历史全部回到上下文（真机：1.31M tokens
-/// 超过 1M 窗口）。有轮内断点时按断点续接——`turn_id` 定位轮次，`provider_turn_id` /
+/// 超过 1M 窗口）。有轮内断点时按断点续接：`turn_id` 定位轮次，`provider_turn_id` /
 /// `item_count` 定位断点；旧快照没有断点才退回整轮口径。
 fn visible_turn_messages(
     detail: &ThreadDetail,
@@ -327,7 +327,7 @@ fn item_is_after_boundary(
     match item.provider_turn_id() {
         Some(provider_turn_id) => boundary
             .provider_turn_id
-            .map_or(true, |covered| provider_turn_id > covered),
+            .is_none_or(|covered| provider_turn_id > covered),
         None => u64::try_from(index).unwrap_or(u64::MAX) >= boundary.item_count,
     }
 }

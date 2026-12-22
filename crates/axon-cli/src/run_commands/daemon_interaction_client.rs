@@ -8,7 +8,9 @@ use std::{
 };
 
 use axon_daemon::primary_session_id_for_interaction;
-use axon_domain::{InteractionRecord, InteractionStatus};
+use axon_domain::InteractionRecord;
+#[cfg(test)]
+use axon_domain::InteractionStatus;
 use axon_protocol::wire::{
     WireAssistantMessage, WireEventEnvelope, WireEventKind, WireTurnLifecycle,
 };

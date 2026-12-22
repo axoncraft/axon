@@ -652,7 +652,7 @@ fn tool_rounds_alert(tool_rounds: u32, alert_limit: u32) -> Option<String> {
     if alert_limit == 0 || tool_rounds < alert_limit {
         return None;
     }
-    if (tool_rounds - alert_limit) % alert_limit != 0 {
+    if !(tool_rounds - alert_limit).is_multiple_of(alert_limit) {
         return None;
     }
     Some(format!(

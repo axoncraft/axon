@@ -38,7 +38,7 @@ pub use helpers::should_skip_asr_correction;
 use helpers::{
     ActiveSessionGuard, FinalTurn, close, collect_session_hot_words, encode_audio_frame_into,
     error_family, force_drain_cleanup, handle_final, handle_turn_signal, maybe_correct_final_text,
-    reject, send_json, send_tts_failure_once, stop_subscription,
+    reject, send_json, send_tts_failure_once, stop_subscription, timeout_stage,
 };
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
@@ -78,22 +78,6 @@ const BACKPRESSURE_DISCONNECT_AFTER: Duration = Duration::from_secs(10);
 const VOICE_OUT_CAPACITY: usize = 256;
 /// 回合事件订阅有界通道容量。
 const TURN_SIGNAL_CAPACITY: usize = 128;
-
-/// 超时判定：返回触发关闭的阶段；`idle` 仅在建连前或无排空等待的 `listening` 期生效。
-fn timeout_stage(
-    idle: Duration,
-    idle_applies: bool,
-    session: Option<Duration>,
-    timeouts: &VoiceTimeouts,
-) -> Option<&'static str> {
-    if idle_applies && idle >= timeouts.idle {
-        return Some("connect");
-    }
-    if session.is_some_and(|elapsed| elapsed >= timeouts.session) {
-        return Some("listening");
-    }
-    None
-}
 
 /// WS 入口。
 pub(super) async fn voice_ws(

@@ -683,7 +683,6 @@ impl AgentTuiError {
     pub fn message(&self) -> String {
         self.to_tui_error().message
     }
-
     /// 进程退出码。
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
@@ -691,7 +690,6 @@ impl AgentTuiError {
             Self::Io(_) => AGENT_TUI_TERMINAL_IO_EXIT_CODE,
         }
     }
-
     /// 投影为统一 TUI 错误模型。
     #[must_use]
     pub fn to_tui_error(&self) -> TuiError {

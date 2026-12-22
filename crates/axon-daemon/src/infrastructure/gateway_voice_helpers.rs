@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axon_domain::DaemonSessionId;
 use axum::extract::ws::{Message, WebSocket};
@@ -22,6 +22,22 @@ use super::super::gateway_voice_worker::VoiceWorker;
 use super::super::voice_front_brain::AsrCorrectionRequest;
 use super::super::voice_vocabulary::collect_voice_hot_words;
 use super::GatewayHttpState;
+
+/// 超时判定：返回触发关闭的阶段；`idle` 仅在建连前或无排空等待的 `listening` 期生效。
+pub(super) fn timeout_stage(
+    idle: Duration,
+    idle_applies: bool,
+    session: Option<Duration>,
+    timeouts: &super::VoiceTimeouts,
+) -> Option<&'static str> {
+    if idle_applies && idle >= timeouts.idle {
+        return Some("connect");
+    }
+    if session.is_some_and(|elapsed| elapsed >= timeouts.session) {
+        return Some("listening");
+    }
+    None
+}
 
 /// RAII 活跃会话计数守卫：确保 `session_started()` 后任意路径退出（含 panic unwind）必递减。
 pub(super) struct ActiveSessionGuard {
