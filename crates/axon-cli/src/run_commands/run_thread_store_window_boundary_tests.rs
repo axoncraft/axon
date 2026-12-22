@@ -139,6 +139,7 @@ fn compaction_projection_writes_the_sequence_the_turn_will_close_with() {
         status: TurnStatus::Active,
         ..turn_from_record(&record, 0).unwrap()
     };
+    let placeholder_item_count = u64::try_from(placeholder.history_items.len()).unwrap();
     service
         .append_turn_at_tail(
             &root,
@@ -170,6 +171,20 @@ fn compaction_projection_writes_the_sequence_the_turn_will_close_with() {
         through_sequence, 2,
         "边界必须是本轮收口后的轮序（max+1），而不是占位轮的 0"
     );
+
+    // 轮内断点必须随投影一起落盘：恢复侧靠它只接续快照之后的部分，而不是整轮重放。
+    let detail = service.read_thread(&root, thread_id).unwrap();
+    let boundary = detail
+        .compacted_history
+        .expect("压缩投影必须落盘")
+        .boundary
+        .expect("换窗投影必须写入轮内断点");
+    assert_eq!(
+        boundary.turn_id,
+        format!("{thread_id}-turn-assistant-job-1")
+    );
+    assert_eq!(boundary.item_count, placeholder_item_count);
+    assert_eq!(boundary.provider_turn_id, None);
 }
 
 /// 起跑镜像必须当场定序：占位轮不再是 0，换窗边界因此有既成事实可引用。
