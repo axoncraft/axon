@@ -23,15 +23,15 @@ pub(super) fn mirror_session_partial(
     let root = resolved_axon_root(config_path)?;
     let service = ThreadService::new(JsonlThreadEventStore);
     let Ok(activation) = service.read_thread_activation(&root, &record.thread_id) else {
-        return super::run_thread_store::mirror_session_started(config_path, record);
+        return super::run_thread_store::mirror_session_started(config_path, record).map(|_| ());
     };
     if !activation.exists {
-        return super::run_thread_store::mirror_session_started(config_path, record);
+        return super::run_thread_store::mirror_session_started(config_path, record).map(|_| ());
     }
     let turn = super::run_thread_store::turn_from_record(record, 0)?;
     // 本轮还没起跑（新轮次的第一次落盘）：走起跑路径登记 active turn。
     if activation.active_turn_id.as_deref() != Some(turn.turn_id.as_str()) {
-        return super::run_thread_store::mirror_session_started(config_path, record);
+        return super::run_thread_store::mirror_session_started(config_path, record).map(|_| ());
     }
     let existing = match super::run_thread_tail::active_turn_items(
         config_path,

@@ -378,3 +378,119 @@ fn next_sequence_skips_the_placeholder_turn() {
         "占位轮必须被排除，边界取本轮收口后的轮序"
     );
 }
+
+/// CAS 冲突重试不得把轮内断点前移：并发追加的项必须留在断点之后可重放。
+#[test]
+fn cas_retry_keeps_the_boundary_pinned_to_the_first_snapshot() {
+    let root = temp_root("cas-pinned-boundary");
+    std::fs::create_dir_all(&root).unwrap();
+    let service = ThreadService::new(JsonlThreadEventStore);
+    let thread_id = "thread-cas-boundary";
+    let record = session_record("历史提问", "历史回答", 400);
+    service
+        .start_empty_thread(
+            &root,
+            StartEmptyThreadCommand {
+                thread_id: thread_id.to_owned(),
+                session_root_id: thread_id.to_owned(),
+                parent_thread_id: None,
+                forked_from_thread_id: None,
+                source: ThreadSource::CliRun,
+                ephemeral: false,
+                settings: settings_from_record(&record),
+                created_at_ms: 400,
+            },
+        )
+        .unwrap();
+    let turn_id = format!("{thread_id}-turn-assistant-job-1");
+    let placeholder = Turn {
+        turn_id: turn_id.clone(),
+        status: TurnStatus::Active,
+        ..turn_from_record(&record, 0).unwrap()
+    };
+    let original_items = placeholder.history_items.len();
+    service
+        .append_turn_at_tail(
+            &root,
+            AppendTurnCommand {
+                thread_id: thread_id.to_owned(),
+                recorded_at_ms: 500,
+                turn: placeholder,
+            },
+        )
+        .unwrap();
+
+    let prepared = prepare_active_compaction_projection(
+        &root,
+        thread_id,
+        "assistant-job-1",
+        ThreadCompaction {
+            history_json: "[]".to_owned(),
+            through_sequence: 0,
+            checkpoint_text: "checkpoint".to_owned(),
+            recorded_at_ms: 700,
+            boundary: None,
+        },
+    )
+    .unwrap();
+    let pinned_item_count = prepared
+        .compaction
+        .boundary
+        .as_ref()
+        .expect("首份快照必须写入断点")
+        .item_count;
+    assert_eq!(pinned_item_count, u64::try_from(original_items).unwrap());
+    let pinned_compaction = prepared.compaction.clone();
+    let through_sequence = prepared.through_sequence;
+
+    // 快照读取后并发追加一项：旧序号安装必冲突，重试必须沿用首份断点。
+    service
+        .append_turn_items(
+            &root,
+            axon_session::AppendTurnItemsCommand {
+                thread_id: thread_id.to_owned(),
+                turn_id: turn_id.clone(),
+                items: vec![axon_session::ThreadHistoryItem::InjectedContext {
+                    sequence: 99,
+                    part_id: "ctx-after-snapshot".to_owned(),
+                    message_json: "{}".to_owned(),
+                }],
+                recorded_at_ms: 800,
+            },
+        )
+        .unwrap();
+    assert!(
+        install_prepared_active_compaction(&root, thread_id, prepared.expected_sequence, prepared,)
+            .is_err(),
+        "过期序号安装必须触发 CAS 冲突"
+    );
+    let retry_sequence = thread_event_sequence_snapshot(&root, thread_id).unwrap();
+    install_pinned_active_compaction(
+        &root,
+        thread_id,
+        retry_sequence,
+        pinned_compaction,
+        through_sequence,
+    )
+    .unwrap();
+
+    let detail = service.read_thread(&root, thread_id).unwrap();
+    let compaction = detail.compacted_history.expect("压缩投影必须落盘");
+    assert_eq!(
+        compaction.boundary.expect("断点必须落盘").item_count,
+        pinned_item_count,
+        "重试不得把并发追加项标进已覆盖范围"
+    );
+    let turn = detail
+        .turns
+        .iter()
+        .find(|turn| turn.turn_id == turn_id)
+        .expect("边界轮仍在");
+    assert_eq!(turn.history_items.len(), original_items + 1);
+    assert!(turn.history_items.iter().any(|item| matches!(
+        item,
+        axon_session::ThreadHistoryItem::InjectedContext { part_id, .. }
+            if part_id == "ctx-after-snapshot"
+    )));
+    let _ = std::fs::remove_dir_all(root);
+}

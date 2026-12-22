@@ -85,23 +85,47 @@ pub(super) fn thread_event_sequence_snapshot(root: &Path, thread_id: &str) -> Re
     Ok(activation.next_sequence.saturating_sub(1))
 }
 
-pub(super) fn install_active_compaction_projection(
+/// 换窗投影的当前轮快照：`through_sequence` 与轮内断点在归档前一次钉死，
+/// CAS 重试只重读最新 thread 承载并发追加，分界点不随重试前移。
+pub(super) struct PreparedActiveCompaction {
+    pub(super) detail: ThreadDetail,
+    pub(super) compaction: ThreadCompaction,
+    pub(super) expected_sequence: u64,
+    pub(super) through_sequence: u64,
+}
+
+/// 读取 thread 快照并定位当前轮，计算换窗边界与轮内断点。
+pub(super) fn prepare_active_compaction_projection(
     root: &Path,
     thread_id: &str,
     assistant_part_id: &str,
-    expected_sequence: u64,
     mut compaction: ThreadCompaction,
-) -> Result<u64, String> {
+) -> Result<PreparedActiveCompaction, String> {
     let service = ThreadService::new(JsonlThreadEventStore);
-    // 整个函数是一次换窗的 Thread I/O 总成本：定位当前轮（读整份 thread）加装投影
-    // （整份快照重写）。采样覆盖两段，才能看出长会话上换窗究竟慢在哪里。
-    let started = Instant::now();
     // 当前轮由 turn_id 后缀精确命中（`{thread_id}-turn-{assistant_part_id}`），找不到再退回
     // 活动轮；命中结果只用来定位轮次身份，边界另按下面的口径计算。
     //
     // 入参必须是 Thread 事件流的键（`sessions.current_run_id`），不是会话 ULID：
     // 两者是不同的身份空间，拿会话 ULID 来读 Thread 只会得到「未找到 thread」。
-    let detail = service.read_thread(root, thread_id)?;
+    //
+    // 序号与快照必须同一时刻：读序号、读快照、复核序号，变了就重来有限次。
+    let (expected_sequence, detail) = {
+        let mut attempted = 0_u8;
+        loop {
+            let before = thread_event_sequence_snapshot(root, thread_id)?;
+            let detail = service.read_thread(root, thread_id)?;
+            let after = thread_event_sequence_snapshot(root, thread_id)?;
+            if after == before {
+                break (before, detail);
+            }
+            attempted += 1;
+            if attempted >= 3 {
+                return Err(format!(
+                    "读取换窗 Thread 快照时并发写入持续发生：thread={thread_id}"
+                ));
+            }
+        }
+    };
     let suffix = format!("-turn-{assistant_part_id}");
     let current = detail
         .turns
@@ -142,13 +166,64 @@ pub(super) fn install_active_compaction_projection(
             .filter_map(|item| item.provider_turn_id())
             .max(),
     });
-    // 复用刚读到的 detail 安装投影：`compact_thread` 会再读一遍整份 thread，
+    Ok(PreparedActiveCompaction {
+        detail,
+        compaction,
+        expected_sequence,
+        through_sequence,
+    })
+}
+
+/// 用 `prepare_active_compaction_projection` 钉住的快照安装投影。
+pub(super) fn install_prepared_active_compaction(
+    root: &Path,
+    thread_id: &str,
+    expected_sequence: u64,
+    prepared: PreparedActiveCompaction,
+) -> Result<u64, String> {
+    let PreparedActiveCompaction {
+        detail,
+        compaction,
+        through_sequence,
+        ..
+    } = prepared;
+    install_compaction_from_detail(root, thread_id, expected_sequence, compaction, detail)?;
+    Ok(through_sequence)
+}
+
+/// CAS 冲突重试：重读最新 thread 承载并发追加，但轮内断点沿用首份快照钉住的值，不随重试前移。
+pub(super) fn install_pinned_active_compaction(
+    root: &Path,
+    thread_id: &str,
+    expected_sequence: u64,
+    compaction: ThreadCompaction,
+    through_sequence: u64,
+) -> Result<u64, String> {
+    let service = ThreadService::new(JsonlThreadEventStore);
+    let detail = service.read_thread(root, thread_id)?;
+    install_compaction_from_detail(root, thread_id, expected_sequence, compaction, detail)?;
+    Ok(through_sequence)
+}
+
+fn install_compaction_from_detail(
+    root: &Path,
+    thread_id: &str,
+    expected_sequence: u64,
+    compaction: ThreadCompaction,
+    detail: ThreadDetail,
+) -> Result<(), String> {
+    let service = ThreadService::new(JsonlThreadEventStore);
+    // 整个函数是一次换窗的 Thread I/O 总成本：定位当前轮（读整份 thread）加装投影
+    // （整份快照重写）。采样覆盖两段，才能看出长会话上换窗究竟慢在哪里。
+    let started = Instant::now();
+    let recorded_at_ms = compaction.recorded_at_ms;
+    // 复用已读到的 detail 安装投影：`compact_thread` 会再读一遍整份 thread，
     // 对 60 MiB 级的会话等于把同一份语料解析两次。
     let result = service.compact_thread_from_detail(
         root,
         CompactThreadCommand {
             thread_id: thread_id.to_owned(),
-            recorded_at_ms: compaction.recorded_at_ms,
+            recorded_at_ms,
             expected_sequence,
             compaction,
         },
@@ -161,8 +236,20 @@ pub(super) fn install_active_compaction_projection(
         started,
         result.is_ok(),
     );
-    result?;
-    Ok(through_sequence)
+    result
+}
+
+/// 单步入口（测试与直接投影）：读当前快照、计算边界并按给定序号安装。
+pub(super) fn install_active_compaction_projection(
+    root: &Path,
+    thread_id: &str,
+    assistant_part_id: &str,
+    expected_sequence: u64,
+    compaction: ThreadCompaction,
+) -> Result<u64, String> {
+    let prepared =
+        prepare_active_compaction_projection(root, thread_id, assistant_part_id, compaction)?;
+    install_prepared_active_compaction(root, thread_id, expected_sequence, prepared)
 }
 
 #[path = "run_thread_queries.rs"]
@@ -305,7 +392,7 @@ fn mirror_session_to_thread_inner(
 pub(super) fn mirror_session_started(
     config_path: &Path,
     record: &RunSessionRecord,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     let root = resolved_axon_root(config_path)?;
     let service = ThreadService::new(JsonlThreadEventStore);
     let turn_id = turn_from_record(record, 0)?.turn_id;
@@ -316,8 +403,23 @@ pub(super) fn mirror_session_started(
         let reused = activation.active_turn_id.as_deref() == Some(turn_id.as_str())
             || activation.last_turn_id.as_deref() == Some(turn_id.as_str());
         if reused {
+            // 崩溃续跑复用同一 turn_id：新进程的 provider 轮号从 1 重新起算，
+            // 必须接在既有历史的最大轮号之后，否则新旧批次撞号（换窗断点、
+            // 工具批次索引都会把新批次误判成旧批次）。
+            let next_provider_turn_epoch = service
+                .read_thread(&root, &record.thread_id)?
+                .turns
+                .iter()
+                .find(|turn| turn.turn_id == turn_id)
+                .and_then(|turn| {
+                    turn.history_items
+                        .iter()
+                        .filter_map(|item| item.provider_turn_id())
+                        .max()
+                })
+                .map(|max| max.saturating_add(1));
             service.reopen_turn(&root, &record.thread_id, &turn_id, record.created_at_ms)?;
-            return Ok(());
+            return Ok(next_provider_turn_epoch);
         }
         // 崩溃恢复：上一进程若在 turn 中途被强杀，Thread 会遗留永不收口的 active turn。
         // 该 turn 已不可能再完成，必须先收口，否则同一会话的新 turn 会被永久拒绝。
@@ -391,7 +493,8 @@ pub(super) fn mirror_session_started(
             recorded_at_ms: record.created_at_ms,
             turn,
         },
-    )
+    )?;
+    Ok(None)
 }
 
 /// 计算仍需要落盘的历史 item：身份是 `(类别, part_id)`，与投影侧 upsert 口径一致。

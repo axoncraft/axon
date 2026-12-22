@@ -227,8 +227,14 @@ pub(crate) fn run_run_with_progress(
     let spec = TurnSpec::for_origin(options.turn_origin, options.turn_input);
     // 派发轮先落输入事实：会话视图的第一条消息因此是真实输入而不是空。
     record_turn_input(&spec, &mut request);
-    if let Err(error) = persist_turn_started(&request) {
-        return cli_error(format!("Provider turn 起始持久化失败：{error}"));
+    let resumed_provider_turn_epoch = match persist_turn_started(&request) {
+        Ok((_, epoch)) => epoch,
+        Err(error) => return cli_error(format!("Provider turn 起始持久化失败：{error}")),
+    };
+    // 崩溃重启复用同一 turn_id 时，新进程的 provider 轮号从历史最大轮号之后起步，
+    // 避免与旧批次撞号（换窗断点与工具批次索引都依赖轮号唯一）。
+    if let (Some(sink), Some(epoch)) = (progress.as_ref(), resumed_provider_turn_epoch) {
+        sink.seed_provider_turn_epoch(epoch);
     }
     if let Some(performance) = &request.performance {
         performance.record(TurnPerformanceStage::ThreadStartMirrorReady);

@@ -362,7 +362,7 @@ impl ProviderRunSubagentExecutor {
         publisher: &SubagentLifecyclePublisher,
     ) -> RunSubagentExecutionOutput {
         let spec = TurnSpec::subagent();
-        persist_child_turn_started(child_request, &spec);
+        let provider_turn_epoch_base = persist_child_turn_started(child_request, &spec);
         // 子代理的 run-control 通道失败只降级为告警：停不下这一轮也照常跑完再回报。
         let _stop_control = match start_turn_stop_control(child_request) {
             Ok(control) => control,
@@ -385,7 +385,7 @@ impl ProviderRunSubagentExecutor {
             publisher,
             self.environment.subagent_session_sinks.clone(),
         )
-        .run(child_request, |progress| {
+        .run(child_request, provider_turn_epoch_base, |progress| {
             execute_turn_with(
                 self.provider_turn_runner,
                 child_request,

@@ -112,12 +112,12 @@ fn settled_turns_get_increasing_sequences_through_the_started_path() {
 
     let mut first = session_record("第一轮问题", "第一轮回答", 100);
     first.assistant_part_id = "assistant:session-1:first".to_owned();
-    mirror_session_started(&config_path, &first).expect("首轮起跑镜像");
+    let _ = mirror_session_started(&config_path, &first).expect("首轮起跑镜像");
     mirror_session_to_thread(&config_path, &first).expect("首轮收口");
 
     let mut second = session_record("第二轮问题", "第二轮回答", 200);
     second.assistant_part_id = "assistant:session-1:second".to_owned();
-    mirror_session_started(&config_path, &second).expect("次轮起跑镜像");
+    let _ = mirror_session_started(&config_path, &second).expect("次轮起跑镜像");
     mirror_session_to_thread(&config_path, &second).expect("次轮收口");
 
     let first_facts = crate::run_commands::run_thread_facts::turn_facts(

@@ -44,7 +44,7 @@ fn mirror_completed(request: &RunRequest, response: &str) {
 fn initialize_session(request: &RunRequest) -> PathBuf {
     let record = fixture_record(request);
     // 与生产一致：起跑时就把 active turn 登记进 thread，换窗靠它定位当前轮。
-    mirror_session_started(&request.config_path, &record).unwrap();
+    let _ = mirror_session_started(&request.config_path, &record).unwrap();
     let session_dir = resolved_axon_root(&request.config_path)
         .unwrap()
         .join("sessions")

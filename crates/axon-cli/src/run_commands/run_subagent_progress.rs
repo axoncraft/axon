@@ -118,6 +118,7 @@ impl ChildTurnProjection {
     pub(super) fn run(
         self,
         request: &RunRequest,
+        provider_turn_epoch_base: Option<u64>,
         execute: impl FnOnce(
             Option<&RunProgressSink<'_>>,
         ) -> Result<RunResponse, Box<RunExecutionError>>,
@@ -162,6 +163,9 @@ impl ChildTurnProjection {
                     .with_tool_result_archive_root(root),
                 None => RunProgressSink::with_session_id(&mut emit, session_id.clone()),
             };
+            if let Some(base) = provider_turn_epoch_base {
+                progress.seed_provider_turn_epoch(base);
+            }
             execute(Some(&progress))
         };
         // 回合终态同样属于这条会话：主会话的轮次分割线与指标都来自它，

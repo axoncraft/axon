@@ -460,17 +460,23 @@ impl InlineWindowRollover<'_, '_> {
         // Thread 事件流的键是 `sessions.current_run_id`，不是会话 ULID。
         // 这里曾经误用 `session_id`，导致每一次轮转都在读 Thread 时失败并整轮回滚；
         // 失败又只报默认的「未通过门禁」，所以现象是「换窗永远不成功、原因不明」。
-        let expected_sequence = super::super::run_thread_store::thread_event_sequence_snapshot(
-            &root,
-            &self.request.run_session_id,
-        )
-        .map_err(|error| {
-            axon_logger::warning(&format!(
-                "窗口轮转读取 Thread 事件序号失败：session={} thread={} error={error}",
-                self.request.session_id, self.request.run_session_id
-            ));
-            AxonError::runtime_failure(error)
-        })?;
+        //
+        // 换窗分界点必须对应摘要快照时刻的 thread：在归档写盘之前一次钉住快照与边界；
+        // 归档后若并发追加触发 CAS 重试，重试只重读最新 thread 承载追加，分界点不前移。
+        let prepared_projection =
+            super::super::run_thread_store::prepare_active_compaction_projection(
+                &root,
+                &self.request.run_session_id,
+                &super::super::run_session_store::run_persistence_assistant_part_id(self.request),
+                compaction,
+            )
+            .map_err(|error| {
+                axon_logger::warning(&format!(
+                    "窗口轮转读取 Thread 快照失败：session={} thread={} error={error}",
+                    self.request.session_id, self.request.run_session_id
+                ));
+                AxonError::runtime_failure(error)
+            })?;
         let previous_notes = SessionNotes::load_from_session(&prepared.session_dir)?;
         let previous_archive = read_archive_snapshot(prepared)?;
         let rollover = WindowRolloverEngine::archive_active_window(
@@ -506,12 +512,7 @@ impl InlineWindowRollover<'_, '_> {
             }
         };
         let projection = source_result.and_then(|()| {
-            install_compaction_projection_with_retry(
-                self.request,
-                &root,
-                expected_sequence,
-                compaction,
-            )
+            install_compaction_projection_with_retry(self.request, &root, prepared_projection)
         });
         match projection {
             Ok(through_sequence) => Ok((through_sequence, rollover)),
@@ -537,19 +538,23 @@ impl InlineWindowRollover<'_, '_> {
     }
 }
 
-/// 安装活动窗口投影；序号冲突时重取快照再试一次。
+/// 安装活动窗口投影；序号冲突时重读最新 thread 再试一次，但轮内断点保持首份快照。
 ///
 /// CAS 冲突的含义是「读到快照之后又有写入把 thread 推前了」，不是换窗失败：本轮要装的
 /// 仍是同一份快照，重取序号即可落盘。只有非冲突错误才是真失败，也才该让调用方提高
 /// 自动重试门槛（`note_auto_rollover_failure`）；把一次并发追加当成换窗失败，会把本轮
 /// 历史钉在旧窗口，并且抬高后续所有自动换窗的门槛。
+///
+/// 重试只重读最新 thread 承载并发追加，`through_sequence` 与 `boundary` 固定沿用首份
+/// 快照：边界若随重试前移，会把未进 `history_json` 的追加项误标成已覆盖，恢复时丢失。
 fn install_compaction_projection_with_retry(
     request: &RunRequest,
     root: &std::path::Path,
-    expected_sequence: u64,
-    compaction: axon_session::ThreadCompaction,
+    prepared: super::super::run_thread_store::PreparedActiveCompaction,
 ) -> Result<u64, String> {
-    match install_compaction_projection(request, root, expected_sequence, compaction.clone()) {
+    let through_sequence = prepared.through_sequence;
+    let pinned_compaction = prepared.compaction.clone();
+    match install_compaction_projection(request, root, prepared) {
         Err(error) if is_thread_sequence_conflict(&error) => {
             let retry_sequence = super::super::run_thread_store::thread_event_sequence_snapshot(
                 root,
@@ -559,10 +564,17 @@ fn install_compaction_projection_with_retry(
                 format!("序号冲突后重取 Thread 事件序号失败：{retry_error}（首次冲突：{error}）")
             })?;
             axon_logger::warning(&format!(
-                "窗口轮转投影序号冲突，已重取事件序号重试一次：session={} thread={} expected={expected_sequence} retry={retry_sequence}",
+                "窗口轮转投影序号冲突，已重取事件序号重试一次（分界点保持首份快照）：session={} thread={} retry={retry_sequence}",
                 request.session_id, request.run_session_id
             ));
-            install_compaction_projection(request, root, retry_sequence, compaction)
+            let retry_expected = apply_stale_sequence_for_test(retry_sequence);
+            super::super::run_thread_store::install_pinned_active_compaction(
+                root,
+                &request.run_session_id,
+                retry_expected,
+                pinned_compaction,
+                through_sequence,
+            )
         }
         result => result,
     }
@@ -582,8 +594,7 @@ fn is_thread_sequence_conflict(error: &str) -> bool {
 fn install_compaction_projection(
     request: &RunRequest,
     root: &std::path::Path,
-    expected_sequence: u64,
-    compaction: axon_session::ThreadCompaction,
+    prepared: super::super::run_thread_store::PreparedActiveCompaction,
 ) -> Result<u64, String> {
     #[cfg(test)]
     {
@@ -591,15 +602,24 @@ fn install_compaction_projection(
             return Err("注入的活动窗口投影失败".to_owned());
         }
     }
-    #[cfg(test)]
-    let expected_sequence = stale_sequence_for_test(expected_sequence);
-    super::super::run_thread_store::install_active_compaction_projection(
+    let expected_sequence = apply_stale_sequence_for_test(prepared.expected_sequence);
+    super::super::run_thread_store::install_prepared_active_compaction(
         root,
         &request.run_session_id,
-        &super::super::run_session_store::run_persistence_assistant_part_id(request),
         expected_sequence,
-        compaction,
+        prepared,
     )
+}
+
+fn apply_stale_sequence_for_test(expected_sequence: u64) -> u64 {
+    #[cfg(test)]
+    {
+        stale_sequence_for_test(expected_sequence)
+    }
+    #[cfg(not(test))]
+    {
+        expected_sequence
+    }
 }
 
 /// 测试注入：按 `FORCE_STALE_SEQUENCE` 把序号退一格，制造真实的 CAS 冲突。

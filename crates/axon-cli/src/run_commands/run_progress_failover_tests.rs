@@ -47,3 +47,18 @@ fn failover_attempts_get_disjoint_provider_turn_epochs_and_assistant_parts() {
         "第一次尝试的残缺正文\n第二次尝试的残缺正文"
     );
 }
+
+/// 续跑同一轮：轮号水位抬到既有历史之后，且不得被更低的水位回退。
+#[test]
+fn resumed_turn_seeds_provider_turn_epoch_above_existing_history() {
+    let mut events = Vec::new();
+    let mut emit = |event| events.push(event);
+    let sink = RunProgressSink::with_session_id(&mut emit, "test-session".to_owned());
+
+    sink.seed_provider_turn_epoch(8);
+    assert_eq!(sink.begin_provider_attempt(), 8);
+    sink.seed_provider_turn_epoch(3);
+    assert_eq!(sink.begin_provider_attempt(), 8, "更低的水位不得让编号回退");
+    sink.observe_provider_turn(8);
+    assert_eq!(sink.begin_provider_attempt(), 9);
+}

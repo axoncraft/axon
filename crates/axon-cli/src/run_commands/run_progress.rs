@@ -182,6 +182,13 @@ impl<'a> RunProgressSink<'a> {
         self.provider_turn_epoch.get()
     }
 
+    /// 续跑同一轮时把 provider 轮号水位抬到既有历史之后，避免新进程从 1 重新编号撞上旧批次。
+    pub(super) fn seed_provider_turn_epoch(&self, next_epoch: u64) {
+        if next_epoch > self.provider_turn_epoch.get() {
+            self.provider_turn_epoch.set(next_epoch);
+        }
+    }
+
     /// 记录本次渠道尝试已消费到的 turn 序号，供下一次尝试接着编号。
     pub(super) fn observe_provider_turn(&self, turn_id: u64) {
         let next = turn_id.saturating_add(1);

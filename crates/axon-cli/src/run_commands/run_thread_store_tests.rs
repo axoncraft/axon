@@ -547,7 +547,7 @@ fn stale_active_turn_is_recovered_before_mirroring_next_run() {
     // 新进程镜像同一会话的新 turn：遗留 active turn 必须先被中断，否则整轮会被永久拒绝。
     let mut fresh = session_record("现在几点", "12:00", 500);
     fresh.assistant_part_id = "assistant:session-1:fresh".to_owned();
-    mirror_session_started(&config_path, &fresh).unwrap();
+    let _ = mirror_session_started(&config_path, &fresh).unwrap();
 
     let detail = service.read_thread(&root, &fresh.session_id).unwrap();
     let recovered = detail
@@ -564,6 +564,62 @@ fn stale_active_turn_is_recovered_before_mirroring_next_run() {
                 && turn.turn_id != stale_turn.turn_id),
         "新 turn 必须已开始"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 崩溃续跑复用同一 turn 时，起跑必须把下一个 provider 轮号接在既有历史之后，避免撞号。
+#[test]
+fn resumed_active_turn_exposes_next_provider_turn_epoch() {
+    let root = temp_root("resume-provider-epoch");
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("config.toml");
+    let service = ThreadService::new(JsonlThreadEventStore);
+    let mut record = session_record_with_tools();
+    // 清掉回执让该轮仍处于 Active（存在未结算工具调用），模拟崩溃后续跑同一 turn。
+    record.tool_receipts.clear();
+    record.turn_events = vec![tool_started_event_for_turn(
+        7,
+        "tool-part:search",
+        "call-search",
+    )];
+    let existing = turn_from_record(&record, 0).unwrap();
+    assert_eq!(existing.status, axon_session::TurnStatus::Active);
+    assert_eq!(
+        existing
+            .history_items
+            .iter()
+            .filter_map(|item| item.provider_turn_id())
+            .max(),
+        Some(7)
+    );
+    service
+        .start_empty_thread(
+            &root,
+            StartEmptyThreadCommand {
+                thread_id: record.session_id.clone(),
+                session_root_id: record.session_id.clone(),
+                parent_thread_id: None,
+                forked_from_thread_id: None,
+                source: ThreadSource::CliRun,
+                ephemeral: false,
+                settings: settings_from_record(&record),
+                created_at_ms: record.created_at_ms,
+            },
+        )
+        .unwrap();
+    service
+        .start_turn(
+            &root,
+            StartTurnCommand {
+                thread_id: record.session_id.clone(),
+                recorded_at_ms: record.created_at_ms,
+                turn: existing,
+            },
+        )
+        .unwrap();
+
+    let next = mirror_session_started(&config_path, &record).unwrap();
+    assert_eq!(next, Some(8), "续跑必须从既有最大轮号之后编号");
     let _ = std::fs::remove_dir_all(root);
 }
 

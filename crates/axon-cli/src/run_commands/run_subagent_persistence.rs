@@ -190,17 +190,19 @@ fn mark_child_origin(request: &RunRequest) {
     }
 }
 
-pub(super) fn persist_child_turn_started(request: &mut RunRequest, spec: &TurnSpec) {
+pub(super) fn persist_child_turn_started(request: &mut RunRequest, spec: &TurnSpec) -> Option<u64> {
     if is_internal_agent_path(&request.current_agent_path) {
         mark_child_origin(request);
         mark_child_session_running(request);
-        return;
+        return None;
     }
     // 输入事实先落：即使这一轮随后就失败，子会话也已经有了「谁让它做什么」的记录。
     crate::run_commands::run_turn_start::record_turn_input(spec, request);
     // 起始态与主 turn 走同一条记录、同一处投影；子代理把失败降级为告警，不阻断起跑。
+    let mut provider_turn_epoch_base = None;
     match crate::run_commands::run_turn_start::persist_turn_started(request) {
-        Ok(record) => {
+        Ok((record, base)) => {
+            provider_turn_epoch_base = base;
             let title = derive_thread_title(&record.prompt);
             if let Err(error) = crate::run_commands::run_thread_title::mirror_thread_title(
                 &request.config_path,
@@ -221,6 +223,7 @@ pub(super) fn persist_child_turn_started(request: &mut RunRequest, spec: &TurnSp
     // 名册登记与状态推进是子代理专属：父轮要能发现这一条，并看到它真的在跑。
     mark_child_origin(request);
     mark_child_session_running(request);
+    provider_turn_epoch_base
 }
 
 /// 完成子代理 turn 的终态记账：内务无状态子代理跳过逐字稿落盘，避免长会话持续膨胀。

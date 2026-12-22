@@ -24,7 +24,7 @@ fn partial_write_with_settled_receipts_keeps_history_consistent() {
         tool_started_event("tool-part:stream:1:0:call-one", "call-one"),
         tool_started_event("tool-part:stream:1:1:call-two", "call-two"),
     ];
-    mirror_session_started(&config_path, &started).unwrap();
+    let _ = mirror_session_started(&config_path, &started).unwrap();
 
     let mut settled = started.clone();
     settled.tool_receipts = vec![
@@ -135,7 +135,7 @@ fn repeated_partial_writes_keep_a_single_user_message() {
         "tool-part:stream:1:0:call-one",
         "call-one",
     )];
-    mirror_session_started(&config_path, &first).unwrap();
+    let _ = mirror_session_started(&config_path, &first).unwrap();
 
     let mut second = first.clone();
     // 生产里每次落盘都是新构造的记录：created_at_ms 会变化，但轮次身份不变。

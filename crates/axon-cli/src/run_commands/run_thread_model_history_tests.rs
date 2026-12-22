@@ -557,6 +557,57 @@ fn boundary_turn_replays_only_items_after_the_rollover_cut() {
     );
 }
 
+/// 断点越界（项数超过轮次快照）不能把窗口截空，必须回退整轮口径。
+#[test]
+fn boundary_outside_turn_snapshot_falls_back_to_whole_turn() {
+    let before = AgentModelMessage::injected_context("developer", "<before-cut/>");
+    let after = AgentModelMessage::injected_context("developer", "<after-cut/>");
+    let turn = Turn {
+        turn_id: "turn-boundary".to_owned(),
+        sequence: 12,
+        started_at_ms: 1_000,
+        completed_at_ms: None,
+        interrupted_at_ms: None,
+        status: axon_session::TurnStatus::Failed,
+        failure: None,
+        token_usage_json: None,
+        history_items: vec![
+            ThreadHistoryItem::InjectedContext {
+                sequence: 0,
+                part_id: "ctx-before".to_owned(),
+                message_json: serde_json::to_string(&before).unwrap(),
+            },
+            ThreadHistoryItem::InjectedContext {
+                sequence: 1,
+                part_id: "ctx-after".to_owned(),
+                message_json: serde_json::to_string(&after).unwrap(),
+            },
+        ],
+    };
+    let detail = thread_detail(
+        vec![turn],
+        Some(ThreadCompaction {
+            history_json: "[]".to_owned(),
+            through_sequence: 12,
+            checkpoint_text: "摘要".to_owned(),
+            recorded_at_ms: 5,
+            boundary: Some(ThreadCompactionBoundary {
+                turn_id: "turn-boundary".to_owned(),
+                item_count: 99,
+                provider_turn_id: None,
+            }),
+        }),
+    );
+
+    let values = model_history_values(&detail);
+
+    assert_eq!(
+        values.len(),
+        2,
+        "越界断点必须回退整轮口径而不是截空或错配：{values:?}"
+    );
+}
+
 /// 断点判定：有 provider 轮号的项按轮号切，无轮号的项按项位置切。
 #[test]
 fn boundary_cut_prefers_provider_turn_id_over_item_position() {

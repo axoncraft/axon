@@ -10,9 +10,11 @@ use super::{
 /// 落一轮的起始态：记录构造与投影只有这一份。
 ///
 /// 返回记录本身：子代理要用同一条记录补它自己的标题投影，而不是再造一条。
-pub(crate) fn persist_turn_started(request: &RunRequest) -> Result<RunSessionRecord, String> {
+pub(crate) fn persist_turn_started(
+    request: &RunRequest,
+) -> Result<(RunSessionRecord, Option<u64>), String> {
     let record = RunSessionRecord::started(request);
-    mirror_session_started(&request.config_path, &record)?;
+    let resumed_provider_turn_epoch = mirror_session_started(&request.config_path, &record)?;
     // 会话行上的轮次标识就是「当前这一轮是谁」：主会话用它记入站事实，
     // 目标执行记执行标识（由 worker 在领到动作时绑定），两者同一列语义。
     if !request.interaction_id.is_empty() {
@@ -22,7 +24,7 @@ pub(crate) fn persist_turn_started(request: &RunRequest) -> Result<RunSessionRec
             &request.config_path,
         );
     }
-    Ok(record)
+    Ok((record, resumed_provider_turn_epoch))
 }
 
 fn bind_turn_execution(session_id: &str, execution_id: &str, config_path: &std::path::Path) {

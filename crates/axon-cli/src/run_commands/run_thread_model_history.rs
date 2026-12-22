@@ -52,34 +52,73 @@ fn visible_turn_messages(
     detail: &ThreadDetail,
     compaction: &ThreadCompaction,
 ) -> Vec<AgentModelMessage> {
+    let through_sequence = effective_through_sequence(detail, compaction);
     if let Some(boundary) = compaction.boundary.as_ref()
         && let Some(index) = detail
             .turns
             .iter()
             .position(|turn| turn.turn_id == boundary.turn_id)
     {
-        let mut messages = model_messages_from_turn_after(&detail.turns[index], boundary);
-        if !detail.folded_tool_call_ids.is_empty() {
-            axon_agent_runtime::fold_tool_results_by_call_ids(
-                &mut messages,
+        let turn = &detail.turns[index];
+        if boundary_matches_snapshot(turn, boundary, through_sequence) {
+            let mut messages = model_messages_from_turn_after(turn, boundary);
+            if !detail.folded_tool_call_ids.is_empty() {
+                axon_agent_runtime::fold_tool_results_by_call_ids(
+                    &mut messages,
+                    &detail.folded_tool_call_ids,
+                );
+            }
+            let later = collect_turn_model_messages(
+                detail.turns[index.saturating_add(1)..].iter(),
                 &detail.folded_tool_call_ids,
             );
+            messages.extend(later);
+            return messages;
         }
-        let later = collect_turn_model_messages(
-            detail.turns[index.saturating_add(1)..].iter(),
-            &detail.folded_tool_call_ids,
-        );
-        messages.extend(later);
-        return messages;
+        // 断点与快照不一致（损坏、错配或越界）时退回整轮口径，不让空窗/重放悄悄发生。
+        axon_logger::warning(&format!(
+            "窗口轮转轮内断点与轮次快照不一致，已回退整轮口径：thread={} turn={} through_sequence={} boundary_item_count={} turn_items={} boundary_provider_turn_id={:?} turn_max_provider_turn_id={:?}",
+            detail.thread.thread_id,
+            boundary.turn_id,
+            through_sequence,
+            boundary.item_count,
+            turn.history_items.len(),
+            boundary.provider_turn_id,
+            turn.history_items
+                .iter()
+                .filter_map(|item| item.provider_turn_id())
+                .max(),
+        ));
     }
     // `through_sequence` 是**首个仍然可见的轮次**：换窗那轮自己留在窗口里（它的回复在换窗
     // 之后才产生，压缩摘要里不可能有），此前的轮次已经并入摘要。因此边界取包含。
-    let through_sequence = effective_through_sequence(detail, compaction);
     let recent_turns = detail
         .turns
         .iter()
         .filter(|turn| turn.sequence >= through_sequence);
     collect_turn_model_messages(recent_turns, &detail.folded_tool_call_ids)
+}
+
+/// 断点必须落在合法范围内：轮次没有早于窗口边界、项数不越界、轮号不超过实际最大值。
+fn boundary_matches_snapshot(
+    turn: &Turn,
+    boundary: &ThreadCompactionBoundary,
+    through_sequence: u64,
+) -> bool {
+    let item_count = u64::try_from(turn.history_items.len()).unwrap_or(u64::MAX);
+    let max_provider_turn_id = turn
+        .history_items
+        .iter()
+        .filter_map(|item| item.provider_turn_id())
+        .max();
+    if turn.sequence < through_sequence || boundary.item_count > item_count {
+        return false;
+    }
+    match (boundary.provider_turn_id, max_provider_turn_id) {
+        (Some(covered), Some(max)) => covered <= max,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
 }
 
 /// 解析真正生效的窗口边界，修正两类会让历史装配失真的快照。
@@ -297,7 +336,7 @@ fn model_messages_from_turn_filtered(
     turn: &Turn,
     include: impl Fn(usize, &ThreadHistoryItem) -> bool,
 ) -> Vec<AgentModelMessage> {
-    let batches = collect_tool_batches(turn);
+    let batches = collect_tool_batches_filtered(turn, &include);
     let mut emitted_batches = HashSet::new();
     let mut messages = Vec::new();
     for (index, item) in turn.history_items.iter().enumerate() {
@@ -400,9 +439,15 @@ struct ToolBatch {
     reasoning_indices: Vec<usize>,
 }
 
-fn collect_tool_batches(turn: &Turn) -> BTreeMap<u64, ToolBatch> {
+fn collect_tool_batches_filtered(
+    turn: &Turn,
+    include: &impl Fn(usize, &ThreadHistoryItem) -> bool,
+) -> BTreeMap<u64, ToolBatch> {
     let mut batches = BTreeMap::new();
     for (index, item) in turn.history_items.iter().enumerate() {
+        if !include(index, item) {
+            continue;
+        }
         match item {
             ThreadHistoryItem::ToolCall {
                 provider_turn_id, ..
