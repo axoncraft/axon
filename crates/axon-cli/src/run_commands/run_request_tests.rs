@@ -222,6 +222,26 @@ fn background_fast_subagent_runs_fast_model_without_main_turn_reasoning() {
             .any(|tool| axon_agent_runtime::GoalToolRuntime::is_goal_tool(&tool.qualified_name)),
         "Goal 账本只属于主 turn"
     );
+    // 主 turn / 目标执行与后台快速子代理（cron 等）都必须保留上下文相关工具：
+    // 子代理与 cron 同样会走长任务与换窗，缺了便签/历史/换窗工具就无法管理自身上下文。
+    for context_tool in super::super::subagent_tool_scope::CONTEXT_TOOL_QUALIFIED_NAMES {
+        assert!(
+            primary
+                .model_payload
+                .model_tools
+                .iter()
+                .any(|tool| tool.qualified_name == *context_tool),
+            "主 turn / 目标执行必须保留上下文工具 {context_tool}"
+        );
+        assert!(
+            execution
+                .model_payload
+                .model_tools
+                .iter()
+                .any(|tool| tool.qualified_name == *context_tool),
+            "后台快速子代理（cron 等）必须保留上下文工具 {context_tool}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&workspace);
 }

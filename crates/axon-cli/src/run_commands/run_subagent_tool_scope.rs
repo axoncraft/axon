@@ -49,6 +49,24 @@ pub(super) const READ_ONLY_SUBAGENT_ALLOWED_TOOLS: &[&str] = &[
     "builtin.get_context_remaining",
 ];
 
+/// 上下文相关工具：任务便签、历史回读与窗口/预算管理。
+///
+/// 子代理（含只读调研）同样拥有自己的会话上下文与便签，需要能写 checkpoint、回读历史、
+/// 查询余量并请求换窗；这批工具只作用于自身会话上下文，不受只读工作区限制。
+pub(super) const CONTEXT_TOOL_QUALIFIED_NAMES: &[&str] = &[
+    axon_agent_runtime::NOTES_WRITE_FILE_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::NOTES_APPEND_TO_FILE_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::NOTES_READ_FILE_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::NOTES_LIST_FILES_BY_PREFIX_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::NOTES_SEARCH_CONTENTS_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::HISTORY_LIST_WINDOWS_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::HISTORY_LIST_ITEMS_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::HISTORY_READ_ITEM_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::HISTORY_SEARCH_CONTENTS_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::GET_CONTEXT_REMAINING_TOOL_QUALIFIED_NAME,
+    axon_agent_runtime::NEW_CONTEXT_TOOL_QUALIFIED_NAME,
+];
+
 /// 子代理是否仍可派发下一级：只有 root 路径的子代理可以。
 fn may_spawn_children(task_path: &AgentPath) -> bool {
     task_path.is_root()
@@ -67,6 +85,9 @@ pub(super) fn subagent_tool_visible_with_mode(
 ) -> bool {
     if super::run_self_iteration_subagent::is_internal_agent_path(task_path) {
         return INTERNAL_SELF_ITERATION_ALLOWED_TOOLS.contains(&qualified_name);
+    }
+    if CONTEXT_TOOL_QUALIFIED_NAMES.contains(&qualified_name) {
+        return true;
     }
     if read_only {
         return READ_ONLY_SUBAGENT_ALLOWED_TOOLS.contains(&qualified_name);
@@ -263,5 +284,26 @@ mod tests {
                 true
             ));
         }
+    }
+
+    /// 子代理（含只读）必须始终拿到上下文相关工具：便签写入、历史回读与换窗。
+    #[test]
+    fn subagents_always_see_context_tools() {
+        let review_path = AgentPath::parse("/root/review").unwrap();
+        for tool in CONTEXT_TOOL_QUALIFIED_NAMES {
+            assert!(
+                subagent_tool_visible_with_mode(tool, &review_path, false),
+                "普通子代理必须可见 {tool}"
+            );
+            assert!(
+                subagent_tool_visible_with_mode(tool, &review_path, true),
+                "只读子代理必须可见上下文工具 {tool}"
+            );
+        }
+        assert!(!subagent_tool_visible_with_mode(
+            "builtin.memory_write",
+            &review_path,
+            true
+        ));
     }
 }

@@ -521,6 +521,19 @@ fn read_only_spawn_agent_child_strips_write_and_shell_tools() {
     assert!(visible_names.contains(&"builtin.read_file"));
     assert!(visible_names.contains(&"builtin.glob"));
     assert!(visible_names.contains(&"builtin.search"));
+    for context_tool in [
+        "builtin.notes_write_file",
+        "builtin.notes_append_to_file",
+        "builtin.notes_read_file",
+        "builtin.history_list_windows",
+        "builtin.get_context_remaining",
+        "builtin.new_context",
+    ] {
+        assert!(
+            visible_names.contains(&context_tool),
+            "只读子代理必须保留上下文相关工具 {context_tool}"
+        );
+    }
     for blocked in [
         "builtin.edit",
         "builtin.shell_command",
@@ -539,6 +552,15 @@ fn read_only_spawn_agent_child_strips_write_and_shell_tools() {
             .unwrap()
             .tool_by_qualified_name("builtin.edit")
             .is_none()
+    );
+    assert!(
+        child_request
+            .execution_tools
+            .read()
+            .unwrap()
+            .tool_by_qualified_name("builtin.notes_write_file")
+            .is_some(),
+        "只读子代理的执行注册表也必须可调用便签写入"
     );
     let _ = fs::remove_dir_all(config_path.parent().unwrap());
 }
