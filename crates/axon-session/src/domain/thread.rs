@@ -164,4 +164,27 @@ pub struct ThreadCompaction {
     pub checkpoint_text: String,
     /// 记录时间。
     pub recorded_at_ms: u64,
+    /// 换窗发生在轮次中途时的轮内断点：恢复时只重放断点之后的项，
+    /// 不再把该轮在换窗前积累的多个窗口历史整段重放。
+    ///
+    /// 旧快照没有该字段（反序列化为 `None`），恢复侧退回按 `through_sequence` 的整轮口径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<ThreadCompactionBoundary>,
+}
+
+/// 换窗在轮次中途的断点。
+///
+/// `through_sequence` 只定位到轮；长任务的工具循环里换窗发生在轮次中途，需要把
+/// 「快照已经覆盖到该轮哪里」也记下来，否则恢复时按整轮过滤会把换窗前积累的
+/// 多个窗口历史重新装回模型上下文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCompactionBoundary {
+    /// 换窗发生时所在轮次的 ID（轮序会因补号或重启漂移，ID 稳定）。
+    pub turn_id: String,
+    /// 快照提交时该轮已有的历史项数量（下标上界，不含）；无 provider_turn_id 的项按它切。
+    pub item_count: u64,
+    /// 快照提交时该轮已落盘的最大 `provider_turn_id`；该轮中它之后产生的项才需要重放。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_turn_id: Option<u64>,
 }

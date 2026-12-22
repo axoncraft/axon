@@ -21,6 +21,7 @@ fn zero_through_sequence_does_not_reload_archived_turns() {
         checkpoint_text: "checkpoint".to_owned(),
         // 换窗发生在第二轮进行中：两轮都已起跑，只有第二轮留在窗口里。
         recorded_at_ms: 300,
+        boundary: None,
     });
 
     let history = thread_model_history_json(&detail).unwrap();
@@ -49,6 +50,7 @@ fn zero_through_sequence_stays_valid_when_the_first_turn_opened_the_window() {
         checkpoint_text: "checkpoint".to_owned(),
         // 换窗发生在第一轮进行中：第一轮是首个可见轮次，后续轮次本来就该可见。
         recorded_at_ms: 150,
+        boundary: None,
     });
 
     let history = thread_model_history_json(&detail).unwrap();
@@ -76,6 +78,7 @@ fn zero_through_sequence_stays_valid_for_single_turn_thread() {
         through_sequence: 0,
         checkpoint_text: "checkpoint".to_owned(),
         recorded_at_ms: 200,
+        boundary: None,
     });
 
     let history = thread_model_history_json(&detail).unwrap();
@@ -158,6 +161,7 @@ fn compaction_projection_writes_the_sequence_the_turn_will_close_with() {
             through_sequence: 0,
             checkpoint_text: "checkpoint".to_owned(),
             recorded_at_ms: 700,
+            boundary: None,
         },
     )
     .unwrap();
@@ -247,6 +251,7 @@ fn boundary_beyond_every_turn_falls_back_to_the_latest_turn() {
         through_sequence: 5,
         checkpoint_text: "checkpoint".to_owned(),
         recorded_at_ms: 300,
+        boundary: None,
     });
 
     let history = thread_model_history_json(&detail).unwrap();

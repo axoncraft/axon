@@ -8,8 +8,8 @@ use axon_agent_runtime::{
     agent_run_tool_calls_message, agent_run_tool_result_messages,
 };
 use axon_session::{
-    ThreadCompaction, ThreadDetail, ThreadHistoryFileRef, ThreadHistoryImageRef, ThreadHistoryItem,
-    ThreadHistoryStatus, Turn,
+    ThreadCompaction, ThreadCompactionBoundary, ThreadDetail, ThreadHistoryFileRef,
+    ThreadHistoryImageRef, ThreadHistoryItem, ThreadHistoryStatus, Turn,
 };
 
 fn thread_history_json(detail: &ThreadDetail) -> Result<String, String> {
@@ -30,14 +30,7 @@ pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String,
                 .unwrap_or(false)
         })
         .collect::<Vec<_>>();
-    // `through_sequence` 是**首个仍然可见的轮次**：换窗那轮自己留在窗口里（它的回复在换窗
-    // 之后才产生，压缩摘要里不可能有），此前的轮次已经并入摘要。因此边界取包含。
-    let through_sequence = effective_through_sequence(detail, compaction);
-    let recent_turns = detail
-        .turns
-        .iter()
-        .filter(|turn| turn.sequence >= through_sequence);
-    let recent = collect_turn_model_messages(recent_turns, &detail.folded_tool_call_ids);
+    let recent = visible_turn_messages(detail, compaction);
     // 换窗可能发生在多步 turn 中途：那一轮的 user 消息已经落过 thread，交接摘要的尾部
     // 也带了同一条输入。拼接前剔除重复的一条，否则重启恢复后模型会把同一句话看两次。
     let recent = drop_repeated_leading_user(&messages, recent);
@@ -47,6 +40,46 @@ pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String,
             .filter_map(|message| model_message_history_value(&message).ok()),
     );
     serde_json::to_string(&messages).map_err(|error| format!("历史序列化失败：{error}"))
+}
+
+/// 快照之后仍属于当前窗口的轮次消息。
+///
+/// 换窗可能发生在轮次中途（长任务工具循环的常态），只按 `through_sequence` 的轮级边界
+/// 过滤会把整轮重放：换窗前该轮积累的多个窗口历史全部回到上下文（真机：1.31M tokens
+/// 超过 1M 窗口）。有轮内断点时按断点续接——`turn_id` 定位轮次，`provider_turn_id` /
+/// `item_count` 定位断点；旧快照没有断点才退回整轮口径。
+fn visible_turn_messages(
+    detail: &ThreadDetail,
+    compaction: &ThreadCompaction,
+) -> Vec<AgentModelMessage> {
+    if let Some(boundary) = compaction.boundary.as_ref()
+        && let Some(index) = detail
+            .turns
+            .iter()
+            .position(|turn| turn.turn_id == boundary.turn_id)
+    {
+        let mut messages = model_messages_from_turn_after(&detail.turns[index], boundary);
+        if !detail.folded_tool_call_ids.is_empty() {
+            axon_agent_runtime::fold_tool_results_by_call_ids(
+                &mut messages,
+                &detail.folded_tool_call_ids,
+            );
+        }
+        let later = collect_turn_model_messages(
+            detail.turns[index.saturating_add(1)..].iter(),
+            &detail.folded_tool_call_ids,
+        );
+        messages.extend(later);
+        return messages;
+    }
+    // `through_sequence` 是**首个仍然可见的轮次**：换窗那轮自己留在窗口里（它的回复在换窗
+    // 之后才产生，压缩摘要里不可能有），此前的轮次已经并入摘要。因此边界取包含。
+    let through_sequence = effective_through_sequence(detail, compaction);
+    let recent_turns = detail
+        .turns
+        .iter()
+        .filter(|turn| turn.sequence >= through_sequence);
+    collect_turn_model_messages(recent_turns, &detail.folded_tool_call_ids)
 }
 
 /// 解析真正生效的窗口边界，修正两类会让历史装配失真的快照。
@@ -233,10 +266,44 @@ fn model_message_history_value(
 }
 
 fn model_messages_from_turn(turn: &Turn) -> Vec<AgentModelMessage> {
+    model_messages_from_turn_filtered(turn, |_, _| true)
+}
+
+/// 只重放边界轮中快照尚未覆盖的项：带 `provider_turn_id` 的按轮号切（同一轮号的所有项
+/// 一起进出，避免把 tool-call 批次切散），其余（注入上下文、用户/助手文本）按位置切。
+fn model_messages_from_turn_after(
+    turn: &Turn,
+    boundary: &ThreadCompactionBoundary,
+) -> Vec<AgentModelMessage> {
+    model_messages_from_turn_filtered(turn, |index, item| {
+        item_is_after_boundary(index, item, boundary)
+    })
+}
+
+fn item_is_after_boundary(
+    index: usize,
+    item: &ThreadHistoryItem,
+    boundary: &ThreadCompactionBoundary,
+) -> bool {
+    match item.provider_turn_id() {
+        Some(provider_turn_id) => boundary
+            .provider_turn_id
+            .map_or(true, |covered| provider_turn_id > covered),
+        None => u64::try_from(index).unwrap_or(u64::MAX) >= boundary.item_count,
+    }
+}
+
+fn model_messages_from_turn_filtered(
+    turn: &Turn,
+    include: impl Fn(usize, &ThreadHistoryItem) -> bool,
+) -> Vec<AgentModelMessage> {
     let batches = collect_tool_batches(turn);
     let mut emitted_batches = HashSet::new();
     let mut messages = Vec::new();
-    for item in &turn.history_items {
+    for (index, item) in turn.history_items.iter().enumerate() {
+        if !include(index, item) {
+            continue;
+        }
         // 注入上下文按原序原字节回放：它决定跨轮消息前缀能否命中 Provider 缓存。
         if let ThreadHistoryItem::InjectedContext { message_json, .. } = item {
             if let Ok(message) = serde_json::from_str::<AgentModelMessage>(message_json) {

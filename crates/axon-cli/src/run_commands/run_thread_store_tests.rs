@@ -76,6 +76,7 @@ fn freeform_tool_input_roundtrips_session_replay_and_compaction() {
         through_sequence,
         checkpoint_text: "freeform checkpoint".to_owned(),
         recorded_at_ms: 400,
+        boundary: None,
     });
     detail.turns.clear();
 
@@ -103,6 +104,7 @@ fn compaction_appends_only_newer_structured_items() {
         through_sequence: 1,
         checkpoint_text: "checkpoint".to_owned(),
         recorded_at_ms: 200,
+        boundary: None,
     });
 
     let messages = parsed_model_history(&detail);
@@ -129,6 +131,7 @@ fn checkpoint_window_resume_does_not_reinject_raw_prefix() {
         through_sequence: 1,
         checkpoint_text: "checkpoint".to_owned(),
         recorded_at_ms: 200,
+        boundary: None,
     });
 
     let history = thread_model_history_json(&detail).unwrap();

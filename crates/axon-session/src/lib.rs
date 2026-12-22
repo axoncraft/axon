@@ -29,10 +29,10 @@ pub use domain::{
     SessionRuntimeRecord, SessionTrustScope,
 };
 pub use domain::{
-    Thread, ThreadCompaction, ThreadDetail, ThreadEvent, ThreadEventRecord, ThreadHistoryFileRef,
-    ThreadHistoryImageRef, ThreadHistoryItem, ThreadHistoryReceipt, ThreadHistoryStatus, ThreadId,
-    ThreadListQuery, ThreadSettings, ThreadSource, ThreadStatus, ThreadSummary, ThreadSummaryPage,
-    Turn, TurnId, TurnStatus,
+    Thread, ThreadCompaction, ThreadCompactionBoundary, ThreadDetail, ThreadEvent,
+    ThreadEventRecord, ThreadHistoryFileRef, ThreadHistoryImageRef, ThreadHistoryItem,
+    ThreadHistoryReceipt, ThreadHistoryStatus, ThreadId, ThreadListQuery, ThreadSettings,
+    ThreadSource, ThreadStatus, ThreadSummary, ThreadSummaryPage, Turn, TurnId, TurnStatus,
 };
 pub use infrastructure::{
     AXON_RUNTIME_DATA_DIR, JsonlThreadEventStore, SESSION_STORE_DIR, THREAD_EVENTS_FILE,

@@ -239,6 +239,7 @@ fn compact_thread_replaces_jsonl_history_with_checkpoint_and_keeps_sequence_cont
                     through_sequence: 0,
                     checkpoint_text: "摘要".to_owned(),
                     recorded_at_ms: 200,
+                    boundary: None,
                 },
             },
         )
@@ -300,6 +301,7 @@ fn compact_thread_rejects_stale_history_version_without_overwriting_records() {
                     through_sequence: 0,
                     checkpoint_text: "摘要".to_owned(),
                     recorded_at_ms: 200,
+                    boundary: None,
                 },
             },
         )

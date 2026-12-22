@@ -28,8 +28,8 @@ pub use runtime::{
 };
 pub use settings::ThreadSettings;
 pub use thread::{
-    Thread, ThreadCompaction, ThreadDetail, ThreadId, ThreadListQuery, ThreadSource, ThreadStatus,
-    ThreadSummary, ThreadSummaryPage,
+    Thread, ThreadCompaction, ThreadCompactionBoundary, ThreadDetail, ThreadId, ThreadListQuery,
+    ThreadSource, ThreadStatus, ThreadSummary, ThreadSummaryPage,
 };
 pub use turn::{Turn, TurnId, TurnStatus};
 pub use workspace::WorkspaceRecord;

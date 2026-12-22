@@ -129,6 +129,19 @@ pub(super) fn install_active_compaction_projection(
         mirror_turn::next_sequence(&detail, Some(current_turn_id.as_str()))
     };
     let through_sequence = compaction.through_sequence;
+    // 换窗常发生在轮次中途（长任务工具循环）；只记轮序无法表达「本轮从哪一条续接」，
+    // 恢复时按 `sequence >= through_sequence` 过滤会把整轮从头重放，把换窗前积累的
+    // 多个窗口上下文全部装回模型（真机：1.31M tokens 超过 1M 窗口）。把轮次 ID 与
+    // 轮内断点一起落盘，恢复侧才能只接续当前窗口。
+    compaction.boundary = Some(axon_session::ThreadCompactionBoundary {
+        turn_id: current_turn_id.clone(),
+        item_count: u64::try_from(current.history_items.len()).unwrap_or(u64::MAX),
+        provider_turn_id: current
+            .history_items
+            .iter()
+            .filter_map(|item| item.provider_turn_id())
+            .max(),
+    });
     // 复用刚读到的 detail 安装投影：`compact_thread` 会再读一遍整份 thread，
     // 对 60 MiB 级的会话等于把同一份语料解析两次。
     let result = service.compact_thread_from_detail(

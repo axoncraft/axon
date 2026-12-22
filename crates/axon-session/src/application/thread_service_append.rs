@@ -346,6 +346,7 @@ mod tests {
             through_sequence: 0,
             checkpoint_text: "已压缩".to_owned(),
             recorded_at_ms: 20,
+            boundary: None,
         }
     }
     #[test]

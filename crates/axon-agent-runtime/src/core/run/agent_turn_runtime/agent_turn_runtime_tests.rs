@@ -629,6 +629,19 @@ fn agent_turn_runtime_records_provider_retry_event() {
     );
 }
 
+/// 工具轮次越过告警线只提醒模型收口，不再以 runtime_failure 硬中断本轮。
+#[test]
+fn tool_rounds_alert_only_warns_and_never_aborts() {
+    assert!(tool_rounds_alert(0, 512).is_none());
+    assert!(tool_rounds_alert(511, 512).is_none());
+    let first = tool_rounds_alert(512, 512).expect("首次越过告警线必须提醒");
+    assert!(first.contains("512"));
+    assert!(first.contains("仅告警"));
+    assert!(tool_rounds_alert(513, 512).is_none());
+    assert!(tool_rounds_alert(1023, 512).is_none());
+    assert!(tool_rounds_alert(1024, 512).is_some());
+}
+
 #[path = "agent_turn_runtime_continuation_tests.rs"]
 mod agent_turn_runtime_continuation_tests;
 

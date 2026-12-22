@@ -313,6 +313,7 @@ impl WindowRolloverTransaction for InlineWindowRollover<'_, '_> {
             checkpoint_text: checkpoint.as_str().to_owned(),
             through_sequence: 0,
             recorded_at_ms: now_ms(),
+            boundary: None,
         };
         // 提交阶段的失败同样要带上真实原因：归档写入、Thread 投影安装、便签来源落库
         // 三处都可能单独失败，而它们回滚后留下的统一文案无法区分是哪一个。

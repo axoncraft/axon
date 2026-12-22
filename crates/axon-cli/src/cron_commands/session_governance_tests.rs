@@ -114,6 +114,7 @@ fn seed_long_thread(root: &Path) {
                     through_sequence: 5,
                     checkpoint_text: "已压缩".to_owned(),
                     recorded_at_ms: 900,
+                    boundary: None,
                 },
             },
         )

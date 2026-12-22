@@ -99,11 +99,11 @@ impl AgentTurnRuntime {
         let first_turn_id = input.turn_id.0.max(1);
         let mut turn_index = 0_u32;
         let mut tool_loop_guard = ToolLoopGuard::default();
-        // 工具轮次护栏分两级：软阈值只提示模型收口，不中断；硬上限只兜「异构无限循环」，
-        // 值给得足够大，正常长任务不会碰到。同构重复与空转另有 ToolLoopGuard 与空转计数拦截，
+        // 工具轮次护栏只做告警、不做硬中断：软阈值提示模型评估收口；越过告警线后每个档位
+        // 再提醒一次，让模型自己节奏收口。同构重复与空转另有 ToolLoopGuard 与空转计数拦截，
         // 静态轮次不该成为打断有进展任务的理由。
         const AGENT_TOOL_ROUNDS_SOFT_LIMIT: u32 = 64;
-        const AGENT_TOOL_ROUNDS_HARD_LIMIT: u32 = 512;
+        const AGENT_TOOL_ROUNDS_ALERT_LIMIT: u32 = 512;
         let mut tool_rounds = 0_u32;
         let mut history_window_id: Option<String> = None;
         let mut window_changed = false;
@@ -561,12 +561,13 @@ impl AgentTurnRuntime {
                             ),
                         ));
                     }
-                    if tool_rounds > AGENT_TOOL_ROUNDS_HARD_LIMIT {
-                        // 走错误链路而不是返回空内容：上层会把空 content 原样当正常回复发出去，
-                        // 必须让调用方与用户都看见「本轮被中止」，已执行工具的回执仍由上层保留。
-                        return Err(AxonError::runtime_failure(format!(
-                            "工具轮次超过上限 {AGENT_TOOL_ROUNDS_HARD_LIMIT}，已中止本轮执行；建议把任务拆小后重试"
-                        )));
+                    if let Some(alert) =
+                        tool_rounds_alert(tool_rounds, AGENT_TOOL_ROUNDS_ALERT_LIMIT)
+                    {
+                        next_messages.push(AgentModelMessage::runtime_note(
+                            AgentRuntimeNoteKind::ToolFeedback,
+                            alert,
+                        ));
                     }
                     if let Some(warning) = tool_loop_guard.observe(&next_messages)? {
                         next_messages.push(AgentModelMessage::runtime_note(
@@ -640,6 +641,23 @@ impl AgentTurnRuntime {
             }
         }
     }
+}
+
+/// 工具轮次越过告警线时的提醒文案；只告警、不中止本轮执行。
+///
+/// 越过告警线后每再走满一个告警档位提醒一次（512、1024、…）：既不让超长任务被
+/// 静默放行，也不把同一条提示每轮重复塞进上下文。同构重复与空转另有 ToolLoopGuard
+/// 与空转计数拦截，静态轮次不再是打断有进展任务的理由。
+fn tool_rounds_alert(tool_rounds: u32, alert_limit: u32) -> Option<String> {
+    if alert_limit == 0 || tool_rounds < alert_limit {
+        return None;
+    }
+    if (tool_rounds - alert_limit) % alert_limit != 0 {
+        return None;
+    }
+    Some(format!(
+        "本轮已执行 {tool_rounds} 轮工具调用，超过 {alert_limit} 轮告警线（仅告警，不中止本轮执行）；请评估是否该收口、向用户汇报进展，或把剩余工作拆成更小的步骤。"
+    ))
 }
 
 fn publish_active_window_best_effort(

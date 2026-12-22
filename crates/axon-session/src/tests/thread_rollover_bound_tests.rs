@@ -112,6 +112,7 @@ fn compact_with_summary(root: &Path, thread_id: &str, last_sequence: u64) {
         through_sequence: last_sequence.saturating_sub(1),
         checkpoint_text: "换窗交接摘要：本轮只验证记录体量有界。".to_owned(),
         recorded_at_ms: 10_000,
+        boundary: None,
     };
     service
         .compact_thread(

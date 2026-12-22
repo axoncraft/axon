@@ -359,6 +359,7 @@ fn compacted_history_strips_leading_stable_prefix_to_prevent_post_rollover_dupli
             through_sequence: 1,
             checkpoint_text: "交接摘要".to_owned(),
             recorded_at_ms: 2,
+            boundary: None,
         }),
         folded_tool_call_ids: BTreeSet::new(),
     };
@@ -483,6 +484,7 @@ fn rollover_replay_does_not_duplicate_the_repeated_injected_question() {
             through_sequence: 1,
             checkpoint_text: "交接摘要".to_owned(),
             recorded_at_ms: 5,
+            boundary: None,
         }),
     );
 
@@ -501,4 +503,92 @@ fn rollover_replay_does_not_duplicate_the_repeated_injected_question() {
         1,
         "同一句提问只能出现一次"
     );
+}
+
+/// 换窗发生在轮次中途时，恢复只重放断点之后的项：断点前该轮已积累的多个窗口历史不得回到上下文。
+#[test]
+fn boundary_turn_replays_only_items_after_the_rollover_cut() {
+    let before = AgentModelMessage::injected_context("developer", "<before-cut/>");
+    let after = AgentModelMessage::injected_context("developer", "<after-cut/>");
+    let turn = Turn {
+        turn_id: "turn-boundary".to_owned(),
+        sequence: 12,
+        started_at_ms: 1_000,
+        completed_at_ms: None,
+        interrupted_at_ms: None,
+        status: axon_session::TurnStatus::Failed,
+        failure: None,
+        token_usage_json: None,
+        history_items: vec![
+            ThreadHistoryItem::InjectedContext {
+                sequence: 0,
+                part_id: "ctx-before".to_owned(),
+                message_json: serde_json::to_string(&before).unwrap(),
+            },
+            ThreadHistoryItem::InjectedContext {
+                sequence: 1,
+                part_id: "ctx-after".to_owned(),
+                message_json: serde_json::to_string(&after).unwrap(),
+            },
+        ],
+    };
+    let detail = thread_detail(
+        vec![turn],
+        Some(ThreadCompaction {
+            history_json: "[]".to_owned(),
+            through_sequence: 12,
+            checkpoint_text: "摘要".to_owned(),
+            recorded_at_ms: 5,
+            boundary: Some(ThreadCompactionBoundary {
+                turn_id: "turn-boundary".to_owned(),
+                item_count: 1,
+                provider_turn_id: None,
+            }),
+        }),
+    );
+
+    let values = model_history_values(&detail);
+
+    assert_eq!(values.len(), 1, "断点前的项不得重放：{values:?}");
+    assert!(
+        values[0]["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("<after-cut/>"))
+    );
+}
+
+/// 断点判定：有 provider 轮号的项按轮号切，无轮号的项按项位置切。
+#[test]
+fn boundary_cut_prefers_provider_turn_id_over_item_position() {
+    let boundary = ThreadCompactionBoundary {
+        turn_id: "turn-x".to_owned(),
+        item_count: 3,
+        provider_turn_id: Some(7),
+    };
+    let injected = ThreadHistoryItem::InjectedContext {
+        sequence: 99,
+        part_id: "ctx".to_owned(),
+        message_json: "{}".to_owned(),
+    };
+    let old_reasoning = ThreadHistoryItem::Reasoning {
+        sequence: 50,
+        provider_turn_id: 7,
+        part_id: "reasoning-7".to_owned(),
+        reasoning_id: "provider-reasoning:7".to_owned(),
+        content: "旧轮推理".to_owned(),
+        provider_metadata: None,
+    };
+    let new_reasoning = ThreadHistoryItem::Reasoning {
+        sequence: 51,
+        provider_turn_id: 8,
+        part_id: "reasoning-8".to_owned(),
+        reasoning_id: "provider-reasoning:8".to_owned(),
+        content: "新轮推理".to_owned(),
+        provider_metadata: None,
+    };
+
+    assert!(!item_is_after_boundary(2, &injected, &boundary));
+    assert!(item_is_after_boundary(3, &injected, &boundary));
+    assert!(!item_is_after_boundary(50, &old_reasoning, &boundary));
+    assert!(item_is_after_boundary(51, &new_reasoning, &boundary));
 }
