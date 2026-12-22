@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "axon-agent-runtime"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "async-trait",
  "axon-client-identity",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "axon-apply"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-patch-model",
  "axon-test-support",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "axon-cli"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "async-trait",
  "axon-agent-runtime",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "axon-client-core"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-config",
  "axon-jsonl",
@@ -667,11 +667,11 @@ dependencies = [
 
 [[package]]
 name = "axon-client-identity"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-config"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-domain",
  "axon-test-support",
@@ -683,11 +683,11 @@ dependencies = [
 
 [[package]]
 name = "axon-context-fragments"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-crypto"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "axon-daemon"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-agent-runtime",
  "axon-client-identity",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "axon-desktop"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "arboard",
  "axon-client-core",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "axon-display"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "axon-domain"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "hex",
  "serde",
@@ -806,11 +806,11 @@ dependencies = [
 
 [[package]]
 name = "axon-env"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-eventlog"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-logger",
  "serde",
@@ -822,11 +822,11 @@ dependencies = [
 
 [[package]]
 name = "axon-fixtures"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-fs-walk"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-domain",
  "axon-test-support",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "axon-geolocation"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-proxy",
  "md-5",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "axon-jsonl"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-test-support",
  "fs4 1.1.1",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "axon-launcher"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-test-support",
  "serde",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "axon-logger"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-domain",
  "axon-test-support",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "axon-mcp-runtime"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-agent-runtime",
  "axon-config",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "axon-memory"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-client-identity",
  "axon-crypto",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "axon-memory-ops"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-agent-runtime",
  "axon-config",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "axon-memory-read"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-config",
  "axon-domain",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "axon-memory-write"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-crypto",
  "axon-domain",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "axon-mobile"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-client-core",
  "axon-proxy",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "axon-output-filter"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-domain",
  "axon-test-support",
@@ -996,11 +996,11 @@ dependencies = [
 
 [[package]]
 name = "axon-patch-model"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-persona"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "axon-process"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "libc",
  "tokio",
@@ -1020,11 +1020,11 @@ dependencies = [
 
 [[package]]
 name = "axon-prompts"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-protocol"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-domain",
  "serde",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "axon-provider-transport"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-agent-runtime",
  "axon-config",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "axon-proxy"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "axon-push-relay"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-rustls-provider",
  "axum",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "axon-relay"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-tunnel-protocol",
  "axum",
@@ -1101,14 +1101,14 @@ dependencies = [
 
 [[package]]
 name = "axon-rustls-provider"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "rustls",
 ]
 
 [[package]]
 name = "axon-session"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-crypto",
  "axon-domain",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "axon-session-runtime"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-agent-runtime",
  "axon-domain",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "axon-shell-assoc"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-test-support",
  "base64 0.23.1",
@@ -1156,15 +1156,15 @@ dependencies = [
 
 [[package]]
 name = "axon-test-support"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-time"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-tui-runtime"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "arboard",
  "axon-agent-runtime",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "axon-tunnel-host"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-client-core",
  "axon-daemon",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "axon-tunnel-protocol"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "axon-turn-view"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-protocol",
  "serde",
@@ -1256,18 +1256,18 @@ dependencies = [
 
 [[package]]
 name = "axon-voice"
-version = "0.0.14"
+version = "0.0.15"
 
 [[package]]
 name = "axon-voice-bridge"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "axon-voice-protocol",
 ]
 
 [[package]]
 name = "axon-voice-protocol"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "axon-webview2-failure"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "tauri",
  "webview2-com",
