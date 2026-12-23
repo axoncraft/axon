@@ -70,7 +70,7 @@ pub(super) fn restore(request: &RunRequest) -> Result<Vec<AgentModelMessage>, St
     serde_json::from_str(&prepared.model_history_json).map_err(|error| error.to_string())
 }
 
-fn run_rollover(request: &RunRequest) -> AxonResult<()> {
+pub(super) fn run_rollover(request: &RunRequest) -> AxonResult<()> {
     run_rollover_with_progress(request, None)
 }
 

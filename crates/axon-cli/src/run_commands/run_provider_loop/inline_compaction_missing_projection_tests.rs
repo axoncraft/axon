@@ -1,5 +1,7 @@
 use super::super::tests::temp_workspace;
-use super::tests::{fixture_record, initialize_session, request_with_rollover, restore};
+use super::tests::{
+    fixture_record, initialize_session, request_with_rollover, restore, run_rollover,
+};
 use super::*;
 use crate::run_commands::run_thread_store::mirror_session_to_thread;
 
@@ -89,6 +91,33 @@ fn missing_projection_skips_archived_turns_and_keeps_current_window_turns() {
             .iter()
             .any(|message| message.content.contains("新窗口回复")),
         "当前窗口的回复必须保留：{restored:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// 投影完好时恢复不得读 SessionNotes：笔记损坏也不得成为正常恢复的新失败面。
+#[test]
+fn present_projection_restores_even_when_session_notes_unreadable() {
+    let root = temp_workspace("present-projection-corrupt-notes");
+    let request = request_with_rollover(root.clone());
+    let session_dir = initialize_session(&request);
+    SessionNotesRuntime::write_note_file(&session_dir, "progress.md", "已验证事实", 1).unwrap();
+    run_rollover(&request).expect("正常换窗必须成功");
+    assert!(
+        axon_session::ThreadService::new(axon_session::JsonlThreadEventStore)
+            .read_thread(&root, &request.run_session_id)
+            .unwrap()
+            .compacted_history
+            .is_some(),
+        "前置条件：活动窗口投影必须已写入"
+    );
+    std::fs::write(session_dir.join("session_notes.json"), b"{broken").unwrap();
+    let restored = restore(&request).expect("有活动窗口投影时不得因笔记不可读而拒绝恢复");
+    assert!(
+        restored
+            .iter()
+            .any(|message| message.content.contains("换窗后最终回复")),
+        "投影历史必须照常恢复：{restored:?}"
     );
     std::fs::remove_dir_all(root).unwrap();
 }

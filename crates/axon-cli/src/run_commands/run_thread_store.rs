@@ -463,17 +463,18 @@ fn prepare_run_session_inner(
             "thread {run_session_id} 未定序轮次补号失败，按现有轮次继续恢复：{error}"
         )),
     }
-    let model_history_json = match window_number_exceeds_first(config_path, &identities.session_id)?
+    // 投影在时直接按投影装配：不读 SessionNotes，避免给正常恢复增加 I/O 与新的失败面。
+    let model_history_json = if detail.compacted_history.is_some() {
+        thread_model_history_json(&detail)?
+    } else if let Some(window_number) =
+        window_number_exceeds_first(config_path, &identities.session_id)?
     {
-        Some(window_number) if detail.compacted_history.is_none() => {
-            // 换窗后活动窗口投影缺失：不拒绝恢复（旧会话会永久打不开），改为保守降级：
-            // 只装载最新归档时间之后、必然属于当前窗口的轮次，跨窗旧历史一律不加载。
-            let session_dir = resolved_axon_root(config_path)?
-                .join("sessions")
-                .join(&identities.session_id);
-            thread_model_history_json_without_projection(&detail, &session_dir, window_number)?
-        }
-        _ => thread_model_history_json(&detail)?,
+        // 换窗后活动窗口投影缺失：不拒绝恢复（旧会话会永久打不开），改为保守降级：
+        // 只装载最新归档时间之后、必然属于当前窗口的轮次，跨窗旧历史一律不加载。
+        let session_dir = root.join("sessions").join(&identities.session_id);
+        thread_model_history_json_without_projection(&detail, &session_dir, window_number)?
+    } else {
+        thread_model_history_json(&detail)?
     };
     let facts = ResumedSessionFacts::from_detail(&detail);
     crate::turn_execution_ledger::restore_thread_history(&identities.session_id, &detail);
