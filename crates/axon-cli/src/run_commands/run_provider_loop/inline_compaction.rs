@@ -647,3 +647,7 @@ fn read_archive_snapshot(prepared: &PreparedInlineWindowRollover) -> AxonResult<
 #[cfg(test)]
 #[path = "inline_compaction_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "inline_compaction_missing_projection_tests.rs"]
+mod missing_projection_tests;

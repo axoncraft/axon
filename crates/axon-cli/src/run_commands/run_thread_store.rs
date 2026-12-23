@@ -18,7 +18,9 @@ use super::{
 };
 #[path = "run_thread_model_history.rs"]
 mod model_history;
-pub(super) use model_history::thread_model_history_json;
+pub(super) use model_history::{
+    thread_model_history_json, thread_model_history_json_without_projection,
+};
 #[path = "run_thread_mirror_turn.rs"]
 mod mirror_turn;
 pub(super) use mirror_turn::mirror_existing_turn;
@@ -461,21 +463,19 @@ fn prepare_run_session_inner(
             "thread {run_session_id} 未定序轮次补号失败，按现有轮次继续恢复：{error}"
         )),
     }
-    if detail.compacted_history.is_none()
-        && let Some(window_number) =
-            window_number_exceeds_first(config_path, &identities.session_id)?
+    let model_history_json = match window_number_exceeds_first(config_path, &identities.session_id)?
     {
-        // fail-closed：跨窗恢复会让模型重新看到已归档历史，可能重复执行已经发生过的工具
-        // 副作用，比「这个会话暂时打不开」危险得多。文案必须给出可核对的下一步，而不是
-        // 一句「请修复」。
-        return Err(format!(
-            "thread {run_session_id} 已转到窗口 #{window_number}，但缺少活动窗口投影，\
-             拒绝恢复旧聊天历史；先用 `axon debug session read {run_session_id}` 核对，\
-             再按需重建投影，不要删除会话数据"
-        ));
-    }
+        Some(window_number) if detail.compacted_history.is_none() => {
+            // 换窗后活动窗口投影缺失：不拒绝恢复（旧会话会永久打不开），改为保守降级：
+            // 只装载最新归档时间之后、必然属于当前窗口的轮次，跨窗旧历史一律不加载。
+            let session_dir = resolved_axon_root(config_path)?
+                .join("sessions")
+                .join(&identities.session_id);
+            thread_model_history_json_without_projection(&detail, &session_dir, window_number)?
+        }
+        _ => thread_model_history_json(&detail)?,
+    };
     let facts = ResumedSessionFacts::from_detail(&detail);
-    let model_history_json = thread_model_history_json(&detail)?;
     crate::turn_execution_ledger::restore_thread_history(&identities.session_id, &detail);
     Ok(Some(PreparedRunSession {
         facts,

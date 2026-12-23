@@ -19,7 +19,7 @@ const TEST_CONTEXT_WINDOW: u64 = 32_000;
 const TEST_ROLLOVER_LIMIT: u64 = 20_000;
 const TEST_OUTPUT_RESERVE: u64 = 4_096;
 
-fn fixture_record(request: &RunRequest) -> RunSessionRecord {
+pub(super) fn fixture_record(request: &RunRequest) -> RunSessionRecord {
     RunSessionRecord::from_partial(
         request,
         &RunSessionPartialInput {
@@ -41,7 +41,7 @@ fn mirror_completed(request: &RunRequest, response: &str) {
         .unwrap();
 }
 
-fn initialize_session(request: &RunRequest) -> PathBuf {
+pub(super) fn initialize_session(request: &RunRequest) -> PathBuf {
     let record = fixture_record(request);
     // 与生产一致：起跑时就把 active turn 登记进 thread，换窗靠它定位当前轮。
     let _ = mirror_session_started(&request.config_path, &record).unwrap();
@@ -61,7 +61,7 @@ fn initialize_session(request: &RunRequest) -> PathBuf {
     session_dir
 }
 
-fn restore(request: &RunRequest) -> Result<Vec<AgentModelMessage>, String> {
+pub(super) fn restore(request: &RunRequest) -> Result<Vec<AgentModelMessage>, String> {
     let identities = crate::run_commands::RunIdentities::new(
         request.session_id.clone(),
         request.run_session_id.clone(),
@@ -247,7 +247,7 @@ fn commit_rollover_directly(request: &RunRequest) -> Result<(), String> {
         .map_err(|error| format!("{error:?}"))
 }
 
-fn request_with_rollover(root: PathBuf) -> RunRequest {
+pub(super) fn request_with_rollover(root: PathBuf) -> RunRequest {
     let mut request = fixture_request(root);
     request.provider.name = "fixture".to_owned();
     request.provider.base_url = "https://provider.example/v1".to_owned();
@@ -376,38 +376,6 @@ fn rollover_falls_back_to_the_active_turn_when_part_id_changed() {
     assert!(
         projected.compacted_history.is_some(),
         "活动窗口投影必须写进 thread"
-    );
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn advanced_window_without_projection_is_rejected_instead_of_rebuilding_old_chat() {
-    let root = temp_workspace("missing-window-projection");
-    let request = request_with_rollover(root.clone());
-    let session_dir = initialize_session(&request);
-    SessionNotesRuntime::write_note_file(&session_dir, "progress.md", "已验证事实", 1).unwrap();
-    let notes = SessionNotes::load_from_session(&session_dir)
-        .unwrap()
-        .unwrap();
-    WindowRolloverEngine::archive_active_window(
-        &session_dir,
-        notes.window_number,
-        notes.current_window_id,
-        notes.revision,
-        "missing-projection",
-        &request.model_payload.messages,
-        2,
-    )
-    .unwrap();
-    assert!(
-        restore(&request)
-            .unwrap_err()
-            .contains("拒绝恢复旧聊天历史")
-    );
-    assert!(
-        !WindowRolloverEngine::read_archive_shard(&session_dir, 1)
-            .unwrap()
-            .is_empty()
     );
     std::fs::remove_dir_all(root).unwrap();
 }

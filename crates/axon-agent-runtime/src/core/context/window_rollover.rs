@@ -294,6 +294,19 @@ impl WindowRolloverEngine {
         read_archive_records(session_dir, window_number)
     }
 
+    /// 指定窗口最新一条归档记录的归档时间（Unix 毫秒）；没有可读记录时返回 None。
+    pub fn latest_archived_at_ms(
+        session_dir: &Path,
+        window_number: u64,
+    ) -> AxonResult<Option<i64>> {
+        let mut archived_at_ms = None;
+        Self::visit_archive_reverse(session_dir, window_number, &mut |record| {
+            archived_at_ms = Some(record.archived_at_ms);
+            false
+        })?;
+        Ok(archived_at_ms)
+    }
+
     /// 仅供存储测试读取完整分片；生产回查统一使用逆序流式扫描。
     #[cfg(test)]
     fn read_archive(
