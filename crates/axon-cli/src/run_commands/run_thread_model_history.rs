@@ -1,7 +1,6 @@
 //! Thread 结构化历史到 runtime 模型消息的投影。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
 
 use axon_agent_runtime::{
     AgentModelLocalFileRef, AgentModelLocalImageRef, AgentModelMessage, AgentModelMessageKind,
@@ -43,66 +42,32 @@ pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String,
     serde_json::to_string(&messages).map_err(|error| format!("历史序列化失败：{error}"))
 }
 
-/// 换窗后活动窗口投影缺失时的降级装配。
+/// 换窗后活动窗口投影缺失：不读归档分片、不加载任何旧轮次，直接按空历史开启当前窗口。
 ///
-/// 只信任「最新归档之后才起跑」的轮次：它们必然属于当前窗口，不会把已归档历史装回模型、
-/// 也不会重复执行旧工具副作用。换窗后重建或重置出来的 thread 全部轮次都满足该条件，
-/// 照常恢复；归档时间缺失或读不出来时退回空历史继续，宁可丢上下文也不阻断会话。
-pub(crate) fn thread_model_history_json_without_projection(
-    detail: &ThreadDetail,
-    session_dir: &Path,
-    window_number: u64,
-) -> Result<String, String> {
-    let Some(cutoff_ms) = last_archived_at_ms(session_dir, window_number) else {
-        axon_logger::warning(&format!(
-            "thread {} 已转到窗口 #{window_number}，但缺少活动窗口投影且无法核对最新归档时间，跳过全部线程历史继续恢复",
-            detail.thread.thread_id
-        ));
-        return model_messages_from_turns(&[], &detail.folded_tool_call_ids);
+/// 返回的空窗口投影会把已有轮次全部排除在可见历史之外：有轮次时用最后一轮的完整
+/// 轮内断点封住整轮（更早轮次本就不在断点分支里重放），之后新追加的轮次照常可见。
+pub(crate) fn missing_projection_empty_compaction(detail: &ThreadDetail) -> ThreadCompaction {
+    let (through_sequence, boundary) = match detail.turns.last() {
+        Some(last) => (
+            last.sequence,
+            Some(ThreadCompactionBoundary {
+                turn_id: last.turn_id.clone(),
+                item_count: u64::try_from(last.history_items.len()).unwrap_or(u64::MAX),
+                provider_turn_id: last
+                    .history_items
+                    .iter()
+                    .filter_map(|item| item.provider_turn_id())
+                    .max(),
+            }),
+        ),
+        None => (0, None),
     };
-    let safe_turns: Vec<Turn> = detail
-        .turns
-        .iter()
-        .filter(|turn| turn.started_at_ms >= cutoff_ms)
-        .cloned()
-        .collect();
-    let skipped = detail.turns.len().saturating_sub(safe_turns.len());
-    if skipped == 0 {
-        return thread_history_json(detail);
-    }
-    axon_logger::warning(&format!(
-        "thread {} 已转到窗口 #{window_number}，但缺少活动窗口投影；已跳过归档时间 {cutoff_ms} 前的 {skipped} 个轮次，只恢复 {} 个当前窗口轮次",
-        detail.thread.thread_id,
-        safe_turns.len()
-    ));
-    model_messages_from_turns(&safe_turns, &detail.folded_tool_call_ids)
-}
-
-/// 最新已归档窗口（`window_number - 1`）的归档时间；缺失或损坏时返回 None。
-fn last_archived_at_ms(session_dir: &Path, window_number: u64) -> Option<u64> {
-    let latest = window_number.checked_sub(1)?;
-    let shards = match axon_agent_runtime::WindowRolloverEngine::list_archive_shards(session_dir) {
-        Ok(shards) => shards,
-        Err(error) => {
-            axon_logger::warning(&format!(
-                "读取窗口归档列表失败（session_dir={}）：{error:?}",
-                session_dir.display()
-            ));
-            return None;
-        }
-    };
-    if !shards.contains(&latest) {
-        return None;
-    }
-    match axon_agent_runtime::WindowRolloverEngine::latest_archived_at_ms(session_dir, latest) {
-        Ok(archived_at_ms) => archived_at_ms.and_then(|ms| u64::try_from(ms).ok()),
-        Err(error) => {
-            axon_logger::warning(&format!(
-                "读取窗口 #{latest} 归档记录失败（session_dir={}）：{error:?}",
-                session_dir.display()
-            ));
-            None
-        }
+    ThreadCompaction {
+        history_json: "[]".to_owned(),
+        through_sequence,
+        checkpoint_text: "窗口投影缺失：按空历史开启当前窗口，未加载归档与旧轮次".to_owned(),
+        recorded_at_ms: axon_time::unix_now_ms(),
+        boundary,
     }
 }
 

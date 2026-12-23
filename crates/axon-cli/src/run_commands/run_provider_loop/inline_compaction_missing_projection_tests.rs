@@ -26,16 +26,16 @@ fn advanced_window_without_projection_restores_without_archived_history() {
     .unwrap();
     let restored = restore(&request).expect("缺少活动窗口投影不得阻断会话继续");
     assert!(
-        !restored
-            .iter()
-            .any(|message| message.content.contains("不应复活的旧工具输出")),
-        "已归档旧历史不得装回模型：{restored:?}"
+        restored.is_empty(),
+        "缺投影不得装载旧历史，按空历史开启当前窗口：{restored:?}"
     );
     assert!(
-        restored
-            .iter()
-            .any(|message| message.content == "修复构建失败"),
-        "换窗后新建/重置线程的当前轮次必须照常恢复：{restored:?}"
+        axon_session::ThreadService::new(axon_session::JsonlThreadEventStore)
+            .read_thread(&root, &request.run_session_id)
+            .unwrap()
+            .compacted_history
+            .is_some(),
+        "恢复时必须补写空窗口投影，后续恢复回到正常路径"
     );
     assert!(
         !WindowRolloverEngine::read_archive_shard(&session_dir, 1)
@@ -46,12 +46,12 @@ fn advanced_window_without_projection_restores_without_archived_history() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// 投影缺失且 thread 仍带着跨窗旧轮次时：旧轮次不加载，归档时间之后的当前窗口轮次保留。
+/// 缺投影按空历史开启当前窗口并补写空投影；之后追加的轮次走正常投影路径可见。
 #[test]
-fn missing_projection_skips_archived_turns_and_keeps_current_window_turns() {
-    let root = temp_workspace("missing-projection-filter");
+fn missing_projection_starts_empty_and_heals_for_following_turns() {
+    let root = temp_workspace("missing-projection-heal");
     let mut request = request_with_rollover(root.clone());
-    request.prompt = "旧窗口旧问题".to_owned();
+    request.prompt = "换窗前旧问题".to_owned();
     let session_dir = initialize_session(&request);
     let notes = SessionNotes::load_from_session(&session_dir)
         .unwrap()
@@ -62,35 +62,48 @@ fn missing_projection_skips_archived_turns_and_keeps_current_window_turns() {
         notes.window_number,
         notes.current_window_id,
         notes.revision,
-        "missing-projection-filter",
+        "missing-projection-heal",
         &request.model_payload.messages,
         archive_ms,
     )
     .unwrap();
-    let mut record = fixture_record(&request);
-    record.prompt = "新窗口问题".to_owned();
-    record.assistant_part_id = "assistant-part-new-window".to_owned();
-    record.created_at_ms = u64::try_from(archive_ms + 5_000).unwrap();
-    record.response = "新窗口回复".to_owned();
-    mirror_session_to_thread(&request.config_path, &record).unwrap();
-    let restored = restore(&request).expect("缺少活动窗口投影不得阻断会话继续");
+    let first = restore(&request).expect("缺少活动窗口投影不得阻断会话继续");
     assert!(
-        !restored
-            .iter()
-            .any(|message| message.content.contains("旧窗口旧问题")),
-        "归档时间之前的旧轮次不得装载：{restored:?}"
+        first.is_empty(),
+        "缺投影首次恢复必须不装载任何旧历史：{first:?}"
     );
     assert!(
-        restored
+        axon_session::ThreadService::new(axon_session::JsonlThreadEventStore)
+            .read_thread(&root, &request.run_session_id)
+            .unwrap()
+            .compacted_history
+            .is_some(),
+        "首次恢复必须补写空窗口投影"
+    );
+    let mut later = fixture_record(&request);
+    later.prompt = "恢复后新问题".to_owned();
+    later.assistant_part_id = "assistant-part-after-heal".to_owned();
+    later.created_at_ms = later.created_at_ms.saturating_add(60_000);
+    later.response = "恢复后新回复".to_owned();
+    mirror_session_to_thread(&request.config_path, &later).unwrap();
+    let second = restore(&request).expect("补写投影后的恢复必须走正常路径");
+    assert!(
+        !second
             .iter()
-            .any(|message| message.content.contains("新窗口问题")),
-        "当前窗口的用户输入必须保留：{restored:?}"
+            .any(|message| message.content.contains("换窗前旧问题")),
+        "旧轮次不得在补投影后回流：{second:?}"
     );
     assert!(
-        restored
+        second
             .iter()
-            .any(|message| message.content.contains("新窗口回复")),
-        "当前窗口的回复必须保留：{restored:?}"
+            .any(|message| message.content.contains("恢复后新问题")),
+        "恢复后追加的新轮次必须可见：{second:?}"
+    );
+    assert!(
+        second
+            .iter()
+            .any(|message| message.content.contains("恢复后新回复")),
+        "恢复后追加的新回复必须可见：{second:?}"
     );
     std::fs::remove_dir_all(root).unwrap();
 }

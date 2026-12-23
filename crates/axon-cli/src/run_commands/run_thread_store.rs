@@ -18,9 +18,7 @@ use super::{
 };
 #[path = "run_thread_model_history.rs"]
 mod model_history;
-pub(super) use model_history::{
-    thread_model_history_json, thread_model_history_json_without_projection,
-};
+pub(super) use model_history::{missing_projection_empty_compaction, thread_model_history_json};
 #[path = "run_thread_mirror_turn.rs"]
 mod mirror_turn;
 pub(super) use mirror_turn::mirror_existing_turn;
@@ -92,8 +90,8 @@ mod compaction_projection;
 #[cfg(test)]
 pub(super) use compaction_projection::install_active_compaction_projection;
 pub(super) use compaction_projection::{
-    PreparedActiveCompaction, install_pinned_active_compaction, install_prepared_active_compaction,
-    prepare_active_compaction_projection,
+    PreparedActiveCompaction, install_compaction_from_detail, install_pinned_active_compaction,
+    install_prepared_active_compaction, prepare_active_compaction_projection,
 };
 
 #[path = "run_thread_queries.rs"]
@@ -464,20 +462,42 @@ fn prepare_run_session_inner(
         )),
     }
     // 投影在时直接按投影装配：不读 SessionNotes，避免给正常恢复增加 I/O 与新的失败面。
+    // 换窗后活动窗口投影缺失：不读归档分片、不装载任何旧轮次，直接按空历史开启当前窗口，
+    // 并在恢复时补写空窗口投影，使下一次恢复回到正常路径。
+    let mut recovered_projection = None;
     let model_history_json = if detail.compacted_history.is_some() {
         thread_model_history_json(&detail)?
     } else if let Some(window_number) =
         window_number_exceeds_first(config_path, &identities.session_id)?
     {
-        // 换窗后活动窗口投影缺失：不拒绝恢复（旧会话会永久打不开），改为保守降级：
-        // 只装载最新归档时间之后、必然属于当前窗口的轮次，跨窗旧历史一律不加载。
-        let session_dir = root.join("sessions").join(&identities.session_id);
-        thread_model_history_json_without_projection(&detail, &session_dir, window_number)?
+        axon_logger::warning(&format!(
+            "thread {run_session_id} 已转到窗口 #{window_number}，但缺少活动窗口投影；不读取归档分片，按空历史开启当前窗口并补写空窗口投影"
+        ));
+        recovered_projection = Some(missing_projection_empty_compaction(&detail));
+        "[]".to_owned()
     } else {
         thread_model_history_json(&detail)?
     };
     let facts = ResumedSessionFacts::from_detail(&detail);
     crate::turn_execution_ledger::restore_thread_history(&identities.session_id, &detail);
+    if let Some(compaction) = recovered_projection {
+        let thread_id = identities.run_session_id.as_str();
+        let repair =
+            thread_event_sequence_snapshot(&root, thread_id).and_then(|expected_sequence| {
+                install_compaction_from_detail(
+                    &root,
+                    thread_id,
+                    expected_sequence,
+                    compaction,
+                    detail,
+                )
+            });
+        if let Err(error) = repair {
+            axon_logger::warning(&format!(
+                "thread {thread_id} 空窗口投影落盘失败，本轮按空历史继续、下次恢复重试：{error}"
+            ));
+        }
+    }
     Ok(Some(PreparedRunSession {
         facts,
         model_history_json,

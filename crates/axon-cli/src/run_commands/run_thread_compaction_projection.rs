@@ -128,7 +128,8 @@ pub(in crate::run_commands) fn install_pinned_active_compaction(
     Ok(through_sequence)
 }
 
-fn install_compaction_from_detail(
+/// 用调用方已读的 detail 安装压缩投影；换窗提交与缺投影自愈共用同一写路径。
+pub(in crate::run_commands) fn install_compaction_from_detail(
     root: &Path,
     thread_id: &str,
     expected_sequence: u64,
