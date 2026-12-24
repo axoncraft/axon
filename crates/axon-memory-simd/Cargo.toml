@@ -1,0 +1,17 @@
+[package]
+name = "axon-memory-simd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[lints]
+# 本 crate 是向量 SIMD intrinsic 的唯一宿主：std::arch target_feature 函数要求 unsafe 调用。
+# 这里显式放开 unsafe_code，并用单测约束 unsafe 只允许出现在 arch 适配文件内。
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "allow"

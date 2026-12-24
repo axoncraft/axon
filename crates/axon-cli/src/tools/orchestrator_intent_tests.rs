@@ -1,5 +1,6 @@
 //! `intent` 展示契约的执行侧接受性用例。
 
+use super::super::orchestrator_memory::execute_memory_read;
 use super::*;
 
 use super::super::orchestrator_notes_history::{execute_history_tool, execute_notes_tool};
@@ -32,6 +33,7 @@ fn every_intent_tool_accepts_the_intent_field_before_execution() {
         "goal_cancel",
         "goal_start",
         "memory_search",
+        "memory_read",
         "memory_write",
         "turn_trace",
         "list_agents",
@@ -122,6 +124,10 @@ fn every_intent_tool_accepts_the_intent_field_before_execution() {
             r#"{"intent":"固化并行开发纪律","kind":"preference","summary":"并行改动必须隔离工作树","evidence":"用户明确要求"}"#,
         ),
         (
+            "builtin.memory_read",
+            r#"{"intent":"读取记忆全文","memory_ids":["123"]}"#,
+        ),
+        (
             "builtin.turn_trace",
             r#"{"intent":"核对上一轮回执原文","receipt_ref":"receipt:1","max_chars":800}"#,
         ),
@@ -153,6 +159,7 @@ fn every_intent_tool_accepts_the_intent_field_before_execution() {
             "builtin.glob" => crate::tool_orchestrator_fs::execute_glob(&call, &context),
             "builtin.search" => execute_search(&call, &context),
             "builtin.memory_search" => execute_memory_search(&call, &context),
+            "builtin.memory_read" => execute_memory_read(&call, &context),
             "builtin.memory_write" => execute_memory_write(&call, &context),
             "builtin.list_mcp_resources" => {
                 crate::tool_orchestrator_runtime_capabilities::execute_list_mcp_resources(

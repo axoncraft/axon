@@ -6,7 +6,7 @@ use axon_domain::{
 /// 内置 memory_write tool 名称。
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
 /// memory_write tool schema version；新增必填 `intent` 后升到 6。
-pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 6;
+pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 7;
 /// memory_write tool ID。
 pub const MEMORY_WRITE_TOOL_ID: ToolId = ToolId(19);
 /// memory_write 记忆类型字段。
@@ -17,6 +17,14 @@ pub const MEMORY_WRITE_TOOL_SUMMARY_FIELD: &str = "summary";
 pub const MEMORY_WRITE_TOOL_EVIDENCE_FIELD: &str = "evidence";
 /// memory_write 被替代 Memory ID 字段。
 pub const MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD: &str = "supersedes_memory_ids";
+/// 可选卡片短标题。
+pub const MEMORY_WRITE_TOOL_TITLE_FIELD: &str = "title";
+/// 可选触发场景线索。
+pub const MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD: &str = "trigger_cue";
+/// 可选分类标签列表。
+pub const MEMORY_WRITE_TOOL_TAGS_FIELD: &str = "tags";
+/// 可选补充正文（L2 全文细节）。
+pub const MEMORY_WRITE_TOOL_BODY_FIELD: &str = "body";
 /// memory_write 支持的通用记忆类型。
 pub const MEMORY_WRITE_TOOL_KINDS: &[&str] = &[
     "profile",
@@ -60,6 +68,26 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
                 MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD,
                 ToolSchemaFieldKind::IntegerArray,
                 "可选单个正整数或十进制字符串 ID，或对应数组；大于 Provider 安全整数范围的 ID 必须使用十进制字符串；仅当新结论明确使已召回的旧记忆失效或错误时填写。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_TITLE_FIELD,
+                ToolSchemaFieldKind::NonBlankString,
+                "可选卡片短标题（10-24 字），便于浏览与检索命中展示。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD,
+                ToolSchemaFieldKind::NonBlankString,
+                "可选触发场景线索：在什么任务、报错或语境下应该想到这条记忆。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_TAGS_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选分类标签数组（最多 10 个，每个不超过 32 字符）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_BODY_FIELD,
+                ToolSchemaFieldKind::String,
+                "可选补充正文：写入卡片正文供 memory_read 读取全文，不会直接塞进 memory_search 摘要。",
             ),
         ],
     );

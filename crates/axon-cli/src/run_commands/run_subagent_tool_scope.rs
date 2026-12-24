@@ -28,8 +28,11 @@ pub(super) const MAIN_TURN_ONLY_TOOL_QUALIFIED_NAMES: &[&str] = &[
 ];
 
 /// 运行侧内务子代理（`self_iteration_*`）允许的最小只读工具集合。
-pub(super) const INTERNAL_SELF_ITERATION_ALLOWED_TOOLS: &[&str] =
-    &["builtin.turn_trace", "builtin.memory_search"];
+pub(super) const INTERNAL_SELF_ITERATION_ALLOWED_TOOLS: &[&str] = &[
+    "builtin.turn_trace",
+    "builtin.memory_search",
+    "builtin.memory_read",
+];
 
 /// 只读调研子代理（`spawn_agent(..., read_only: true)`）允许的内置只读工具白名单。
 pub(super) const READ_ONLY_SUBAGENT_ALLOWED_TOOLS: &[&str] = &[
@@ -37,6 +40,7 @@ pub(super) const READ_ONLY_SUBAGENT_ALLOWED_TOOLS: &[&str] = &[
     "builtin.glob",
     "builtin.search",
     "builtin.memory_search",
+    "builtin.memory_read",
     "builtin.turn_trace",
     "builtin.notes_read_file",
     "builtin.notes_list_files_by_prefix",

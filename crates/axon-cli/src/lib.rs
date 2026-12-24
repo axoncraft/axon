@@ -84,8 +84,6 @@ mod run_commands;
 mod runtime_affect_metrics;
 #[path = "runtime/capability_routing.rs"]
 mod runtime_capability_routing;
-#[path = "runtime/memory_consolidation.rs"]
-mod runtime_memory_consolidation;
 #[path = "runtime/memory_metrics.rs"]
 mod runtime_memory_metrics;
 #[path = "runtime/paths.rs"]
@@ -230,8 +228,7 @@ use mcp_commands::run_mcp;
 pub use mcp_commands::{McpCommand, McpSubcommand};
 use memory_commands::run_memory;
 pub use memory_commands::{
-    MemoryCommand, MemoryConsistencyCommand, MemoryConsolidateCommand, MemoryKindFilter,
-    MemorySubcommand,
+    MemoryCommand, MemoryConsolidateCommand, MemoryKindFilter, MemorySubcommand,
 };
 pub use notify_commands::NotifyCommand;
 use notify_commands::run_notify;

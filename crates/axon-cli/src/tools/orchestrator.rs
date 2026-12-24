@@ -1,5 +1,7 @@
 #[path = "orchestrator_builtin.rs"]
 mod orchestrator_builtin;
+#[path = "orchestrator_memory.rs"]
+mod orchestrator_memory;
 #[path = "orchestrator_models.rs"]
 mod orchestrator_models;
 #[path = "orchestrator_notes_history.rs"]
@@ -53,6 +55,7 @@ use orchestrator_builtin::{
     execute_memory_search, execute_memory_write, execute_new_context, execute_search,
     execute_turn_trace, execute_update_plan, record_token_budget_snapshot,
 };
+use orchestrator_memory::execute_memory_read;
 use orchestrator_notes_history::{execute_history_tool, execute_notes_tool};
 use orchestrator_subagent::execute_subagent_tool;
 pub(crate) use orchestrator_subagent::spawn_intent_fingerprint;
@@ -63,8 +66,9 @@ pub(crate) fn classify_tool(name: &str) -> ToolKind {
         "builtin.read_file" => ToolKind::ReadFile,
         "builtin.glob" => ToolKind::Glob,
         "builtin.memory_search" => ToolKind::MemorySearch,
+        "builtin.memory_read" | "memory_read" => ToolKind::MemoryRead,
         "builtin.turn_trace" => ToolKind::TurnTrace,
-        "builtin.memory_write" => ToolKind::MemoryWrite,
+        "builtin.memory_write" | "memory_write" => ToolKind::MemoryWrite,
         _ if is_history_tool_name(name) => ToolKind::History,
         _ if is_notes_tool_name(name) => ToolKind::Notes,
         GET_CONTEXT_REMAINING_TOOL_QUALIFIED_NAME => ToolKind::GetContextRemaining,
@@ -328,6 +332,7 @@ pub(crate) fn execute_tool_call_with_observer(
         ToolKind::ReadFile => crate::tool_orchestrator_fs::execute_read_file(tool_call, context),
         ToolKind::Glob => crate::tool_orchestrator_fs::execute_glob(tool_call, context),
         ToolKind::MemorySearch => execute_memory_search(tool_call, context),
+        ToolKind::MemoryRead => execute_memory_read(tool_call, context),
         ToolKind::TurnTrace => execute_turn_trace(tool_call, context),
         ToolKind::MemoryWrite => execute_memory_write(tool_call, context),
         ToolKind::History => execute_history_tool(tool_call, context),

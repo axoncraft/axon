@@ -4,8 +4,6 @@ mod debug_cli_tests;
 mod cron_cli_tests;
 #[path = "lsp_cli_tests.rs"]
 mod lsp_cli_tests;
-#[path = "memory_approve_cli_tests.rs"]
-mod memory_approve_cli_tests;
 #[path = "memory_cli_tests.rs"]
 mod memory_cli_tests;
 #[path = "mcp_cli_tests.rs"]

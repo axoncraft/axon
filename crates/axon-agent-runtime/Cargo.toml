@@ -16,8 +16,6 @@ axon-fs-walk = { path = "../axon-fs-walk" }
 axon-jsonl = { path = "../axon-jsonl" }
 axon-prompts = { path = "../axon-prompts" }
 axon-memory = { path = "../axon-memory" }
-axon-memory-read = { path = "../axon-memory-read" }
-axon-memory-write = { path = "../axon-memory-write" }
 axon-patch-model = { path = "../axon-patch-model" }
 axon-protocol = { path = "../axon-protocol" }
 axon-output-filter = { path = "../axon-output-filter" }

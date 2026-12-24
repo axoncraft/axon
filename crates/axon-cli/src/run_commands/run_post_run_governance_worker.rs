@@ -4,7 +4,7 @@ use std::{path::Path, sync::Arc, thread, time::Duration};
 
 use axon_agent_runtime::{AgentRunReasoningMessage, AgentRunResponse};
 use axon_config::{ConfigLoader, provider_credential};
-use axon_memory_read::MemoryTurnHit;
+use axon_memory::MemoryTurnHit;
 use axon_session_runtime::TurnPerformanceRecorder;
 use serde::{Deserialize, Serialize};
 

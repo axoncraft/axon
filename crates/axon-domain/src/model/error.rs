@@ -351,3 +351,50 @@ impl From<CellError> for AxonError {
         AxonError::Cell(err)
     }
 }
+
+impl std::fmt::Display for AxonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyInput => f.write_str("输入不能为空"),
+            Self::InputTooLong { limit, actual } => {
+                write!(f, "输入超过长度上限 {limit}（实际 {actual}）")
+            }
+            Self::RemoteDenied { action, reason } => {
+                write!(f, "远控动作被拒绝: {action:?} ({reason:?})")
+            }
+            Self::UnsupportedPlatform { capability, .. } => {
+                write!(f, "当前平台不支持该能力: {capability}")
+            }
+            Self::Config(ConfigError::InvalidConfiguration(msg))
+            | Self::Config(ConfigError::ConfigFileNotFound(msg))
+            | Self::Config(ConfigError::ParseError(msg))
+            | Self::Memory(MemoryError::Persistence(msg))
+            | Self::Runtime(RuntimeError::InvalidInput(msg))
+            | Self::Runtime(RuntimeError::InvalidState(msg))
+            | Self::Runtime(RuntimeError::Persistence(msg))
+            | Self::Runtime(RuntimeError::Protocol(msg))
+            | Self::Runtime(RuntimeError::Failure(msg))
+            | Self::Tool(ToolError::InvalidDefinition(msg))
+            | Self::Tool(ToolError::InvalidArguments(msg))
+            | Self::Tool(ToolError::ExecutionFailed(msg))
+            | Self::Cell(CellError::NotFound(msg)) => f.write_str(msg),
+            Self::Config(ConfigError::MissingRequired(key)) => write!(f, "缺少必需配置项: {key}"),
+            Self::Provider(ProviderError::Transport { message, .. })
+            | Self::Provider(ProviderError::NoModelRoute(message)) => f.write_str(message),
+            Self::Provider(ProviderError::InvalidResponse(info)) => f.write_str(&info.message),
+            Self::Provider(ProviderError::Timeout { timeout_ms }) => {
+                write!(f, "Provider 请求超时（{timeout_ms} ms）")
+            }
+            Self::Provider(ProviderError::RateLimited { retry_after_secs }) => {
+                write!(f, "Provider 触发限流（建议 {retry_after_secs:?} 秒后重试）")
+            }
+            Self::Tool(ToolError::Timeout { timeout_ms }) => {
+                write!(f, "工具执行超时（{timeout_ms} ms）")
+            }
+            Self::Cell(CellError::InvalidTransition { from, to, reason }) => {
+                write!(f, "Cell 状态不允许从 {from} 转换到 {to}: {reason}")
+            }
+            Self::InvalidMcpDefinition(msg) => write!(f, "无效的 MCP 定义: {msg}"),
+        }
+    }
+}

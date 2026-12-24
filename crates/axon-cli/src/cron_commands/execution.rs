@@ -4,7 +4,7 @@ use axon_crypto::sha256_hex_prefix;
 use axon_domain::{CronJob, InteractionStatus};
 
 use super::{
-    MEMORY_CONSOLIDATION_CRON_SCRIPT, SESSION_CLEANUP_CRON_SCRIPT,
+    SESSION_CLEANUP_CRON_SCRIPT,
     schedule::{next_run_from, parse_schedule},
     session_binding::resolve_cron_session,
     session_cleanup::SESSION_CLEANUP_DRY_RUN_CRON_SCRIPT,
@@ -17,7 +17,6 @@ use crate::{
         interaction_status_in_flight, observe_daemon_interaction,
         prepare_background_interaction_with_source, submit_daemon_interaction,
     },
-    runtime_memory_consolidation::run_memory_consolidation_once,
     usage_statistics::{
         PRICING_SYNC_CRON_SCRIPT, USAGE_ROLLUP_CRON_SCRIPT, run_pricing_sync_once,
         run_usage_rollup_once,
@@ -341,10 +340,6 @@ fn execute_no_agent_job(
         .as_deref()
         .ok_or_else(|| "no-agent cron 缺少 script".to_owned())?;
     match script {
-        MEMORY_CONSOLIDATION_CRON_SCRIPT => {
-            run_memory_consolidation_once(adapter.config_path())?;
-            Ok(String::new())
-        }
         USAGE_ROLLUP_CRON_SCRIPT => {
             run_usage_rollup_once(adapter.config_path())?;
             Ok(String::new())

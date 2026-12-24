@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axon_agent_runtime::{
-    CanonicalMemorySearchInput, CanonicalMemoryWriteInput, MemoryToolDispatcher, MemoryToolScope,
-    MemoryWriteTriggerReport, memory_scope_refs, memory_scope_refs_with_namespace,
+    CanonicalMemorySearchInput, CanonicalMemoryWriteInput, CanonicalWriteExtras,
+    CanonicalWriteReport, MemoryToolDispatcher, MemoryToolScope, memory_scope_refs,
+    memory_scope_refs_with_namespace,
 };
 use axon_config::ConfigLoader;
 use axon_domain::{AxonOwnerId, CellId, MemoryId, SessionId};
@@ -90,20 +91,33 @@ impl AgentMemoryWriteRuntime {
         }
         let loaded = ConfigLoader::load_from_path(config_path)
             .map_err(|error| format!("Memory 配置加载失败: {error:?}"))?;
-        let orchestrator = axon_memory_read::init_memory_orchestrator(config_path, &loaded.config)
+        let orchestrator = axon_memory::init_memory_orchestrator(config_path, &loaded.config)
             .map_err(|error| format!("{error:?}"))?;
-        let store = axon_memory::MemorySqliteStore::open(orchestrator.config())
-            .map_err(|error| format!("{error:?}"))?;
-        let ids: Vec<MemoryId> = memory_ids.iter().copied().map(MemoryId).collect();
-        store
-            .archive_records(&ids, now_ms)
-            .map_err(|error| format!("{error:?}"))
+        let mut archived = 0usize;
+        for id in memory_ids {
+            if orchestrator.archive_card(*id, now_ms).is_ok() {
+                archived += 1;
+            }
+        }
+        Ok(archived)
     }
 
     pub(crate) fn trigger(
         &self,
         input: AgentMemoryWriteInput<'_>,
-    ) -> Result<MemoryWriteTriggerReport, String> {
+    ) -> Result<CanonicalWriteReport, String> {
+        self.trigger_with_options(input, None, None, Vec::new(), None, false)
+    }
+
+    pub(crate) fn trigger_with_options(
+        &self,
+        input: AgentMemoryWriteInput<'_>,
+        title: Option<String>,
+        trigger_cue: Option<String>,
+        tags: Vec<String>,
+        body: Option<String>,
+        revise_in_place: bool,
+    ) -> Result<CanonicalWriteReport, String> {
         let namespace = self.registry_namespace(input.config_path, input.cwd);
         if !matches!(input.kind, "profile" | "preference") && namespace.is_none() {
             return Err(
@@ -118,28 +132,43 @@ impl AgentMemoryWriteRuntime {
         )?;
         let loaded = ConfigLoader::load_from_path(input.config_path)
             .map_err(|error| format!("builtin.memory_write 配置加载失败: {error:?}"))?;
+        let extras = CanonicalWriteExtras {
+            title,
+            trigger_cue,
+            tags: &tags,
+            body,
+            revise_in_place,
+        };
         MemoryToolDispatcher::new(MEMORY_WRITE_TIMEOUT)
-            .write_canonical(CanonicalMemoryWriteInput {
-                config_path: input.config_path,
-                config: &loaded.config,
-                scope: &scope,
-                conversation_id: &input.session_id.0.to_string(),
-                turn_id: &input.cell_id.0.to_string(),
-                kind: input.kind,
-                summary: input.summary,
-                evidence: input.evidence,
-                supersedes_memory_ids: input
-                    .supersedes_memory_ids
-                    .iter()
-                    .copied()
-                    .map(MemoryId)
-                    .collect(),
-                now_ms: input.now_ms,
-            })
+            .write_canonical_in_cwd(
+                CanonicalMemoryWriteInput {
+                    config_path: input.config_path,
+                    config: &loaded.config,
+                    scope: &scope,
+                    conversation_id: &input.session_id.0.to_string(),
+                    turn_id: &input.cell_id.0.to_string(),
+                    kind: input.kind,
+                    summary: input.summary,
+                    evidence: input.evidence,
+                    supersedes_memory_ids: input
+                        .supersedes_memory_ids
+                        .iter()
+                        .copied()
+                        .map(MemoryId)
+                        .collect(),
+                    now_ms: input.now_ms,
+                },
+                input.cwd,
+                &extras,
+            )
             .map_err(|error| format!("{error:?}"))
     }
 
-    pub(crate) fn search(&self, input: AgentMemorySearchInput<'_>) -> Result<String, String> {
+    pub(crate) fn search_with_budget(
+        &self,
+        input: AgentMemorySearchInput<'_>,
+        max_tokens: Option<usize>,
+    ) -> Result<String, String> {
         let loaded = ConfigLoader::load_from_path(input.config_path)
             .map_err(|error| format!("builtin.memory_search 配置加载失败: {error:?}"))?;
         let dispatcher = MemoryToolDispatcher::new(input.timeout);
@@ -150,15 +179,18 @@ impl AgentMemoryWriteRuntime {
             input.is_root_agent,
         ) {
             let summary = dispatcher
-                .search_canonical(CanonicalMemorySearchInput {
-                    config_path: input.config_path,
-                    config: &loaded.config,
-                    scope: &scope,
-                    query: input.query,
-                    limit: input.limit,
-                    now_ms: input.now_ms,
-                    time_range: input.time_range,
-                })
+                .search_canonical_with_budget(
+                    CanonicalMemorySearchInput {
+                        config_path: input.config_path,
+                        config: &loaded.config,
+                        scope: &scope,
+                        query: input.query,
+                        limit: input.limit,
+                        now_ms: input.now_ms,
+                        time_range: input.time_range,
+                    },
+                    max_tokens,
+                )
                 .map_err(|error| format!("{error:?}"))?;
             scoped_summaries.push((scope_label, summary));
         }
@@ -352,6 +384,11 @@ fn memory_hit_score(hit: &Value) -> u64 {
 fn memory_hit_id(hit: &Value) -> u64 {
     hit.get(MEMORY_SEARCH_ID_FIELD)
         .and_then(Value::as_u64)
+        .or_else(|| {
+            hit.get(MEMORY_SEARCH_ID_FIELD)
+                .and_then(Value::as_str)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        })
         .unwrap_or_default()
 }
 

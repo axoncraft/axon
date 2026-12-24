@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use axon_agent_runtime::agent_run_tool_receipt_completed_from_facts;
-use axon_memory_read::{MemoryTurnContext, memory_turn_citation_report};
+use axon_memory::{MemoryTurnContext, memory_turn_citation_report};
 
 use super::{
     RunRequest,

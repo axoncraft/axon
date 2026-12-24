@@ -95,7 +95,7 @@ fn cli_payload_places_workspace_instructions_and_skills_before_history_and_cache
     .unwrap();
     ConfigLoader::save_to_path(&config_path, &AxonConfig::default()).unwrap();
     let mut startup = RunStartupSnapshot::build(&config_path, &cwd).unwrap();
-    startup.personal_memory = Some(axon_memory_read::PersonalMemorySnapshot {
+    startup.personal_memory = Some(axon_memory::PersonalMemorySnapshot {
         id: "personal-memory-test".to_owned(),
         revision: 1,
         context: vec!["用户偏好中文".to_owned()],
@@ -234,7 +234,7 @@ fn cli_payload_exposes_mcp_tools_without_deferred_catalog() {
     fs::create_dir_all(&cwd).unwrap();
     ConfigLoader::save_to_path(&config_path, &AxonConfig::default()).unwrap();
     let mut startup = RunStartupSnapshot::build(&config_path, &cwd).unwrap();
-    startup.personal_memory = Some(axon_memory_read::PersonalMemorySnapshot {
+    startup.personal_memory = Some(axon_memory::PersonalMemorySnapshot {
         id: "personal-memory-subagent-test".to_owned(),
         revision: 1,
         context: vec!["不应注入子代理".to_owned()],

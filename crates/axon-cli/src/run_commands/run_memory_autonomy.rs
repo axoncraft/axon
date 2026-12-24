@@ -4,8 +4,8 @@ use axon_agent_runtime::{
     MemoryAutonomyFeedbackInput, MemoryAutonomyFeedbackReport, MemoryAutonomyFeedbackRuntime,
 };
 use axon_config::AxonConfig;
-use axon_domain::MemoryId;
-use axon_memory_read::init_memory_orchestrator;
+use axon_domain::MemoryState;
+use axon_memory::{MemoryCardRecord, global_stats, init_memory_orchestrator};
 
 use super::{RunRequest, run_execution::now_ms, run_memory_usefulness::RunMemoryUsefulnessEvent};
 
@@ -46,10 +46,6 @@ enum GovernanceSkip {
     NoRecall,
     /// 记忆编排器初始化失败。
     Orchestrator,
-    /// SQLite 存储不可用。
-    SqliteStore,
-    /// 按记忆 ID 回查记录失败。
-    Records,
     /// 自治反馈计算失败。
     Apply,
     /// 治理结果写回失败。
@@ -62,8 +58,6 @@ impl GovernanceSkip {
         match self {
             Self::NoUsefulness | Self::NoRecall => None,
             Self::Orchestrator => Some("failed:orchestrator"),
-            Self::SqliteStore => Some("failed:sqliteStore"),
-            Self::Records => Some("failed:records"),
             Self::Apply => Some("failed:apply"),
             Self::Persist => Some("failed:persist"),
         }
@@ -84,18 +78,16 @@ fn run_feedback(
         .ok_or(GovernanceSkip::NoRecall)?;
     let orchestrator =
         init_memory_orchestrator(config_path, config).map_err(|_| GovernanceSkip::Orchestrator)?;
-    let store = orchestrator
-        .sqlite_store()
-        .map_err(|_| GovernanceSkip::SqliteStore)?;
-    let memory_ids = recall
-        .hit_memory_ids
-        .iter()
-        .copied()
-        .map(MemoryId)
-        .collect::<Vec<_>>();
-    let records = store
-        .records_by_memory_ids(&memory_ids)
-        .map_err(|_| GovernanceSkip::Records)?;
+    let current_ms = now_ms();
+    let mut libs = Vec::new();
+    let mut originals: Vec<MemoryCardRecord> = Vec::new();
+    for id in &recall.hit_memory_ids {
+        if let Some((lib, rec)) = orchestrator.find_card_anywhere(*id, current_ms) {
+            libs.push(lib);
+            originals.push(rec);
+        }
+    }
+    let records = originals.clone();
     let output = MemoryAutonomyFeedbackRuntime
         .apply(MemoryAutonomyFeedbackInput {
             records,
@@ -109,12 +101,42 @@ fn run_feedback(
                 .collect(),
             failed_tool_count: usefulness.failed_tool_count,
             run_completed,
-            now_ms: now_ms(),
+            now_ms: current_ms,
         })
         .map_err(|_| GovernanceSkip::Apply)?;
-    store
-        .update_governance_records(&output.records)
-        .map_err(|_| GovernanceSkip::Persist)?;
+    for (lib, (before, after)) in libs.iter().zip(originals.iter().zip(&output.records)) {
+        let card_id = before.record.id.0;
+        let success_delta = i32::try_from(after.success_count)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(i32::try_from(before.success_count).unwrap_or(i32::MAX));
+        let fail_delta = i32::try_from(after.fail_count)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(i32::try_from(before.fail_count).unwrap_or(i32::MAX));
+        if success_delta != 0
+            || fail_delta != 0
+            || after.last_active_at_ms > before.last_active_at_ms
+        {
+            global_stats()
+                .apply_feedback_delta(
+                    &lib.library_root,
+                    card_id,
+                    success_delta,
+                    fail_delta,
+                    current_ms,
+                )
+                .map_err(|_| GovernanceSkip::Persist)?;
+        }
+        let forgotten =
+            after.record.state == MemoryState::Tombstone || after.record.content_ref.is_none();
+        if forgotten {
+            orchestrator
+                .forget_card(card_id, current_ms)
+                .map_err(|_| GovernanceSkip::Persist)?;
+        } else if before.archived_at_ms.is_none() && after.archived_at_ms.is_some() {
+            lib.set_archived(card_id, true, current_ms)
+                .map_err(|_| GovernanceSkip::Persist)?;
+        }
+    }
     Ok(output.report)
 }
 
@@ -174,14 +196,6 @@ mod tests {
         assert_eq!(
             GovernanceSkip::Orchestrator.telemetry_status(),
             Some("failed:orchestrator")
-        );
-        assert_eq!(
-            GovernanceSkip::SqliteStore.telemetry_status(),
-            Some("failed:sqliteStore")
-        );
-        assert_eq!(
-            GovernanceSkip::Records.telemetry_status(),
-            Some("failed:records")
         );
         assert_eq!(
             GovernanceSkip::Apply.telemetry_status(),

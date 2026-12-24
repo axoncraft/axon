@@ -5,6 +5,7 @@
     "edit": "编辑",
     "memory_search": "记忆检索",
     "memory_write": "记忆写入",
+    "memory_read": "读取记忆",
     "builtin_memory_search": "记忆检索",
     "builtin_memory_write": "记忆写入",
     "shell_command": "执行",

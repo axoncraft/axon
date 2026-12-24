@@ -12,7 +12,7 @@ use axon_agent_runtime::{
 };
 use axon_config::ConfigLoader;
 use axon_domain::RunPrincipalContext;
-use axon_memory_read::{PersonalMemorySnapshot, load_personal_memory_snapshot};
+use axon_memory::{PersonalMemorySnapshot, load_personal_memory_snapshot};
 use axon_session_runtime::ProviderToolEnvironment;
 
 use crate::{

@@ -15,7 +15,7 @@ use axon_agent_runtime::{
 use axon_config::{AxonConfig, ChannelBalancerConfig, ModelConfig, ProviderConfig};
 use axon_domain::{SessionId, TurnId};
 use axon_memory::MemoryRuntimeQualityStore;
-use axon_memory_read::init_memory_orchestrator;
+use axon_memory::init_memory_orchestrator;
 use axon_protocol::wire::WireEventKind;
 
 use super::{
@@ -214,8 +214,7 @@ fn completed_run_governs_reflection_off_main_path() {
             .is_some_and(|prompt| prompt.contains("只输出符合 schema 的 JSON"))
     );
     let orchestrator = init_memory_orchestrator(&config_path, &AxonConfig::default()).unwrap();
-    let quality = MemoryRuntimeQualityStore::open(orchestrator.config())
-        .unwrap()
+    let quality = MemoryRuntimeQualityStore::open_for_root(&orchestrator.axon_root)
         .report()
         .unwrap();
     assert_eq!(quality.observation_count, 1);

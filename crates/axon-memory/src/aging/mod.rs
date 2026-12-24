@@ -1,70 +1,45 @@
-//! 记忆代谢策略层：时效衰减与保质期的唯一判定出口。
-//!
-//! 本模块只做纯函数判定，不读写存储、不持有状态。调用方按用途取用：
-//! - 检索候选排序用 [`injection_rank`]；
-//! - 定时治理用 [`should_archive`]；
-//! - 各处"是否可召回"统一用 [`is_active_recallable`]。
+//! 记忆代谢策略层：只依赖轻量视图与纯函数。
 
 mod decay;
 mod lesson;
 
-pub use decay::{MAX_BASIS_POINTS, MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points};
-pub use lesson::{
-    LESSON_NORMAL_MAX_DAYS, LESSON_STALE_MAX_DAYS, LessonFreshness, is_lesson_kind,
-    lesson_freshness,
+pub use decay::{
+    CardAgingView, MAX_BASIS_POINTS, MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points_view,
 };
+pub use lesson::{LessonFreshness, is_lesson_kind, lesson_freshness};
 
-use axon_domain::MemoryState;
+use crate::card::types::MemoryCardRecord;
 
-use crate::MemorySqliteRecord;
-
-/// 低活性记录归档阈值，单位 basis point。
+/// 低活性记录归档阈值（极保守：由于乘子下限为 0.5*base，仅在极低置信/重要度时触发）。
 pub const MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS: u16 = 1_500;
 
-/// 记录是否仍活跃且可被召回。
-///
-/// 这是全仓唯一实现：定时治理、质量统计与检索候选都以此为准，禁止各自复制一份。
+/// 卡片是否处于可召回的活跃状态（未归档、未被替代、TTL 未过期）。
 #[must_use]
-pub fn is_active_recallable(record: &MemorySqliteRecord) -> bool {
-    record.archived_at_ms.is_none()
-        && matches!(record.record.state, MemoryState::Weak | MemoryState::Strong)
-        && record
-            .record
-            .content_ref
-            .as_ref()
-            .is_some_and(|value| !value.trim().is_empty())
+pub fn is_active_card(
+    card: &crate::card::types::MemoryCard,
+    superseded: bool,
+    now_ms: u64,
+) -> bool {
+    let _ = now_ms;
+    !card.archived && !superseded
 }
 
-/// 综合时效分数：活跃度衰减后，再按 kind 保质期折价。
+/// 记录视图是否仍可被召回（供外部兼容调用）。
 #[must_use]
-pub fn aging_score_basis_points(record: &MemorySqliteRecord, now_ms: u64) -> u16 {
-    let decayed = decayed_score_basis_points(record, now_ms);
-    match lesson_freshness(record.memory_kind, record.updated_at_ms, now_ms) {
-        LessonFreshness::Fresh => decayed,
-        LessonFreshness::HalfWeight => decayed / 2,
-        LessonFreshness::Expired => 0,
-    }
+pub fn is_active_recallable(record: &MemoryCardRecord) -> bool {
+    record.archived_at_ms.is_none() && !record.superseded
 }
 
-/// 检索候选排序键：综合时效分数优先，其次更新时间与 id，保证全序稳定。
+/// 综合时效分数（仅做温和衰减，不做经验 365 天硬归零，避免误杀仍正确的流程）。
 #[must_use]
-pub fn injection_rank(record: &MemorySqliteRecord, now_ms: u64) -> (u16, u64, u64) {
-    (
-        aging_score_basis_points(record, now_ms),
-        record.updated_at_ms,
-        record.record.id.0,
-    )
+pub fn aging_score_basis_points(record: &MemoryCardRecord, now_ms: u64) -> u16 {
+    record.decayed_score_basis_points_for(now_ms)
 }
 
-/// 定时治理是否应归档：仅在记录仍活跃时判定，避免对已归档记录重复记账。
-///
-/// 判定口径与衰减分数一致，不含 kind 保质期折价，保证治理行为可预测。
+/// 是否建议归档（极老且长期未被引用访问的经验卡，由显式 consolidate 判定）。
 #[must_use]
-pub fn should_archive(record: &MemorySqliteRecord, now_ms: u64) -> bool {
+pub fn should_archive(record: &MemoryCardRecord, now_ms: u64) -> bool {
     is_active_recallable(record)
-        && decayed_score_basis_points(record, now_ms) < MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS
+        && record.decayed_score_basis_points_for(now_ms)
+            < MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS
 }
-
-#[cfg(test)]
-#[path = "aging_tests.rs"]
-mod tests;

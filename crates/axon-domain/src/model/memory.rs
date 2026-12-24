@@ -95,7 +95,7 @@ pub enum MemoryCandidateKind {
 }
 
 /// memory_write 与 Memory SQLite 使用的稳定记忆类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemoryKind {
     /// 用户画像。
     Profile,

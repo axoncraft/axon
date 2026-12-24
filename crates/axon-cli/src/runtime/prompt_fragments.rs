@@ -4,7 +4,7 @@ use axon_agent_runtime::{
     AgentModelMessage, PromptFragment, PromptFragmentMetadata, PromptFragmentPipeline,
     SESSION_STABLE_PERSONAL_MEMORY_END_MARKER, SESSION_STABLE_PERSONAL_MEMORY_START_MARKER,
 };
-use axon_memory_read::PersonalMemorySnapshot;
+use axon_memory::PersonalMemorySnapshot;
 
 use crate::{
     runtime_skill_context_fragments::{

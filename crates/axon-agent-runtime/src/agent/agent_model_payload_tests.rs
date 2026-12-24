@@ -1,9 +1,5 @@
-use axon_domain::MemoryKind;
-use axon_domain::{
-    CellId, MemoryCandidateId, MemoryId, MemoryRecord, MemorySourceOrigin, MemorySourceTrace,
-    MemoryState, SessionId,
-};
-use axon_memory::{MemoryHybridExplain, MemoryHybridHit, MemorySqliteRecord};
+use axon_domain::MemorySourceOrigin;
+use axon_memory::{MemoryCardRecord, MemoryHybridExplain, MemoryHybridHit};
 
 use super::*;
 use crate::EXTERNAL_CONTENT_TRUST_BOUNDARY;
@@ -188,38 +184,14 @@ fn runtime_constraints_project_surface_policy_workspace_and_memory() {
 
 fn memory_hit(id: u64, content_ref: Option<&str>, origin: MemorySourceOrigin) -> MemoryHybridHit {
     MemoryHybridHit {
-        record: MemorySqliteRecord {
-            memory_kind: MemoryKind::Knowledge,
-            record: MemoryRecord {
-                id: MemoryId(id),
-                candidate_id: MemoryCandidateId(id),
-                state: MemoryState::Strong,
-                content_ref: content_ref.map(ToOwned::to_owned),
-                source_trace: Some(MemorySourceTrace {
-                    origin,
-                    session_id: Some(SessionId(1)),
-                    cell_id: Some(CellId(id)),
-                    summary: format!("sha256:memory-{id}"),
-                    evidence_ref: Some(format!("timeline://memory/{id}")),
-                }),
-                tombstone: None,
-            },
-            namespace_ref: Some("memory-scope:test".to_owned()),
-            repo_ref: Some("memory-repo:test".to_owned()),
-            user_ref: None,
-            created_at_ms: 1_000,
-            updated_at_ms: 1_000,
-            last_active_at_ms: 1_000,
-            ttl_expires_at_ms: None,
-            confidence_basis_points: 9_000,
-            importance_basis_points: 8_000,
-            success_count: 0,
-            fail_count: 0,
-            vector_id: None,
-            archived_at_ms: None,
-            prompt_text_persisted: false,
-            raw_payload_persisted: false,
-            remote_write_allowed: false,
+        record: {
+            let mut rec =
+                MemoryCardRecord::fixture(id, content_ref, origin, &format!("sha256:memory-{id}"));
+            rec.namespace_ref = Some("memory-scope:test".to_owned());
+            rec.repo_ref = Some("memory-repo:test".to_owned());
+            rec.confidence_basis_points = 9_000;
+            rec.importance_basis_points = 8_000;
+            rec
         },
         score_basis_points: 8_500,
         text_score: Some(1.0),

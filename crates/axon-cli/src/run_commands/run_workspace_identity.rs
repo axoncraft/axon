@@ -20,15 +20,8 @@ pub(crate) fn memory_namespace_for(
     config_path: &std::path::Path,
     cwd: &std::path::Path,
 ) -> Option<String> {
-    match crate::runtime_tools::resolve_workspace_cwd(config_path, Some(cwd)) {
-        Ok(Some(workspace_root)) => {
-            workspace_record(&workspace_root, super::run_execution::now_ms())
-                .ok()
-                .map(|workspace| workspace.memory_namespace)
-        }
-        Ok(None) => Some(axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()),
-        Err(_) => None,
-    }
+    let axon_root = axon_memory::resolve_memory_axon_root(config_path).ok()?;
+    Some(axon_memory::memory_scope_refs_in_axon_root(cwd, &axon_root).namespace_ref)
 }
 
 /// 将本 turn 已采集的 Workspace Git 事实投影到 Agent pane。

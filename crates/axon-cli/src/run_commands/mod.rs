@@ -57,6 +57,7 @@ mod run_post_run_reflection_tests;
 mod run_progress;
 mod run_progress_apply_patch_snapshot;
 mod run_progress_hashline_snapshot;
+pub(crate) mod session_thread_store;
 pub(crate) use run_identities::session_identities;
 use run_identities::{RunIdentities, resolve_run_identities};
 

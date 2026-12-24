@@ -14,18 +14,8 @@ pub use crate::memory_code_symbol_types::{
     MemoryCodeSymbolInvalidationPlan, MemoryCodeSymbolKind, MemoryCodeSymbolQuery,
     MemoryCodeSymbolRecallReport, MemoryCodeSymbolRecord,
 };
-pub use crate::memory_consistency::{
-    MEMORY_CONSISTENCY_DEFAULT_PROBE_RECORDS, MEMORY_CONSISTENCY_REASON_BOUNDED_PROBE,
-    MemoryPhysicalConsistencyCheckInput, MemoryPhysicalConsistencyCheckReport,
-    MemoryPhysicalConsistencyCheckRuntime,
-};
 pub use crate::memory_consolidation::{
-    MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS, MEMORY_CONSOLIDATION_EXPLANATION_CONFLICT_ARCHIVE,
-    MEMORY_CONSOLIDATION_EXPLANATION_DUPLICATE_MERGE,
-    MEMORY_CONSOLIDATION_EXPLANATION_LOW_ACTIVITY_ARCHIVE,
-    MEMORY_CONSOLIDATION_EXPLANATION_TTL_CLEANUP, MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED,
-    MEMORY_CONSOLIDATION_REASON_DUPLICATE_MERGED, MEMORY_CONSOLIDATION_REASON_REF_ONLY,
-    MemoryConflictGroup, MemoryConflictListInput, MemoryConflictListReport, MemoryConflictRecord,
+    MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS, MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED,
     MemoryConsolidationExplanation, MemoryConsolidationInput, MemoryConsolidationReport,
     MemoryConsolidationRuntime,
 };
@@ -58,13 +48,7 @@ pub use crate::memory_quality::{
     MemoryGoldenCaseHits, MemoryGoldenCaseResult, MemoryGoldenHit, MemoryGoldenSetEvaluationInput,
     MemoryGoldenSetEvaluationReport, MemoryGoldenTaskAssertions, MemoryGoldenTaskObservation,
     MemoryGoldenTaskVerdict, MemoryQualityEvaluationInput, MemoryQualityEvaluationReport,
-    MemoryQualityEvaluationRuntime,
-};
-pub use crate::memory_recovery::{
-    MEMORY_PHYSICAL_REPAIR_REASON_SQLITE_REF_ONLY, MemoryConflictRecoveryInput,
-    MemoryConflictRecoveryItem, MemoryConflictRecoveryReport, MemoryConflictRecoveryRuntime,
-    MemoryPhysicalConsistencyRepairInput, MemoryPhysicalConsistencyRepairReport,
-    MemoryPhysicalConsistencyRepairRuntime,
+    MemoryQualityEvaluationRuntime, search_golden_hits,
 };
 pub use crate::memory_runtime::{
     MEMORY_FOOTER_HASH_DISPLAY_LEN, MEMORY_INSPECTOR_HASH_DISPLAY_LEN, MemoryAdmissionRuntime,
@@ -73,24 +57,19 @@ pub use crate::memory_runtime::{
     MemoryInspectorEvent, MemoryInspectorInput, MemoryInspectorProjection, MemoryInspectorRuntime,
 };
 pub use crate::memory_tool_dispatcher::{
-    CanonicalMemorySearchInput, CanonicalMemoryWriteInput, MemoryToolDispatcher, MemoryToolScope,
+    CanonicalMemorySearchInput, CanonicalMemoryWriteExtras, CanonicalMemoryWriteInput,
+    CanonicalMemoryWriteReport, MemoryToolDispatcher, MemoryToolScope,
 };
+pub use crate::memory_tool_write::{CanonicalWriteExtras, CanonicalWriteReport};
 pub use crate::memory_write_trigger::{
     MEMORY_WRITE_TRIGGER_DEFAULT_IMPORTANCE_BASIS_POINTS, MemoryWriteScope,
-    MemoryWriteTriggerInput, MemoryWriteTriggerReport, MemoryWriteTriggerRuntime,
-    memory_scope_refs, memory_scope_refs_with_namespace, personal_memory_scope,
+    MemoryWriteTriggerReport, memory_scope_refs, memory_scope_refs_with_namespace,
+    personal_memory_scope,
 };
 pub use axon_memory::{
-    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MEMORY_DATA_DIR, MEMORY_DATA_PARENT_DIR,
-    MEMORY_DB_FILE, MEMORY_HNSW_EF_CONSTRUCTION, MEMORY_HNSW_FILE, MEMORY_HNSW_MAX_LAYER,
-    MEMORY_HNSW_MAX_NB_CONNECTION, MEMORY_HNSW_SCHEMA_VERSION, MEMORY_HNSW_SEARCH_EF,
-    MEMORY_HYBRID_CANDIDATE_MULTIPLIER, MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS,
-    MEMORY_HYBRID_TEXT_WEIGHT_BASIS_POINTS, MEMORY_HYBRID_VECTOR_WEIGHT_BASIS_POINTS,
-    MEMORY_SQLITE_BUSY_TIMEOUT_MS, MEMORY_SQLITE_SCHEMA_VERSION, MEMORY_SUPERSESSION_REASON,
-    MEMORY_TANTIVY_DEFAULT_LIMIT, MemoryConfig, MemoryHybridHit, MemoryHybridQuery,
-    MemoryOrchestrator, MemoryRetrievalMode, MemorySqliteRecord, MemorySqliteRecordFilter,
-    MemorySqliteStore, MemorySqliteSummary, MemorySupersession, MemoryTextDocument, MemoryTextHit,
-    MemoryTextIndex, MemoryTimelineCursor, MemoryVectorDocument, MemoryVectorHit,
-    MemoryVectorIndex,
+    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MEMORY_HYBRID_CANDIDATE_MULTIPLIER,
+    MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS, MEMORY_HYBRID_TEXT_WEIGHT_BASIS_POINTS,
+    MEMORY_HYBRID_VECTOR_WEIGHT_BASIS_POINTS, MemoryArchiveStatus, MemoryCardRecord, MemoryHub,
+    MemoryHybridHit, MemoryHybridQuery, MemoryOrchestrator, MemoryRetrievalMode,
+    MemoryTimelineCursor, MemoryVisibility,
 };
-pub use axon_memory_write::MemoryWriteAdmissionObservation;

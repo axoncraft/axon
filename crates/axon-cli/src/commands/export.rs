@@ -6,13 +6,12 @@ use std::{
 
 use axon_agent_runtime::{
     MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, McpPoolStoreRecord, McpPoolStoreRuntime,
-    MemoryConfig as AxonMemoryConfig, MemoryOrchestrator, MemorySqliteRecord,
-    MemorySqliteRecordFilter,
 };
 use axon_config::{AxonConfig, ConfigLoader};
 use axon_crypto::sha256_hex;
 use axon_display::display_path;
 use axon_domain::MemoryState;
+use axon_memory::{MemoryArchiveStatus, MemoryCardRecord, MemoryHub, MemoryVisibility};
 use axon_session::{JsonlThreadEventStore, ThreadDetail, ThreadHistoryItem, ThreadService};
 use axon_time::unix_now_ms;
 use clap::Args;
@@ -155,45 +154,41 @@ fn export_memory(
     config: &AxonConfig,
     limit: usize,
 ) -> Result<ExportMemoryView, String> {
-    let memory_config = AxonMemoryConfig::from_config_dir(
-        root,
+    let store_path = root.join("memory");
+    let orchestrator = MemoryHub::for_axon_root(
+        root.to_path_buf(),
         config.memory.embedding.enabled,
         memory_embedding_dimension(config),
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    let store_path = memory_config.db_path.clone();
-    let orchestrator =
-        MemoryOrchestrator::init(memory_config).map_err(|error| format!("{error:?}"))?;
-    let store = orchestrator
-        .sqlite_store()
-        .map_err(|error| format!("{error:?}"))?;
-    let summary = store.summary().map_err(|error| format!("{error:?}"))?;
-    let records = store
-        .records_limited(MemorySqliteRecordFilter::All, limit)
-        .map_err(|error| format!("{error:?}"))?;
+    );
+    let summary =
+        orchestrator.aggregate_summary(MemoryArchiveStatus::All, None, MemoryVisibility::All);
+    let records = orchestrator.list_timeline(
+        None,
+        MemoryArchiveStatus::All,
+        None,
+        MemoryVisibility::All,
+        None,
+        limit,
+        None,
+    );
     Ok(ExportMemoryView {
         status: "memory_ready",
         store_path: display_path(&store_path),
-        total_records: summary.total_records,
-        active_records: summary.active_records,
-        archived_records: summary.archived_records,
-        vector_records: summary.vector_records,
+        total_records: summary.total,
+        active_records: summary.active,
+        archived_records: summary.archived,
+        vector_records: 0,
         prompt_text_exported: false,
         raw_payload_exported: false,
-        remote_write_allowed: summary.remote_write_allowed,
-        records_truncated: summary.total_records > records.len(),
+        remote_write_allowed: false,
+        records_truncated: summary.total > records.len(),
         records: records.iter().map(memory_record_view).collect(),
     })
 }
 
 fn memory_store_path(root: &Path, config: &AxonConfig) -> Result<PathBuf, String> {
-    AxonMemoryConfig::from_config_dir(
-        root,
-        config.memory.embedding.enabled,
-        memory_embedding_dimension(config),
-    )
-    .map(|config| config.db_path)
-    .map_err(|error| format!("{error:?}"))
+    let _ = config;
+    Ok(root.join("memory"))
 }
 
 fn export_mcp(path: &Path, limit: usize) -> Result<ExportMcpView, String> {
@@ -295,7 +290,7 @@ fn count_jsonl_records(path: &Path) -> Result<usize, String> {
     Ok(text.lines().filter(|line| !line.trim().is_empty()).count())
 }
 
-fn memory_record_view(record: &MemorySqliteRecord) -> ExportMemoryRecordView {
+fn memory_record_view(record: &MemoryCardRecord) -> ExportMemoryRecordView {
     let source_trace = record.record.source_trace.as_ref();
     ExportMemoryRecordView {
         memory_id: record.record.id.0,
@@ -311,7 +306,7 @@ fn memory_record_view(record: &MemorySqliteRecord) -> ExportMemoryRecordView {
         importance_basis_points: record.importance_basis_points,
         success_count: record.success_count,
         fail_count: record.fail_count,
-        vector_indexed: record.vector_id.is_some(),
+        vector_indexed: false,
     }
 }
 

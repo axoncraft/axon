@@ -8,8 +8,8 @@ use axon_agent_runtime::{
     SelfIterationHookKind, SelfIterationReceiptInput, SelfIterationReceiptRecord,
     SelfIterationReceiptStoreRuntime, SelfIterationSubagentStatus, SelfIterationWriteDecision,
 };
+use axon_memory::init_memory_orchestrator;
 use axon_memory::{MemoryRuntimeQualityObservation, MemoryRuntimeQualityStore};
-use axon_memory_read::init_memory_orchestrator;
 
 use super::{
     RunRequest,
@@ -141,8 +141,7 @@ pub(super) fn record_runtime_quality(
 ) -> Result<(), String> {
     let orchestrator = init_memory_orchestrator(&payload.config_path, config)?;
     let usage = response.token_usage.unwrap_or_default();
-    MemoryRuntimeQualityStore::open(orchestrator.config())
-        .map_err(|error| format!("{error:?}"))?
+    MemoryRuntimeQualityStore::open_for_root(&orchestrator.axon_root)
         .record_observation(&MemoryRuntimeQualityObservation {
             observation_id: format!(
                 "post-run-governance:{}:{}",

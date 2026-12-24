@@ -1,10 +1,9 @@
 use axon_domain::{
-    AudienceContext, AudienceKind, CellId, DecisionEffect, DecisionId, DecisionRecord,
-    DisclosurePolicy, ExecutionId, GoalId, GoalPlan, GoalRecord, GoalStatus, MemoryCandidateId,
-    MemoryId, MemoryKind, MemoryRecord, MemorySourceOrigin, MemorySourceTrace, MemoryState, PaneId,
-    ResultId, ResultRecord, ScopeRef, SessionId, TokenBudget,
+    AudienceContext, AudienceKind, DecisionEffect, DecisionId, DecisionRecord, DisclosurePolicy,
+    ExecutionId, GoalId, GoalPlan, GoalRecord, GoalStatus, MemorySourceOrigin, PaneId, ResultId,
+    ResultRecord, ScopeRef, TokenBudget,
 };
-use axon_memory::{MemoryHybridExplain, MemoryHybridHit, MemorySqliteRecord};
+use axon_memory::{MemoryCardRecord, MemoryHybridExplain, MemoryHybridHit};
 
 use crate::{
     AgentContextRuntime, AgentContextSectionKind, AgentContextSnapshotInput,
@@ -241,40 +240,18 @@ fn private_audience() -> AudienceContext {
 }
 
 fn memory_hit(id: u64, origin: MemorySourceOrigin) -> MemoryHybridHit {
+    let mut rec = MemoryCardRecord::fixture(
+        id,
+        Some(&format!("memory-ref:layer-{id}")),
+        origin,
+        &format!("sha256:layer-{id}"),
+    );
+    rec.namespace_ref = Some("memory-scope:test".to_owned());
+    rec.repo_ref = Some("memory-repo:test".to_owned());
+    rec.confidence_basis_points = 9_000;
+    rec.importance_basis_points = 8_000;
     MemoryHybridHit {
-        record: MemorySqliteRecord {
-            memory_kind: MemoryKind::Knowledge,
-            record: MemoryRecord {
-                id: MemoryId(id),
-                candidate_id: MemoryCandidateId(id),
-                state: MemoryState::Strong,
-                content_ref: Some(format!("memory-ref:layer-{id}")),
-                source_trace: Some(MemorySourceTrace {
-                    origin,
-                    session_id: Some(SessionId(1)),
-                    cell_id: Some(CellId(id)),
-                    summary: format!("sha256:layer-{id}"),
-                    evidence_ref: Some(format!("timeline://layer/{id}")),
-                }),
-                tombstone: None,
-            },
-            namespace_ref: Some("memory-scope:test".to_owned()),
-            repo_ref: Some("memory-repo:test".to_owned()),
-            user_ref: None,
-            created_at_ms: 1_000,
-            updated_at_ms: 1_000,
-            last_active_at_ms: 1_000,
-            ttl_expires_at_ms: None,
-            confidence_basis_points: 9_000,
-            importance_basis_points: 8_000,
-            success_count: 0,
-            fail_count: 0,
-            vector_id: None,
-            archived_at_ms: None,
-            prompt_text_persisted: false,
-            raw_payload_persisted: false,
-            remote_write_allowed: false,
-        },
+        record: rec,
         score_basis_points: 8_500,
         text_score: Some(1.0),
         vector_distance: None,
