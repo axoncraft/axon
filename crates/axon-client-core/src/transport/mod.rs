@@ -141,6 +141,13 @@ pub trait GatewayTransport: Send + Sync {
 #[derive(Debug, Default)]
 pub struct DirectHttpWsTransport;
 
+/// 网关响应体的客户端读体上限。
+///
+/// `ureq` 的 `read_to_string()` 默认只读 10 MiB，历史帧页或工作区大响应一旦
+/// 超过就直接报「读取网关响应失败」。这里显式放宽到 64 MiB：服务端单页已按
+/// 4 MiB 预算封页，该余量同时覆盖渐进升级期旧网关尚未字节封页时的单页响应。
+const MAX_GATEWAY_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
 impl DirectHttpWsTransport {
     fn map_ureq_error(error: &ureq::Error, rejected_hint: bool) -> TransportError {
         match error {
@@ -195,11 +202,15 @@ impl DirectHttpWsTransport {
         match result {
             Ok(response) => {
                 let status = response.status().as_u16();
-                let body = response.into_body().read_to_string().map_err(|error| {
-                    TransportError::BodyRead {
+                let mut response_body = response.into_body();
+                let body = response_body
+                    .with_config()
+                    .limit(MAX_GATEWAY_RESPONSE_BYTES)
+                    .lossy_utf8(true)
+                    .read_to_string()
+                    .map_err(|error| TransportError::BodyRead {
                         message: format!("读取网关响应失败：{error}"),
-                    }
-                })?;
+                    })?;
                 Ok((status, body))
             }
             Err(ureq::Error::StatusCode(status)) => Ok((status, String::new())),
@@ -573,3 +584,7 @@ pub fn active_transport() -> Arc<dyn GatewayTransport> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
+
+#[cfg(test)]
+#[path = "transport_read_tests.rs"]
+mod read_tests;

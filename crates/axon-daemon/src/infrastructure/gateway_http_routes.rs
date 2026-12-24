@@ -8,9 +8,9 @@ use super::gateway_http_events::{GatewayRoute, audit_submit_rejection, normalize
 use super::gateway_http_notifications::{NOTIFICATIONS_ITEM_PATH, NOTIFICATIONS_PATH};
 use super::gateway_http_notifications_http::{dismiss_notification, notifications_collection};
 use super::gateway_http_response::{
-    accepted, bearer, chunked_transfer, close_if_unread_body, declared_length, from_extension,
-    json_error, json_error_reason, json_ok, media_type, request_head_bytes, request_may_have_body,
-    unauthorized, unified_not_found,
+    accepted, accepts_gzip, bearer, chunked_transfer, close_if_unread_body, declared_length,
+    from_extension_negotiated, json_error, json_error_reason, json_ok, media_type,
+    request_head_bytes, request_may_have_body, unauthorized, unified_not_found,
 };
 use super::gateway_route_limits::{BodyAdmission, admit_body, body_limit};
 use super::{
@@ -517,6 +517,7 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
     };
     let method = parts.method.as_str().to_owned();
     let blocking_class = BlockingClass::of(&parts.method);
+    let accepts_gzip = accepts_gzip(&parts.headers);
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().map(str::to_owned);
     // 对端地址：反代场景取转发头，直连场景取连接的对端地址。两者都只用于审计。
@@ -536,7 +537,9 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
                 Some(&identity),
                 peer.as_deref(),
             )
-            .map_or_else(unified_not_found, from_extension)
+            .map_or_else(unified_not_found, |response| {
+                from_extension_negotiated(response, accepts_gzip)
+            })
     })
     .await
 }

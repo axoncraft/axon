@@ -17,10 +17,11 @@ use axon_domain::{
 use axon_session::{RuntimeStore, SESSION_EVENT_MISSING_ARCHIVE_TYPE};
 use std::collections::VecDeque;
 
+use super::history_compaction::HistoryPageContext;
 use super::{
     DEFAULT_GATEWAY_REPLAY_PAGE_SIZE, INTERACTION_STATUS_EVENT, MAX_LEGACY_SCAN_BYTES,
-    MAX_LEGACY_SCAN_PAGES, append_replayed_terminal_status, live_ceiling_cursor,
-    payload_with_interaction,
+    MAX_LEGACY_SCAN_PAGES, append_replayed_terminal_status, history_compaction,
+    live_ceiling_cursor, payload_with_interaction,
 };
 
 /// 派发 join 的扫描上限：一条子会话的派发行不会很多，取一页足够判断归属是否唯一。
@@ -126,6 +127,7 @@ where
     if !records.is_empty() {
         return interaction_history_page_from_records(
             store,
+            &session_id,
             interaction_id,
             records,
             limit,
@@ -216,54 +218,35 @@ where
             .and_then(|event| serde_json::to_string(&event.cursor()).ok());
         // 对未覆写流式压缩的默认实现兜底再压一次（幂等，零开销）。
         let compacted = compact_usage_updates(&tail_read.records);
-        let has_earlier = tail_read.has_earlier || compacted.len() > limit;
+        let has_earlier_window = tail_read.has_earlier || compacted.len() > limit;
         let skip = compacted.len().saturating_sub(limit);
-        let mut missing_archives = 0_usize;
-        let mut first_missing_sequence = None;
         // 被窗口截掉的前缀里若也有占位帧，同样要计数：它们虽然不返回，但「这一轮的部分
         // 过程已被回收」这一事实必须照实告知客户端，否则界面会漏掉那句说明。
-        for event in compacted.iter().take(skip) {
-            if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
-                missing_archives += 1;
-                first_missing_sequence.get_or_insert(event.sequence);
-            }
-        }
-        let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
-        for event in compacted.into_iter().skip(skip) {
-            if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
-                // 外置正文缺失已被存储层降级成占位帧：网关不把它交给客户端，但必须
-                // 留痕，否则归档根配错、权限丢失这类系统性故障只会表现为「历史莫名缺帧」。
-                missing_archives += 1;
-                first_missing_sequence.get_or_insert(event.sequence);
-                continue;
-            }
-            pending.push_back(history_event(event, interaction_id.as_str()));
-        }
-        if missing_archives > 0 {
-            axon_logger::warning(&format!(
-                "[gateway-http] session={} interaction={} 尾窗跳过 {} 条缺失外置正文的事件（首条 sequence={}）",
-                session_id.as_str(),
-                interaction_id.as_str(),
-                missing_archives,
-                first_missing_sequence.unwrap_or(0)
-            ));
-        }
-        append_replayed_terminal_status(&mut pending, store, interaction_id)?;
-        return Ok(InteractionHistoryPage {
-            events: pending.into_iter().collect(),
-            next_after,
-            // 尾窗已经取到该交互自身的最后一帧：再往后翻只会扫到别的交互，
-            // 直接判定到底，客户端据 tailCursor 接实时尾即可。
-            has_more: false,
-            has_earlier,
+        let base_missing = compacted
+            .iter()
+            .take(skip)
+            .filter(|event| event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE)
+            .count();
+        let window: Vec<&axon_session::SessionEventRecord> =
+            compacted.into_iter().skip(skip).collect();
+        let window = history_compaction::compact_superseded_tool_progress(&window);
+        let context = HistoryPageContext {
+            session_id,
+            interaction_id,
             tail_sequence,
-            // 订阅游标必须是该交互最后一帧的真实 durable 游标，与扫描路径取同一
-            // 种游标：会话上界游标不带 Host generation，网关按代际过滤时会丢弃
-            // 它，客户端随即从序号 0 整条重放，造成重复帧、乱序与用量翻倍。
+        };
+        // 订阅游标必须是该交互最后一帧的真实 durable 游标，与扫描路径取同一
+        // 种游标：会话上界游标不带 Host generation，网关按代际过滤时会丢弃
+        // 它，客户端随即从序号 0 整条重放，造成重复帧、乱序与用量翻倍。
+        return assemble_tail_history_page(
+            store,
+            &context,
+            &window,
+            base_missing,
+            has_earlier_window,
+            next_after,
             tail_cursor,
-            skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
-            unattributed_reason: None,
-        });
+        );
     }
     let dispatch_session = match dispatch_join(store, interaction)? {
         DispatchJoin::Resolved(dispatch_session) => dispatch_session,
@@ -314,6 +297,7 @@ where
 /// 把按键取到的记录组装成历史页（`has_more` 由多取的一条决定）。
 fn interaction_history_page_from_records<S>(
     store: &S,
+    session_id: &DaemonSessionId,
     interaction_id: &InteractionId,
     records: Vec<axon_session::SessionEventRecord>,
     limit: usize,
@@ -323,45 +307,30 @@ fn interaction_history_page_from_records<S>(
 where
     S: RuntimeStore,
 {
-    let has_more = records.len() > limit;
+    let has_more_scan = records.len() > limit;
     let page_slice = &records[..records.len().min(limit)];
     let compacted = compact_usage_updates(page_slice);
-    let mut missing_archives = 0_usize;
-    let mut first_missing_sequence = None;
-    let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
-    for event in compacted {
-        if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
-            missing_archives += 1;
-            first_missing_sequence.get_or_insert(event.sequence);
-            continue;
-        }
-        pending.push_back(history_event(event, interaction_id.as_str()));
-    }
-    if missing_archives > 0 {
-        axon_logger::warning(&format!(
-            "[gateway-http] session 交互页跳过 {missing_archives} 条缺失外置正文的事件（首条 sequence={}）",
-            first_missing_sequence.unwrap_or(0)
-        ));
-    }
+    let compacted = history_compaction::compact_superseded_tool_progress(&compacted);
     let next_after = page_slice
         .last()
         .map_or(after_sequence, |event| event.sequence);
-    if !has_more {
-        // 补到尾才补终态：翻页中途收口会让界面提前把这一轮判成结束。
-        append_replayed_terminal_status(&mut pending, store, interaction_id)?;
-    }
-    Ok(InteractionHistoryPage {
-        events: pending.into_iter().collect(),
-        next_after,
-        has_more,
-        has_earlier: false,
+    let tail_cursor = page_slice
+        .last()
+        .and_then(|event| serde_json::to_string(&event.cursor()).ok());
+    let context = HistoryPageContext {
+        session_id,
+        interaction_id,
         tail_sequence,
-        tail_cursor: page_slice
-            .last()
-            .and_then(|event| serde_json::to_string(&event.cursor()).ok()),
-        skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
-        unattributed_reason: None,
-    })
+    };
+    assemble_forward_history_page(
+        store,
+        &context,
+        compacted,
+        0,
+        has_more_scan,
+        next_after,
+        tail_cursor,
+    )
 }
 
 /// 整段会话读取路径：从 `after_sequence` 起读到 `tail_sequence`，不再按载荷过滤。
@@ -381,15 +350,15 @@ fn interaction_history_page_from_session<S>(
 where
     S: RuntimeStore,
 {
-    let mut pending = VecDeque::new();
+    let mut collected = VecDeque::new();
     let mut after = after_sequence.min(tail_sequence);
     let mut tail_cursor = None;
     let mut missing_archives = 0usize;
-    let mut first_missing_seq = None;
+    let mut dropped_prefix = false;
     let mut scanned_pages = 0usize;
     let mut scanned_bytes = 0usize;
     let mut budget_exhausted = false;
-    while (keep_tail || pending.len() < limit) && after < tail_sequence {
+    while (keep_tail || collected.len() < limit) && after < tail_sequence {
         if scanned_pages >= MAX_LEGACY_SCAN_PAGES || scanned_bytes >= MAX_LEGACY_SCAN_BYTES {
             // 触顶就停在已保住的尾窗上：继续读下去只会把首屏拖过客户端的超时预算，
             // 结果从「少一段历史」变成「整页打不开」。留告警供定位。
@@ -403,6 +372,7 @@ where
             break;
         }
         scanned_pages += 1;
+        let mut stop = false;
         for event in page {
             scanned_bytes = scanned_bytes.saturating_add(event.payload_json.len());
             // 游标要记在**所有**读过的事件上：客户端据它订阅实时尾，跳过的事件也必须
@@ -413,28 +383,23 @@ where
             after = event.sequence;
             if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
                 missing_archives = missing_archives.saturating_add(1);
-                first_missing_seq.get_or_insert(event.sequence);
                 continue;
             }
-            pending.push_back(history_event(&event, interaction_id.as_str()));
+            collected.push_back(event);
             if keep_tail {
                 // 保尾：从头读的路径只有丢掉最早的那些帧，才能留下可渲染的尾窗。
-                if pending.len() > limit {
-                    pending.pop_front();
+                if collected.len() > limit {
+                    collected.pop_front();
+                    dropped_prefix = true;
                 }
-            } else if pending.len() >= limit {
+            } else if collected.len() >= limit {
+                stop = true;
                 break;
             }
         }
-    }
-    if missing_archives > 0 {
-        axon_logger::warning(&format!(
-            "[gateway-http] session={} interaction={} 历史页跳过 {} 条缺失外置正文的事件（首条 sequence={}）",
-            session_id.as_str(),
-            interaction_id.as_str(),
-            missing_archives,
-            first_missing_seq.unwrap_or(0)
-        ));
+        if stop {
+            break;
+        }
     }
     if budget_exhausted {
         axon_logger::warning(&format!(
@@ -445,17 +410,164 @@ where
             scanned_bytes
         ));
     }
-    let has_more = !keep_tail && after < tail_sequence;
+    let raw: Vec<axon_session::SessionEventRecord> = collected.into_iter().collect();
+    let compacted = compact_usage_updates(&raw);
+    let compacted = history_compaction::compact_superseded_tool_progress(&compacted);
+    let context = HistoryPageContext {
+        session_id,
+        interaction_id,
+        tail_sequence,
+    };
+    if keep_tail {
+        return assemble_tail_history_page(
+            store,
+            &context,
+            &compacted,
+            missing_archives,
+            dropped_prefix || budget_exhausted,
+            after,
+            tail_cursor,
+        );
+    }
+    assemble_forward_history_page(
+        store,
+        &context,
+        compacted,
+        missing_archives,
+        after < tail_sequence,
+        after,
+        tail_cursor,
+    )
+}
+
+/// 按字节预算组装正向历史页：触达预算只保留放得下的前缀，`next_after` 停在最后
+/// 一条已下发帧的序号上，下一轮从它继续，绝不越过未下发的事件。
+fn assemble_forward_history_page<S>(
+    store: &S,
+    context: &HistoryPageContext<'_>,
+    compacted: Vec<&axon_session::SessionEventRecord>,
+    base_missing_archives: usize,
+    has_more_scan: bool,
+    untrimmed_next_after: u64,
+    untrimmed_tail_cursor: Option<String>,
+) -> Result<InteractionHistoryPage, GatewayKernelError>
+where
+    S: RuntimeStore,
+{
+    let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
+    let mut budget_used = 0_usize;
+    let mut trimmed = false;
+    let mut missing_archives = base_missing_archives;
+    let mut last_kept: Option<(u64, Option<String>)> = None;
+    for event in compacted {
+        if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
+            missing_archives += 1;
+            continue;
+        }
+        let cost = history_compaction::estimated_history_event_bytes(
+            event.event_type.len(),
+            event.payload_json.len(),
+        );
+        if !pending.is_empty() && history_compaction::would_exceed_page_budget(budget_used, cost) {
+            trimmed = true;
+            break;
+        }
+        budget_used = budget_used.saturating_add(cost);
+        let gateway = history_event(event, context.interaction_id.as_str());
+        last_kept = Some((event.sequence, gateway.cursor.clone()));
+        pending.push_back(gateway);
+    }
+    history_compaction::warn_skipped_archived(
+        context.session_id.as_str(),
+        context.interaction_id.as_str(),
+        "历史页",
+        missing_archives,
+    );
+    let has_more = has_more_scan || trimmed;
+    let (next_after, tail_cursor) = if trimmed && let Some((sequence, cursor)) = last_kept {
+        (sequence, cursor)
+    } else {
+        (untrimmed_next_after, untrimmed_tail_cursor)
+    };
     if !has_more {
         // 补到尾才补终态：翻页中途收口会让界面提前把这一轮判成结束。
-        append_replayed_terminal_status(&mut pending, store, interaction_id)?;
+        append_replayed_terminal_status(&mut pending, store, context.interaction_id)?;
     }
     Ok(InteractionHistoryPage {
         events: pending.into_iter().collect(),
-        next_after: after,
+        next_after,
         has_more,
         has_earlier: false,
-        tail_sequence,
+        tail_sequence: context.tail_sequence,
+        tail_cursor,
+        skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
+        unattributed_reason: None,
+    })
+}
+
+/// 按字节预算组装尾窗页：从头部裁剪保留尾部，裁剪发生时置 `has_earlier=true`，
+/// 客户端会按 `nextAfter` 前段补齐把丢掉的帧重新取回。
+fn assemble_tail_history_page<S>(
+    store: &S,
+    context: &HistoryPageContext<'_>,
+    compacted: &[&axon_session::SessionEventRecord],
+    base_missing_archives: usize,
+    has_earlier: bool,
+    next_after: u64,
+    tail_cursor: Option<String>,
+) -> Result<InteractionHistoryPage, GatewayKernelError>
+where
+    S: RuntimeStore,
+{
+    let mut missing_archives = base_missing_archives;
+    for event in compacted {
+        if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
+            missing_archives += 1;
+        }
+    }
+    let mut budget_used = 0_usize;
+    let mut start = compacted.len();
+    let mut has_real_event = false;
+    for index in (0..compacted.len()).rev() {
+        let event = compacted[index];
+        if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
+            start = index;
+            continue;
+        }
+        let cost = history_compaction::estimated_history_event_bytes(
+            event.event_type.len(),
+            event.payload_json.len(),
+        );
+        if has_real_event && history_compaction::would_exceed_page_budget(budget_used, cost) {
+            break;
+        }
+        budget_used = budget_used.saturating_add(cost);
+        has_real_event = true;
+        start = index;
+    }
+    let trimmed = start > 0;
+    history_compaction::warn_skipped_archived(
+        context.session_id.as_str(),
+        context.interaction_id.as_str(),
+        "尾窗",
+        missing_archives,
+    );
+    let mut pending: VecDeque<GatewayEvent> = VecDeque::new();
+    for event in compacted.iter().skip(start) {
+        if event.event_type == SESSION_EVENT_MISSING_ARCHIVE_TYPE {
+            continue;
+        }
+        pending.push_back(history_event(event, context.interaction_id.as_str()));
+    }
+    append_replayed_terminal_status(&mut pending, store, context.interaction_id)?;
+    Ok(InteractionHistoryPage {
+        events: pending.into_iter().collect(),
+        next_after,
+        // 尾窗已经取到该交互自身的最后一帧：再往后翻只会扫到别的交互，
+        // 直接判定到底，客户端据 tailCursor 接实时尾即可。
+        has_more: false,
+        has_earlier: has_earlier || trimmed,
+        tail_sequence: context.tail_sequence,
         tail_cursor,
         skipped_archived_frames: u32::try_from(missing_archives).unwrap_or(u32::MAX),
         unattributed_reason: None,

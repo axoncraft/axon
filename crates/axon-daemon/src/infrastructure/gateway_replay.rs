@@ -199,6 +199,14 @@ where
 /// 正文只写列、不在载荷里重复一遍。客户端按同一种形状解析，边界不抹平就会把「只有列」
 /// 的帧当成没有归属整批丢掉：子代理详情空白的直接原因。
 pub(super) fn payload_with_interaction(payload_json: String, interaction_id: &str) -> String {
+    // 快速路径：主流会话的帧载荷本来就带 interactionId。历史页一页上千帧，只为确认
+    // 字段存在而逐帧完整解析会把几十 MB 的 JSON 再拆一遍；先按字面量命中精确归属
+    // 值，命中即原样返回，只有缺字段或形态不同的老帧才走下面的完整解析。
+    if !interaction_id.is_empty()
+        && payload_json.contains(&format!("\"interactionId\":\"{interaction_id}\""))
+    {
+        return payload_json;
+    }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload_json) else {
         return payload_json;
     };
@@ -390,8 +398,14 @@ pub(crate) fn event_matches_interaction(
 #[path = "gateway_replay_history.rs"]
 mod history;
 
+#[path = "gateway_replay_history_compaction.rs"]
+mod history_compaction;
+
 pub use history::{InteractionHistoryPage, interaction_history_page};
 
+#[cfg(test)]
+#[path = "gateway_replay_history_compaction_tests.rs"]
+mod history_compaction_tests;
 #[cfg(test)]
 #[path = "gateway_replay_interaction_tests.rs"]
 mod interaction_tests;

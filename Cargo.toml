@@ -177,7 +177,7 @@ sha2 = "0.11"
 md-5 = "0.10"
 tempfile = "3"
 toml = "1.1.5"
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = "2"
 qrcode = { version = "0.15", default-features = false }
 socket2 = "0.6"

@@ -300,6 +300,60 @@ test('前段超过自适应页数上限时如实标记截断，开头的帧仍�
     assert.equal(read.frames[read.frames.length - 1].cursor, cursor(901), '结论必须留在末尾');
 });
 
+test('服务端按字节预算提前封页时，按实测推进步幅放大分页预算直至补齐', async () => {
+    const calls = [];
+    const tailPage = {
+        ...page([frame('wire_event', cursor(8)), frame('turn_completed', cursor(9))], 9, false, cursor(9)),
+        hasEarlier: true,
+    };
+    const fetchPage = async (interactionId, after, limit, tail) => {
+        calls.push({ after, limit, tail });
+        if (tail) return tailPage;
+        // 每页只推进 2 个原始序号（limit=4 因字节预算封页）：初始预算 ceil(8/4)=2 页不够。
+        const next = after + 2;
+        return page([frame('wire_event', cursor(next))], next, next < 8, cursor(next));
+    };
+    const reading = readInteractionFramesTailFirst('i1', 1, {
+        generation: () => 1,
+        fetchPage,
+        limit: 4,
+        onTail: () => {},
+    });
+    await reading.tail;
+    const read = await reading.full;
+
+    assert.equal(calls.filter((call) => !call.tail).length, 4, '按实测步幅补满 4 页，不因初始预算误判截断');
+    assert.equal(read.truncated, false, '补齐到尾窗起点不算截断');
+    assert.deepEqual(
+        read.frames.map((item) => item.cursor),
+        [cursor(2), cursor(4), cursor(6), cursor(8), cursor(9)],
+    );
+});
+
+test('续读游标不前进时立即停止，绝不空转循环', async () => {
+    const calls = [];
+    const tailPage = {
+        ...page([frame('wire_event', cursor(9)), frame('turn_completed', cursor(10))], 10, false, cursor(10)),
+        hasEarlier: true,
+    };
+    const fetchPage = async (interactionId, after, limit, tail) => {
+        calls.push({ after, tail });
+        if (tail) return tailPage;
+        return page([frame('wire_event', cursor(1))], 0, true, cursor(0));
+    };
+    const reading = readInteractionFramesTailFirst('i1', 1, {
+        generation: () => 1,
+        fetchPage,
+        limit: 2,
+        onTail: () => {},
+    });
+    await reading.tail;
+    const read = await reading.full;
+
+    assert.equal(calls.filter((call) => !call.tail).length, 1, '游标不前进时只读一页就收口');
+    assert.equal(read.truncated, true, '未补齐到尾窗起点必须如实标记截断');
+});
+
 test('归档回收跳过的帧让这一轮如实标记「过程不完整」', async () => {
     const archived = page(
         [frame('wire_event', cursor(90)), frame('turn_completed', cursor(91))],

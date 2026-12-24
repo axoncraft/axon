@@ -12,11 +12,14 @@ use crate::infrastructure::gateway_http_handler::GatewayHttpResponse;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
+use std::io::Write as _;
 
 /// 统一错误模型里的未授权文案。
 const UNAUTHORIZED_MESSAGE: &str = "未授权访问：缺少或无效的 API Token";
 /// 自定义路由族未命中的文案。
 const NOT_FOUND_MESSAGE: &str = "未找到指定的接口资源";
+/// 触发 gzip 压缩的最小 JSON 响应字节数：小响应压缩只有头开销。
+const GZIP_MIN_RESPONSE_BYTES: usize = 1024;
 
 /// 按状态码与已序列化的正文构造响应；状态码非法时退化为 500，不做 panic。
 fn raw(status: u16, content_type: HeaderValue, body: Vec<u8>) -> Response {
@@ -106,9 +109,68 @@ pub(super) fn accepted(receipt: &impl serde::Serialize) -> Response {
 ///
 /// 扩展处理器自带 Content-Type：非法取值退化为 JSON，而不是写出一个畸形响应。
 pub(super) fn from_extension(response: GatewayHttpResponse) -> Response {
+    from_extension_negotiated(response, false)
+}
+
+/// 把扩展处理器交出的响应搬到 axum 响应上，并按客户端协商结果压缩 JSON 正文。
+///
+/// 只压 `application/json` 且体积达到阈值的响应，二进制媒体与流式响应原样返回；
+/// 客户端未声明接受 gzip 时保持原有字节不变，旧版本客户端行为不受影响。
+pub(super) fn from_extension_negotiated(
+    response: GatewayHttpResponse,
+    accepts_gzip: bool,
+) -> Response {
     let content_type = HeaderValue::from_str(&response.content_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/json"));
+    let is_json = content_type
+        .to_str()
+        .is_ok_and(|value| value.eq_ignore_ascii_case("application/json"));
+    if accepts_gzip
+        && is_json
+        && response.body.len() >= GZIP_MIN_RESPONSE_BYTES
+        && let Ok(compressed) = gzip_bytes(&response.body)
+    {
+        let mut http = raw(response.status, content_type, compressed);
+        http.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        http.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        return http;
+    }
     raw(response.status, content_type, response.body)
+}
+
+/// 用 gzip 压缩一段响应正文；压缩失败时由调用方回退到原文。
+fn gzip_bytes(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(body.len() / 2),
+        flate2::Compression::fast(),
+    );
+    encoder.write_all(body)?;
+    encoder.finish()
+}
+
+/// 请求是否接受 gzip 响应：`Accept-Encoding` 含 `gzip` 或 `*` 且质量值不为 0。
+pub(super) fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|token| {
+            let mut parts = token.split(';');
+            let encoding = parts.next().unwrap_or("").trim();
+            if !encoding.eq_ignore_ascii_case("gzip") && encoding != "*" {
+                return false;
+            }
+            !parts.any(|param| {
+                param
+                    .trim()
+                    .strip_prefix("q=")
+                    .and_then(|value| value.parse::<f32>().ok())
+                    .is_some_and(|quality| quality <= 0.0)
+            })
+        })
 }
 
 /// 请求头里的 Bearer 凭据。
@@ -192,6 +254,8 @@ pub(super) fn request_head_bytes(method: &Method, uri: &Uri, headers: &HeaderMap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::read::GzDecoder;
+    use std::io::Read as _;
 
     #[test]
     fn gateway_errors_keep_the_compact_error_envelope() {
@@ -221,5 +285,76 @@ mod tests {
                 .expect("content type"),
             "application/json"
         );
+    }
+
+    #[test]
+    fn accept_encoding_negotiation_honors_gzip_wildcard_and_zero_quality() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip, deflate, br"),
+        );
+        assert!(accepts_gzip(&headers));
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*"));
+        assert!(accepts_gzip(&headers));
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0, deflate"),
+        );
+        assert!(!accepts_gzip(&headers), "q=0 是明确拒绝");
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        assert!(!accepts_gzip(&headers));
+    }
+
+    #[test]
+    fn negotiated_json_response_is_gzip_encoded_and_roundtrips() {
+        let body = serde_json::json!({ "text": "重复正文".repeat(512) })
+            .to_string()
+            .into_bytes();
+        let response = from_extension_negotiated(
+            GatewayHttpResponse {
+                status: 200,
+                content_type: "application/json".to_owned(),
+                body: body.clone(),
+            },
+            true,
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .expect("编码头"),
+            "gzip"
+        );
+        assert_eq!(
+            response.headers().get(header::VARY).expect("缓存协商头"),
+            "Accept-Encoding"
+        );
+        let compressed = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("测试运行时")
+            .block_on(async { axum::body::to_bytes(response.into_body(), usize::MAX).await })
+            .expect("读取响应体");
+        let mut decoded = Vec::new();
+        GzDecoder::new(compressed.as_ref())
+            .read_to_end(&mut decoded)
+            .expect("解压 gzip 响应");
+        assert_eq!(decoded, body, "gzip 往返必须逐字节还原");
+
+        let plain = from_extension_negotiated(
+            GatewayHttpResponse {
+                status: 200,
+                content_type: "application/json".to_owned(),
+                body: body.clone(),
+            },
+            false,
+        );
+        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+        let plain_bytes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("测试运行时")
+            .block_on(async { axum::body::to_bytes(plain.into_body(), usize::MAX).await })
+            .expect("读取响应体");
+        assert_eq!(plain_bytes.as_ref(), body.as_slice());
     }
 }

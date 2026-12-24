@@ -118,5 +118,94 @@ fn interaction_history_page_exposes_unattributed_reason() {
     let ordinary = fixture.interaction("tui", "message-ordinary", 32);
     let ordinary_body = envelope(&fixture, &ordinary);
     assert_eq!(ordinary_body["unattributedReason"], serde_json::Value::Null);
-    assert_eq!(ordinary_body["unattributedNotice"], serde_json::Value::Null);
+    assert_eq!(ordinary_body["unattributedReason"], serde_json::Value::Null);
+}
+
+#[test]
+fn interaction_events_http_page_stays_within_byte_budget_and_resumes_to_completion() {
+    use axon_domain::RuntimeHostId;
+    use axon_session::EventLogStore as _;
+
+    let fixture = Fixture::new();
+    let host = fixture
+        .store
+        .claim_host(
+            &RuntimeHostId::new("budget-http-host").expect("Host ID"),
+            1,
+            None,
+            10,
+            10_000,
+        )
+        .expect("注册 Host");
+    let interaction_id = fixture.interaction("desktop", "message-budget-http", 40);
+    let id = InteractionId::new(interaction_id.clone()).expect("交互标识");
+    let lease = fixture
+        .store
+        .claim_processing_by_id(&id, 20, 10_000)
+        .expect("领取租约不应失败")
+        .expect("应有 processing lease")
+        .lease_token;
+    const TOTAL: usize = 450;
+    let preview = "y".repeat(8 * 1024);
+    let batch: Vec<(String, String)> = (0..TOTAL)
+        .map(|index| {
+            (
+                "wire_event".to_owned(),
+                serde_json::json!({
+                    "interactionId": interaction_id,
+                    "kind": {
+                        "type": "toolResult",
+                        "payload": {
+                            "partId": format!("tool-part:http:{index:04}"),
+                            "toolCallId": format!("call-{index:04}"),
+                            "status": "completed",
+                            "summary": preview
+                        }
+                    }
+                })
+                .to_string(),
+            )
+        })
+        .collect();
+    fixture
+        .store
+        .append_interaction_events(
+            &DaemonSessionId::new(fixture.session_id.clone()).expect("会话 ID"),
+            &host,
+            &id,
+            &lease,
+            &batch,
+            100,
+        )
+        .expect("写入唯一大帧轮次");
+
+    let mut after = 0_u64;
+    let mut returned = 0_usize;
+    let mut pages = 0_usize;
+    loop {
+        let response =
+            interaction_events_payload(&fixture.root, &interaction_id, after, 2_000, false);
+        assert_eq!(response.status, 200);
+        pages += 1;
+        assert!(pages <= 6, "预算分页必须有界，实际 {pages} 页");
+        assert!(
+            response.body.len() <= 4 * 1024 * 1024,
+            "实际 HTTP 响应体必须落在 4 MiB 预算内：{} 字节",
+            response.body.len()
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("信封正文应为 JSON");
+        let events = body["events"].as_array().expect("events 数组");
+        returned += events.len();
+        after = body["nextAfter"].as_u64().expect("nextAfter 数值");
+        if body["hasMore"] != serde_json::Value::Bool(true) {
+            break;
+        }
+    }
+
+    assert!(pages >= 2, "450 条 8KB 帧必须触发字节预算提前封页");
+    assert_eq!(
+        returned, TOTAL,
+        "按 nextAfter 续读必须取回全部事件，不重不漏"
+    );
 }

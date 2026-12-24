@@ -339,7 +339,9 @@ export function readInteractionFramesTailFirst(
     const firstSequence = cursorSequence(tail.events[0]?.cursor ?? null);
     if (firstSequence === null) return tailRead;
 
-    const budget = replayPageBudget(firstSequence, pageSize);
+    const initialBudget = replayPageBudget(firstSequence, pageSize);
+    let pageBudget = initialBudget;
+    let pageAfter = 0;
     let head: ipc.HistoryFrame[] = [];
     let current = await fetchPage(interactionId, 0, pageSize, false);
     if (stale()) return null;
@@ -355,7 +357,18 @@ export function readInteractionFramesTailFirst(
         complete = true;
         break;
       }
-      if (!current.hasMore || pages >= budget) break;
+      const advance = current.nextAfter - pageAfter;
+      if (!current.hasMore || advance <= 0 || pages >= pageBudget) break;
+      /*
+       * 服务端按响应字节预算提前封页时，单页推进的原始序号会少于 pageSize：只按
+       * 「尾窗起点 / pageSize」估出的页数会把中段误判成截断。按实测步幅重估剩余
+       * 页数并放大预算；游标不前进或触到 REPLAY_MAX_PAGES 时照旧收口并如实标记。
+       */
+      const remaining = firstSequence - current.nextAfter;
+      const projected =
+        pages + Math.ceil(remaining / Math.max(1, Math.min(pageSize, advance)));
+      pageBudget = Math.min(REPLAY_MAX_PAGES, Math.max(initialBudget, projected));
+      pageAfter = current.nextAfter;
       current = await fetchPage(interactionId, current.nextAfter, pageSize, false);
       if (stale()) return null;
     }
