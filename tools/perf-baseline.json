@@ -1,17 +1,17 @@
 {
-  "recordedAt": "2026-12-04T17:39:01.789016+08:00",
+  "recordedAt": "2026-12-24T20:18:17.327871+08:00",
   "recordedOn": {
     "platform": "win32",
     "node": "Alex-ThinkBook"
   },
   "measurements": {
     "p1_endpoint_reads_assertion": 1,
-    "p12_file_route_hits": 0,
-    "event_append_p99_ms": 0.901,
-    "control_tx_p95_ms": 0.276,
-    "sessions_first_page_ms": 21.0,
-    "session_first_screen_ms": 45.0,
-    "inbound_session_lookup_p95_ms": 0.0158,
+    "p12_file_route_hits": 1,
+    "event_append_p99_ms": 1.547,
+    "control_tx_p95_ms": 0.489,
+    "sessions_first_page_ms": 23.0,
+    "session_first_screen_ms": 7.0,
+    "inbound_session_lookup_p95_ms": 0.0357,
     "subscription_admission_cached_us": 0.3
   },
   "manual": {
