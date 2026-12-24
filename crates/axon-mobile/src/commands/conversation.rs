@@ -14,6 +14,7 @@ use axon_client_core::conversation::session_read::{self, SessionSubagents};
 use axon_client_core::conversation::stream::SubscribeTarget;
 use axon_client_core::conversation::subagent_message::{self, SubagentMessageReceipt};
 use axon_client_core::conversation::submit;
+use axon_client_core::conversation::tool_cancel::{self, ToolCancelReceipt};
 use axon_client_core::conversation::wire::{SubmissionReceipt, UserAnswerItem};
 use tauri::State;
 
@@ -129,6 +130,20 @@ pub fn conversation_session_questions(
 pub fn conversation_interrupt(session_id: String) -> Result<InterruptReceipt, String> {
     android_tls::wait_ready();
     interrupt::interrupt_session(&session_id)
+}
+
+/// 手动终止一条正在执行的工具调用（前台 shell / 检索）。
+///
+/// # Errors
+///
+/// 网关不可达或服务端拒绝时返回中文原因。
+#[tauri::command(async)]
+pub fn conversation_cancel_tool_call(
+    session_id: String,
+    part_id: String,
+) -> Result<ToolCancelReceipt, String> {
+    android_tls::wait_ready();
+    tool_cancel::cancel_tool(&session_id, &part_id)
 }
 
 /// 请求服务端显式收口静默轮次。

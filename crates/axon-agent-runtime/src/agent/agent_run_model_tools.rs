@@ -2,7 +2,6 @@
 
 use crate::ProviderToolCall;
 use crate::SearchToolExecutionReceipt;
-use crate::SearchToolExecutionStatus;
 use crate::ShellCommandBoundedStream;
 use crate::ShellCommandExecutionReceipt;
 use crate::ShellCommandExecutionStatus;
@@ -13,12 +12,17 @@ pub use crate::agent_run_read_file_receipt::{
 };
 #[path = "agent_run_model_tool_diagnostics.rs"]
 pub(crate) mod agent_run_model_tool_diagnostics;
+#[path = "agent_run_search_receipt_metadata.rs"]
+mod agent_run_search_receipt_metadata;
 #[path = "agent_run_shell_receipt_metadata.rs"]
 mod agent_run_shell_receipt_metadata;
 use crate::GlobToolExecutionReceipt;
 use crate::GlobToolExecutionStatus;
 use crate::builtin_shell_tool::APPROX_CHARS_PER_TOKEN;
 use crate::job_runtime::{JobId, JobOutput, JobStatus};
+use agent_run_search_receipt_metadata::{
+    search_error_type, search_file_metadata, search_file_summary, search_status_name,
+};
 use agent_run_shell_receipt_metadata::{
     output_preview, shell_receipt_metadata, shell_running_summary_guidance, short_tool_name,
     stream_metadata,
@@ -38,6 +42,10 @@ pub const AGENT_RUN_TOOL_ERROR_TYPE_KILLED: &str = "killed";
 /// 执行前的准入裁决拒绝了这次任务；与 `execution_failed` 区分，
 /// 否则父代理会把「任务未被接受」误读成「执行中出错」。
 pub const AGENT_RUN_TOOL_ERROR_TYPE_REFUSED: &str = "refused";
+/// 用户手动终止单个工具调用时的稳定回执错误类型。
+///
+/// 与通用失败分开：模型据此知道是人停的，不按失败去自动重试。
+pub const AGENT_RUN_TOOL_ERROR_TYPE_CANCELLED_BY_USER: &str = "cancelled_by_user";
 /// 作业回执预览被输出预算截断时插入的省略标记。
 const JOB_OUTPUT_OMITTED_MARKER: &str =
     "\n... output omitted; full output is in the artifact ...\n";
@@ -465,6 +473,7 @@ pub fn agent_run_search_tool_receipt(
         "query": receipt.query,
         "root": receipt.root,
         "incomplete": receipt.incomplete,
+        "cancelled": receipt.cancelled,
         "page": {
             "fileOffset": receipt.file_offset,
             "nextFileOffset": receipt.next_file_offset,
@@ -619,20 +628,6 @@ fn glob_status_name(status: GlobToolExecutionStatus) -> &'static str {
     }
 }
 
-fn search_error_type(status: SearchToolExecutionStatus) -> Option<&'static str> {
-    match status {
-        SearchToolExecutionStatus::Completed => None,
-        SearchToolExecutionStatus::Blocked => Some("blocked"),
-    }
-}
-
-fn search_status_name(status: SearchToolExecutionStatus) -> &'static str {
-    match status {
-        SearchToolExecutionStatus::Completed => "completed",
-        SearchToolExecutionStatus::Blocked => "blocked",
-    }
-}
-
 fn subagent_error_type(status: SubagentToolExecutionStatus) -> Option<&'static str> {
     match status {
         SubagentToolExecutionStatus::Completed => None,
@@ -662,37 +657,4 @@ fn shell_status_name(status: ShellCommandExecutionStatus) -> &'static str {
         ShellCommandExecutionStatus::Failed => "failed",
         ShellCommandExecutionStatus::Blocked => "blocked",
     }
-}
-
-fn search_file_metadata(file: &crate::SearchToolFile) -> serde_json::Value {
-    serde_json::json!({
-        "path": file.path,
-        "matchedLineCount": file.matched_line_count,
-        "matchesTruncated": file.matches_truncated,
-        "hashlineTag": file.hashline_tag,
-        "lines": file.lines.iter().map(|line| serde_json::json!({
-            "lineNumber": line.line_number,
-            "isMatch": line.is_match,
-            "matchSpans": line.match_spans,
-            "text": line.text,
-            "textTruncated": line.truncated,
-        })).collect::<Vec<_>>(),
-    })
-}
-
-fn search_file_summary(file: &crate::SearchToolFile) -> String {
-    let tag = file.hashline_tag.as_deref().unwrap_or("none");
-    let lines = file
-        .lines
-        .iter()
-        .map(|line| {
-            let marker = if line.is_match { ":" } else { "-" };
-            format!("{}{}{} {}", line.line_number, marker, tag, line.text)
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "{} matches={} truncated={} hashline={}\n{}",
-        file.path, file.matched_line_count, file.matches_truncated, tag, lines
-    )
 }

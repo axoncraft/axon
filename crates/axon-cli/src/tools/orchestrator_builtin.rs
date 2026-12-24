@@ -18,7 +18,8 @@ use crate::run_commands::{AgentMemorySearchInput, AgentMemoryWriteInput};
 
 use super::{
     ToolOrchestratorContext, ToolReceipt, completed_tool_receipt, failed_tool_input_receipt,
-    failed_tool_receipt, failed_tool_receipt_from_axon_error, now_ms, tool_receipt_from_runtime,
+    failed_tool_receipt, failed_tool_receipt_from_axon_error, mark_tool_cancelled_by_user, now_ms,
+    tool_receipt_from_runtime,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +105,15 @@ pub(super) fn execute_search(
             Err(message) => return failed_tool_input_receipt(tool_call, message),
         };
     input.snapshot_session = Some(context.workspace_files.clone());
+    input.cancel_token = context.search_cancel_token();
     match SearchToolRuntime.execute(input) {
         Ok(receipt) => {
-            tool_receipt_from_runtime(agent_run_search_tool_receipt(tool_call, &receipt))
+            let mut tool_receipt =
+                tool_receipt_from_runtime(agent_run_search_tool_receipt(tool_call, &receipt));
+            if context.tool_cancelled_by_user() {
+                mark_tool_cancelled_by_user(&mut tool_receipt, "本次检索");
+            }
+            tool_receipt
         }
         Err(error) => failed_tool_receipt_from_axon_error(tool_call, error),
     }

@@ -376,6 +376,49 @@ fn job_stop_target_parses_session_and_job() {
 }
 
 #[test]
+fn tool_cancel_target_decodes_part_id_into_one_path_segment() {
+    assert_eq!(
+        session_tool_cancel_target(
+            "sessions/session-session-abc/tool-calls/tool-part%3Astream%3A7%3A0%3Acall-1/cancel"
+        ),
+        Some((
+            "session-session-abc".to_string(),
+            "tool-part:stream:7:0:call-1".to_string()
+        ))
+    );
+    assert_eq!(
+        session_tool_cancel_target("sessions/session-session-abc/tool-calls/call-1"),
+        None
+    );
+    assert_eq!(
+        session_tool_cancel_target("sessions//tool-calls/call-1/cancel"),
+        None
+    );
+    assert_eq!(
+        session_tool_cancel_target("sessions/session-session-abc/tool-calls/%ZZ/cancel"),
+        None
+    );
+}
+
+#[test]
+fn tool_cancel_route_reports_false_without_an_active_call() {
+    let adapter = WorkbenchHttpAdapter::from_root(axon_test_support::test_temp_root());
+    let response = adapter
+        .handle_request(
+            "POST",
+            "/api/v1/sessions/session-session-idle/tool-calls/tool-part%3A1/cancel",
+            None,
+            b"{}",
+        )
+        .expect("工作台必须接管单工具终止路由");
+    assert_eq!(response.status, 200);
+    let payload: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("响应是 JSON 对象");
+    assert_eq!(payload["cancelled"], serde_json::json!(false));
+    assert_eq!(payload["partId"], serde_json::json!("tool-part:1"));
+}
+
+#[test]
 fn ownership_accepts_session_identity_and_its_run_session() {
     assert!(owner_matches_session(
         "session-session-a",

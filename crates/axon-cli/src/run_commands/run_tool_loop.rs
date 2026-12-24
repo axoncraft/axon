@@ -9,6 +9,7 @@ use std::{
 use axon_agent_runtime::{ProviderToolCall, agent_run_failed_tool_receipt};
 use axon_domain::{CellId, ToolConcurrencyPolicy};
 
+use super::run_tool_loop_cancel::{cancelled_tool_before_start, context_with_tool_cancel};
 use super::{
     RunRequest,
     run_capacity::CapacitySnapshot,
@@ -80,6 +81,7 @@ pub(super) fn execute_supported_tool_calls_for_turn(
             Arc::new(move || token.is_cancelled()) as crate::tool_orchestrator::ToolCancelToken
         }),
         run_cancel_token: request.cancel_token.clone(),
+        active_tool_cancel: None,
         model_profile_id: request.model_profile_id,
         supports_vision: request.model.supports_vision,
         permission_snapshot_id: request.permission_snapshot_id,
@@ -176,12 +178,16 @@ fn execute_supported_tool_call(
         move |event| sink.tool_runtime_event(event)
     });
     let write_coordinator = workspace_write_coordinator(&context.cwd);
+    let scoped_context = context_with_tool_cancel(context, execution_request);
     let mut receipt = write_coordinator.execute(scope, || {
         if run_cancelled(request) || context.is_cancelled() {
             return cancelled_tool_receipt(tool_call);
         }
+        if let Some(receipt) = cancelled_tool_before_start(tool_call, &scoped_context) {
+            return receipt;
+        }
         execute_tool_call_with_cache(
-            context,
+            &scoped_context,
             execution_request,
             observer.as_mut().map(|observer| observer as &mut _),
         )
@@ -528,11 +534,15 @@ fn execute_pooled_tool(
     let mut observer = move |event: ToolRuntimeEvent| {
         let _ = event_tx.send(ParallelToolProgress::RuntimeEvent(event));
     };
+    let scoped_context = context_with_tool_cancel(context, execution_request);
     let mut receipt = write_coordinator.execute(&scope, || {
         if is_run_cancelled(context) || context.is_cancelled() {
             return cancelled_tool_receipt(tool_call);
         }
-        execute_tool_call_with_cache(context, execution_request, Some(&mut observer))
+        if let Some(receipt) = cancelled_tool_before_start(tool_call, &scoped_context) {
+            return receipt;
+        }
+        execute_tool_call_with_cache(&scoped_context, execution_request, Some(&mut observer))
     });
     attach_tool_call_id(&mut receipt, execution_request);
     // 工具已返回时保留真实回执：它可能已经写盘，替换成"已取消"会让模型重复执行。

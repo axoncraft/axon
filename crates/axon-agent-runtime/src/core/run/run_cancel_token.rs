@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{
     Arc, Condvar, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -9,20 +10,32 @@ use tokio::sync::Notify;
 #[derive(Debug)]
 struct CancellationState {
     cancelled: AtomicBool,
+    /// 该取消是否来自用户对某个工具调用的手动终止。
+    ///
+    /// 与整轮中断、租约丢失和停机传播分开：只有「停止单个工具」会置位，
+    /// 编排层据此把工具回执标成「用户已手动终止」。
+    user_cancelled: AtomicBool,
     changed: Condvar,
     wait_lock: Mutex<()>,
     notify: Notify,
     children: Mutex<Vec<Weak<CancellationState>>>,
+    /// 工具调用标识 → 可单独取消的子令牌。
+    ///
+    /// 保存弱引用：令牌随工具执行或前台 shell 会话释放后自动失效，不需要
+    /// 额外注销，也不会把已经结束的调用留成可被再次取消的僵尸。
+    tools: Mutex<HashMap<String, Weak<CancellationState>>>,
 }
 
 impl CancellationState {
     fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            user_cancelled: AtomicBool::new(false),
             changed: Condvar::new(),
             wait_lock: Mutex::new(()),
             notify: Notify::new(),
             children: Mutex::new(Vec::new()),
+            tools: Mutex::new(HashMap::new()),
         }
     }
 
@@ -30,6 +43,20 @@ impl CancellationState {
         if self.cancelled.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.wake();
+    }
+
+    /// 用户手动终止单个工具调用：记下来源后按普通取消唤醒等待方。
+    fn cancel_by_user(&self) -> bool {
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.user_cancelled.store(true, Ordering::SeqCst);
+        self.wake();
+        true
+    }
+
+    fn wake(&self) {
         self.changed.notify_all();
         self.notify.notify_waiters();
         let children = {
@@ -86,6 +113,47 @@ impl RunCancelToken {
         let child = Self::default();
         self.state.register_child(&child.state);
         child
+    }
+
+    /// 为一次工具调用创建可单独终止的子令牌。
+    ///
+    /// 子令牌继承父令牌取消（整轮中断仍会波及它），但反向隔离：取消子令牌
+    /// 不影响父令牌与同轮其它工具调用。登记用弱引用，令牌的强引用全部释放后
+    /// 自动不可再命中。
+    #[must_use]
+    pub fn tool_token(&self, key: &str) -> Self {
+        let child = Self::default();
+        self.state.register_child(&child.state);
+        let mut tools = self
+            .state
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tools.retain(|_, token| token.strong_count() > 0);
+        tools.insert(key.to_owned(), Arc::downgrade(&child.state));
+        child
+    }
+
+    /// 手动终止某个工具调用的子令牌；命中并受理返回 true。
+    ///
+    /// 只影响该 key 对应的子令牌，不波及本轮其它工具。已结束或已经取消的
+    /// 调用返回 false，调用方据此如实回报，不假装停成功。
+    pub fn cancel_tool(&self, key: &str) -> bool {
+        let child = {
+            let mut tools = self
+                .state
+                .tools
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tools.remove(key).and_then(|token| token.upgrade())
+        };
+        child.is_some_and(|state| state.cancel_by_user())
+    }
+
+    /// 这次取消是否由用户手动终止工具调用触发。
+    #[must_use]
+    pub fn is_cancelled_by_user(&self) -> bool {
+        self.state.user_cancelled.load(Ordering::SeqCst)
     }
 
     /// 触发取消并唤醒所有等待者。
@@ -189,5 +257,46 @@ mod tests {
         });
 
         assert!(waiter.is_ok());
+    }
+
+    #[test]
+    fn tool_cancel_isolated_to_one_call_and_marked_user_requested() {
+        let turn = RunCancelToken::default();
+        let shell = turn.tool_token("tool-part:turn:1");
+        let search = turn.tool_token("tool-part:turn:2");
+
+        assert!(turn.cancel_tool("tool-part:turn:1"));
+        assert!(shell.is_cancelled());
+        assert!(shell.is_cancelled_by_user());
+        assert!(!turn.is_cancelled());
+        assert!(!turn.is_cancelled_by_user());
+        assert!(!search.is_cancelled());
+        assert!(!search.is_cancelled_by_user());
+
+        // 同一调用只能受理一次；第二次点击如实回报 false。
+        assert!(!turn.cancel_tool("tool-part:turn:1"));
+        assert!(turn.cancel_tool("tool-part:turn:2"));
+    }
+
+    #[test]
+    fn turn_cancel_still_propagates_to_tool_tokens_without_user_mark() {
+        let turn = RunCancelToken::default();
+        let shell = turn.tool_token("tool-part:turn:1");
+
+        turn.cancel();
+
+        assert!(shell.is_cancelled());
+        assert!(!shell.is_cancelled_by_user());
+        // 已被整轮取消波及的调用不再接受手动终止。
+        assert!(!turn.cancel_tool("tool-part:turn:1"));
+    }
+
+    #[test]
+    fn finished_tool_token_is_no_longer_cancellable() {
+        let turn = RunCancelToken::default();
+        {
+            let _finished = turn.tool_token("tool-part:turn:1");
+        }
+        assert!(!turn.cancel_tool("tool-part:turn:1"));
     }
 }

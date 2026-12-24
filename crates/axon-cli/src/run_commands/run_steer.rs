@@ -640,6 +640,30 @@ impl ActivePrimaryTurnRegistry {
         Ok(Some(turn.interaction_id))
     }
 
+    /// 用户手动终止某条工具调用（前台 shell / 检索）：只置位该工具的子令牌，
+    /// 本轮与同轮其它工具不受影响；受理后投运行时注记让模型知道是人停的。
+    /// 没有活跃轮次或该调用已结束时返回 false。
+    pub(crate) fn cancel_tool(&self, affinity_key: &str, part_id: &str) -> bool {
+        let Some(turn) = self.registered_turn(affinity_key) else {
+            return false;
+        };
+        if !turn.cancel_token.cancel_tool(part_id) {
+            return false;
+        }
+        let note = "用户手动终止了一个正在执行的工具调用（前台 shell 命令或检索）。被终止的调用不会正常完成；不要自动重试，先向用户说明已停止，并等待用户下一步指示。";
+        let _ = turn.inbox.try_send_input(
+            AgentTurnSteerInput {
+                message: AgentModelMessage::runtime_note(
+                    AgentRuntimeNoteKind::ToolCancelledByUser,
+                    note,
+                ),
+                quoted_message: None,
+            },
+            None,
+        );
+        true
+    }
+
     fn registered_turn(&self, affinity_key: &str) -> Option<RegisteredPrimaryTurn> {
         self.entries
             .lock()

@@ -31,6 +31,8 @@ export interface CodeBlockProps {
   /** 这一段的围栏还没闭合（流式输出中）：先按等宽纯文本渲染，闭合后再高亮。 */
   streaming?: boolean;
   title?: string;
+  /** 标题栏复制按钮前的可选操作（例如运行中工具的终止入口）。 */
+  action?: React.ReactNode;
 }
 
 function isDiagram(language: string | null | undefined): boolean {
@@ -81,6 +83,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
   title,
   /** 这一段正文还在流式输出且围栏未闭合：先按等宽纯文本渲染。 */
   streaming = false,
+  action,
 }) => {
   const [diagramError, setDiagramError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
@@ -151,6 +154,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
         >
           {diagramError === null ? headerText : `${headerText}（图形渲染失败，显示原始定义）`}
         </span>
+        {action}
         <button
           type="button"
           aria-label={copyFailed ? '复制代码失败' : copied ? '已复制代码' : '复制代码'}

@@ -8,7 +8,9 @@ export const ToolContent: React.FC<{
   value: string;
   shell?: boolean;
   language?: string;
-}> = ({ title, value, shell = false, language }) => {
+  /** 第一段标题栏里附带的操作（贴在复制按钮旁）。 */
+  action?: React.ReactNode;
+}> = ({ title, value, shell = false, language, action }) => {
   const formatted = formatToolContent(value);
   const command = shell ? shellCommand(value) : null;
   return (
@@ -18,6 +20,7 @@ export const ToolContent: React.FC<{
         code={formatted.code}
         language={formatted.language ?? language ?? (shell ? 'shell' : null)}
         compact
+        action={action}
       />
       {command !== null && (
         <CodeBlock title="命令" code={command} language="shell" compact />

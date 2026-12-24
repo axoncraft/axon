@@ -3,7 +3,9 @@
 //! call_id 与 success 由强类型消息承载；本模块只负责有界 output 正文，
 //! 并把缺字段和重试提示合并到同一条失败工具结果中。
 
-use crate::AGENT_RUN_TOOL_ERROR_TYPE_MCP_UNAVAILABLE;
+use crate::{
+    AGENT_RUN_TOOL_ERROR_TYPE_CANCELLED_BY_USER, AGENT_RUN_TOOL_ERROR_TYPE_MCP_UNAVAILABLE,
+};
 
 use super::{AgentRunToolResultReceipt, agent_run_tool_receipt_completed_from_facts};
 
@@ -70,6 +72,7 @@ const TOOL_OUTPUT_TRUNCATION_MARKER: &str = "tool output truncated";
 const TOOL_OUTPUT_TRUNCATION_SEPARATOR: &str = "\n... tool output truncated ...\n";
 const TOOL_FEEDBACK_RETRY_HINT: &str = "Use canonical tool names; before retrying, include every missing required field and change failed arguments.";
 const MCP_UNAVAILABLE_RETRY_HINT: &str = "Continue with built-in tools or another healthy MCP server. Retry the unavailable MCP only after its configuration, arguments, or health has changed.";
+const USER_CANCELLED_RETRY_HINT: &str = "该工具调用已由用户手动终止（cancelledByUser=true）；不要自动重试，先向用户说明已停止并等待用户下一步指示。";
 const TOOL_OUTPUT_ARCHIVE_PATH_METADATA_KEY: &str = "archivePath";
 const TOOL_OUTPUT_ARCHIVE_READ_PATH_FIELD: &str = "readPath";
 const TOOL_OUTPUT_ARCHIVE_READ_HINT: &str = "输出已截断；如需查看完整输出，请调用 builtin.read_file，并使用 output_ref.readPath 配合 offset/limit 分页读取。";
@@ -244,12 +247,11 @@ fn tool_feedback(receipt: &AgentRunToolResultReceipt) -> Option<serde_json::Valu
         return None;
     }
 
-    let retry_hint =
-        if receipt.error_type.as_deref() == Some(AGENT_RUN_TOOL_ERROR_TYPE_MCP_UNAVAILABLE) {
-            MCP_UNAVAILABLE_RETRY_HINT
-        } else {
-            TOOL_FEEDBACK_RETRY_HINT
-        };
+    let retry_hint = match receipt.error_type.as_deref() {
+        Some(AGENT_RUN_TOOL_ERROR_TYPE_MCP_UNAVAILABLE) => MCP_UNAVAILABLE_RETRY_HINT,
+        Some(AGENT_RUN_TOOL_ERROR_TYPE_CANCELLED_BY_USER) => USER_CANCELLED_RETRY_HINT,
+        _ => TOOL_FEEDBACK_RETRY_HINT,
+    };
     Some(serde_json::json!({
         "missing_fields": missing_fields(receipt),
         "retry_hint": retry_hint,

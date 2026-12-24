@@ -123,10 +123,10 @@ use connection::keys::{
 };
 use conversation::{
     attachment_media_url, attachment_pick, attachment_preview, attachment_stage,
-    conversation_answer_question, conversation_context_snapshot, conversation_history,
-    conversation_history_events, conversation_interrupt, conversation_job_output,
-    conversation_send_subagent_message, conversation_session_jobs, conversation_session_live,
-    conversation_session_questions, conversation_session_subagents,
+    conversation_answer_question, conversation_cancel_tool_call, conversation_context_snapshot,
+    conversation_history, conversation_history_events, conversation_interrupt,
+    conversation_job_output, conversation_send_subagent_message, conversation_session_jobs,
+    conversation_session_live, conversation_session_questions, conversation_session_subagents,
     conversation_set_active_session, conversation_settle_silent_turn, conversation_stop_job,
     conversation_submit, conversation_unsubscribe, conversation_watch,
     conversation_watch_notifications, conversation_watch_turns,
@@ -509,6 +509,7 @@ pub fn run() {
             conversation_watch_turns,
             conversation_unsubscribe,
             conversation_interrupt,
+            conversation_cancel_tool_call,
             conversation_settle_silent_turn,
             conversation_context_snapshot,
             conversation_session_live,

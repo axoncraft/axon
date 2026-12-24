@@ -606,6 +606,10 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             conversation::interrupt::interrupt_session(&as_str("sessionId")?)?,
         )
         .map_err(stringify)?),
+        "conversation_cancel_tool_call" => Ok(serde_json::to_value(
+            conversation::tool_cancel::cancel_tool(&as_str("sessionId")?, &as_str("partId")?)?,
+        )
+        .map_err(stringify)?),
         "conversation_stop_job" => Ok(serde_json::to_value(conversation::job_stop::stop_job(
             &as_str("sessionId")?,
             &as_str("jobId")?,

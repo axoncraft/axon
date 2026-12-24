@@ -40,6 +40,8 @@ pub mod stream_batch;
 pub mod subagent_message;
 /// 交互事件提交。
 pub mod submit;
+/// 用户手动终止单条工具调用（前台 shell / 检索）。
+pub mod tool_cancel;
 /// 网关协议载荷与常量。
 pub mod wire;
 
@@ -57,4 +59,5 @@ pub use session_read::SessionSubagents;
 pub use stream::{ConversationStream, SubscribeTarget};
 pub use stream_batch::{StreamBatcher, StreamEventBatch};
 pub use subagent_message::SubagentMessageReceipt;
+pub use tool_cancel::ToolCancelReceipt;
 pub use wire::SubmissionReceipt;

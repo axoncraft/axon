@@ -40,11 +40,19 @@ import { PlanCard } from './PlanCard';
 import { QuestionCellBlock } from './QuestionCellBlock';
 import { SummaryBlock } from './SummaryBlock';
 import { ToolContent } from './ToolContent';
+import { ToolCancelButton } from './ToolCancelButton';
 import { JobOutputTail } from './JobOutputTail';
 import { NotesBody } from './NotesBody';
 import { jobOutputJobId } from './jobFolding';
 import { UserText } from './UserText';
-import { extractFilePath, notesRowContent, toolFailed, toolLabel, toolRowTitle } from './toolPresentation';
+import {
+  extractFilePath,
+  notesRowContent,
+  toolFailed,
+  toolLabel,
+  toolRowTitle,
+  toolUserCancelable,
+} from './toolPresentation';
 
 /*
  * 时间线单元的呈现。
@@ -356,6 +364,22 @@ const ToolBlock: React.FC<{
     .filter((value): value is string => value !== null && value.length > 0)
     .join(' · ');
   /*
+   * 运行中的前台 shell 与检索可在展开卡片右上角手动终止：只停这一条调用，
+   * 不中断整轮。按钮只在真的在跑且会话身份可用时出现。
+   */
+  const cancelable =
+    running &&
+    actions !== null &&
+    actions.sessionId !== null &&
+    toolUserCancelable(cell.toolKind, cell.toolName, cell.arguments);
+  const cancelAction = cancelable ? (
+    <ToolCancelButton
+      sessionId={actions.sessionId}
+      partId={cell.id}
+      subject={label === '检索' ? '检索' : '命令'}
+    />
+  ) : undefined;
+  /*
    * 并过读取的行只报次数与合计耗时：被丢掉的那几条读的是同一个作业，单报其中一条
    * 既不代表全部也不代表最新。只有一次时照旧报退出码与耗时。
    */
@@ -411,7 +435,7 @@ const ToolBlock: React.FC<{
         <DisclosureBody>
           {cell.toolKind !== 'notes' && (cell.arguments.length > 0 || cell.command.length > 0) && (
             <ToolContent title="输入" value={cell.arguments || cell.command}
-              shell={label === '执行'} />
+              shell={label === '执行'} action={cancelAction} />
           )}
           {cell.toolKind !== 'notes' && cell.summary.length > 0 && cell.summary !== cell.output && (
             <ToolContent title="摘要" value={cell.summary} />

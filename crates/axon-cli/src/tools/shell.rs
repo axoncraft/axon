@@ -16,7 +16,8 @@ use std::sync::{Mutex, OnceLock};
 use crate::tool_orchestrator::{
     ToolExecutionRequest, ToolOrchestratorContext, ToolOutputChunk, ToolOutputStream, ToolReceipt,
     ToolRuntimeEvent, ToolRuntimeObserver, blocked_tool_receipt, failed_tool_input_receipt,
-    failed_tool_receipt, failed_tool_receipt_from_axon_error, tool_receipt_from_runtime,
+    failed_tool_receipt, failed_tool_receipt_from_axon_error, mark_tool_cancelled_by_user,
+    tool_receipt_from_runtime,
 };
 use crate::tool_orchestrator_hashline::execute_apply_patch_strategy;
 
@@ -123,10 +124,18 @@ fn execute_shell_args(
         },
         observer.as_mut().map(|observer| observer as &mut _),
     ) {
-        Ok(receipt) => match project_shell_receipt(tool_call, context, &receipt) {
-            Ok(receipt) => receipt,
-            Err(message) => blocked_tool_receipt(tool_call, message),
-        },
+        Ok(receipt) => {
+            let user_cancelled = context.tool_cancelled_by_user();
+            match project_shell_receipt(tool_call, context, &receipt) {
+                Ok(mut tool_receipt) => {
+                    if user_cancelled {
+                        mark_tool_cancelled_by_user(&mut tool_receipt, "该命令");
+                    }
+                    tool_receipt
+                }
+                Err(message) => blocked_tool_receipt(tool_call, message),
+            }
+        }
         Err(error) => failed_tool_receipt_from_axon_error(tool_call, error),
     }
 }
@@ -151,7 +160,7 @@ fn execute_shell_background(
         max_output_tokens: args.max_output_tokens,
         remote_requested: false,
         tee_root: shell_tee_root(context),
-        cancel_token: context.shell_cancel_token(),
+        cancel_token: context.turn_shell_cancel_token(),
         write_paths: Vec::new(),
     }) {
         Ok(job_id) => {

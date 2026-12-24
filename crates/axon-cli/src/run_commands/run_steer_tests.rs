@@ -266,6 +266,38 @@ fn cloned_inbox_does_not_extend_or_close_active_lifecycle() {
 }
 
 #[test]
+fn cancel_tool_stops_only_that_call_and_notes_the_turn() {
+    let registry = ActivePrimaryTurnRegistry::default();
+    let key = ActivePrimaryTurnRegistry::affinity_key("session-tool-cancel");
+    let bridge = RunSteerBridge::default();
+    let inbox = bridge.open();
+    let turn_token = RunCancelToken::default();
+    let shell = turn_token.tool_token("tool-part:1");
+    let search = turn_token.tool_token("tool-part:2");
+    let registration = registry
+        .register(
+            &key,
+            InteractionId::new("interaction-turn-tool-cancel").expect("Interaction ID"),
+            inbox.clone(),
+            turn_token.clone(),
+        )
+        .expect("注册活跃主 turn");
+
+    assert!(registry.cancel_tool(&key, "tool-part:1"));
+    assert!(shell.is_cancelled());
+    assert!(shell.is_cancelled_by_user());
+    assert!(!search.is_cancelled());
+    assert!(!turn_token.is_cancelled());
+    assert!(!registry.cancel_tool(&key, "tool-part:1"));
+
+    let inputs = inbox.drain();
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].message.content.contains("tool-cancelled-by-user"));
+    assert!(inputs[0].message.content.contains("用户手动终止"));
+    drop(registration);
+}
+
+#[test]
 fn capacity_overflow_is_rejected_and_drain_releases_budget() {
     let bridge = RunSteerBridge::default();
     let inbox = bridge.open();

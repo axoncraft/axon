@@ -641,6 +641,8 @@ export interface JobStopReceipt {
   reason?: string | null;
 }
 
+export type { ToolCancelReceipt } from './toolCancelTypes';
+
 /** 向子代理投递用户消息的回执。 */
 export interface SubagentMessageReceipt {
   sessionId: string;
@@ -677,10 +679,7 @@ export interface StagedAttachment {
   bytes: number;
 }
 
-/*
- * 用量统计的传输模型单独成篇（`usageTypes.ts`）：领域模型按块拆分，
- * 单文件才守得住行数硬限。这里整体转出去，调用方仍旧只从 `types` 取模型。
- */
+/* 用量统计的传输模型单独成篇（`usageTypes.ts`），整体转出，调用方仍从 `types` 取模型。 */
 export type * from './usageTypes';
 
 /*

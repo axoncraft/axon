@@ -34,6 +34,8 @@ pub const SEARCH_TOOL_REASON_INCOMPLETE: &str = "search_tool:incomplete";
 pub const SEARCH_TOOL_REASON_SYMLINK_SKIPPED: &str = "search_tool:symlink_skipped";
 /// search tool 拒绝扫描根外符号链接原因。
 pub const SEARCH_TOOL_REASON_ROOT_ESCAPE_SKIPPED: &str = "search_tool:root_escape_skipped";
+/// search tool 被用户手动终止原因。
+pub const SEARCH_TOOL_REASON_CANCELLED: &str = "search_tool:cancelled";
 
 const SEARCH_TOOL_QUERY_EMPTY_ERROR: &str = "search query 不能为空";
 const SEARCH_TOOL_ROOT_ERROR: &str = "search root 不可访问";
@@ -93,6 +95,8 @@ pub enum SearchToolExecutionStatus {
     Completed,
     /// 被边界阻断。
     Blocked,
+    /// 被取消令牌提前终止（含用户手动终止）。
+    Cancelled,
 }
 
 /// 单行文本进入结果集时的截断上限。
@@ -160,6 +164,8 @@ pub struct SearchToolExecutionReceipt {
     pub unreadable_paths: Vec<String>,
     /// 是否因取消或遍历错误只得到部分结果。
     pub incomplete: bool,
+    /// 是否因取消令牌提前终止（含用户手动终止）。
+    pub cancelled: bool,
     /// 当前页摘要 hash。
     pub result_sha256: String,
     /// 是否允许远控触发。
@@ -208,13 +214,18 @@ impl SearchToolRuntime {
         let bounded = summary.next_file_offset.is_some()
             || summary.files.iter().any(|file| file.matches_truncated);
         Ok(SearchToolExecutionReceipt {
-            status: SearchToolExecutionStatus::Completed,
+            status: if summary.cancelled {
+                SearchToolExecutionStatus::Cancelled
+            } else {
+                SearchToolExecutionStatus::Completed
+            },
             query: input.query,
             root: root.display().to_string(),
             result_sha256: files_sha256(&summary.files),
             reasons: build_reasons(
                 bounded,
                 summary.incomplete,
+                summary.cancelled,
                 summary.symlinks_skipped,
                 summary.root_escapes_skipped,
             ),
@@ -226,6 +237,7 @@ impl SearchToolRuntime {
             binary_paths: summary.binary_paths,
             unreadable_paths: summary.unreadable_paths,
             incomplete: summary.incomplete,
+            cancelled: summary.cancelled,
             remote_trigger_allowed: false,
             direct_shell_execution_performed: false,
             filesystem_write_performed: false,
@@ -340,6 +352,7 @@ pub(crate) fn search_tool_definition() -> ToolDefinition {
 fn build_reasons(
     bounded: bool,
     incomplete: bool,
+    cancelled: bool,
     symlinks_skipped: usize,
     root_escapes_skipped: usize,
 ) -> Vec<String> {
@@ -353,6 +366,9 @@ fn build_reasons(
     }
     if incomplete {
         reasons.push(SEARCH_TOOL_REASON_INCOMPLETE.to_owned());
+    }
+    if cancelled {
+        reasons.push(SEARCH_TOOL_REASON_CANCELLED.to_owned());
     }
     if symlinks_skipped > 0 {
         reasons.push(SEARCH_TOOL_REASON_SYMLINK_SKIPPED.to_owned());
@@ -376,6 +392,7 @@ fn blocked_receipt(input: SearchToolExecutionInput) -> SearchToolExecutionReceip
         binary_paths: Vec::new(),
         unreadable_paths: Vec::new(),
         incomplete: false,
+        cancelled: false,
         result_sha256: files_sha256(&[]),
         remote_trigger_allowed: false,
         direct_shell_execution_performed: false,
@@ -459,6 +476,26 @@ mod tests {
             session.lookup(&canonical, file.hashline_tag.as_deref().unwrap()),
             crate::WorkspaceFileSnapshotLookup::Found(_)
         ));
+    }
+
+    #[test]
+    fn cancelled_search_reports_cancelled_status_and_reason() {
+        let root = axon_test_support::test_temp_dir();
+        fs::write(root.path().join("a.rs"), "axon\n").unwrap();
+        let mut input = search_input(root.path(), "axon");
+        input.cancel_token = Some(Arc::new(|| true));
+
+        let receipt = SearchToolRuntime.execute(input).unwrap();
+
+        assert_eq!(receipt.status, SearchToolExecutionStatus::Cancelled);
+        assert!(receipt.cancelled);
+        assert!(receipt.incomplete);
+        assert!(
+            receipt
+                .reasons
+                .iter()
+                .any(|reason| reason == SEARCH_TOOL_REASON_CANCELLED)
+        );
     }
 
     #[test]

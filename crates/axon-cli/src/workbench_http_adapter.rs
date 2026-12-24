@@ -25,7 +25,7 @@ use crate::run_commands::run_steer::{ActivePrimaryTurnRegistry, SubagentSendOutc
 /// daemon 网关上的扩展路由前缀。
 pub const WORKBENCH_PATH_PREFIX: &str = "/api/v1";
 /// 协议版本；新增路由或改动字段语义时必须递增，供客户端协商。
-pub const WORKBENCH_PROTOCOL_VERSION: u32 = 8;
+pub const WORKBENCH_PROTOCOL_VERSION: u32 = 9;
 /// 单次车道 Interaction 回放查询的默认条数上限。
 const DEFAULT_SESSION_INTERACTION_LIMIT: u32 = 200;
 /// 单次车道 Interaction 回放查询的条数硬上限。
@@ -53,7 +53,7 @@ use workbench_http_targets::{
     interaction_events_target, query_param, session_interactions_target, session_interrupt_target,
     session_job_output_target, session_job_stop_target, session_jobs_target,
     session_question_answer_target, session_questions_target, session_subagent_message_target,
-    session_subagents_target,
+    session_subagents_target, session_tool_cancel_target,
 };
 
 #[path = "workbench_http_subagents.rs"]
@@ -259,6 +259,34 @@ impl WorkbenchHttpAdapter {
         }))
     }
 
+    /// 手动终止某条车道上一项正在执行的工具调用（前台 shell / 检索）。
+    ///
+    /// 只影响该工具调用，不中断本轮；没有活跃轮次或该调用已结束时如实回执
+    /// `cancelled=false`，不假装停成功。
+    fn cancel_tool_call(
+        &self,
+        session_id: &str,
+        part_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err("会话标识不能为空".to_string());
+        }
+        let part_id = part_id.trim();
+        if part_id.is_empty() {
+            return Err("工具调用标识不能为空".to_string());
+        }
+        let affinity_key = ActivePrimaryTurnRegistry::affinity_key(session_id);
+        let cancelled = self
+            .active_primary_turns
+            .cancel_tool(&affinity_key, part_id);
+        Ok(serde_json::json!({
+            "sessionId": session_id,
+            "partId": part_id,
+            "cancelled": cancelled,
+        }))
+    }
+
     /// 向某条车道上正在运行的子代理投递一条用户消息。
     ///
     /// 消息走 mailbox，只有目标子代理会看到；主代理上下文不受影响。
@@ -331,6 +359,16 @@ impl GatewayHttpRouteHandler for WorkbenchHttpAdapter {
         let subpath = subpath.strip_prefix('/').unwrap_or(subpath);
         if method == "POST" && subpath == "workspaces" {
             return Some(match register_workspace(&self.axon_root, body) {
+                Ok(payload) => GatewayHttpResponse::json(200, &payload),
+                Err(error) => {
+                    GatewayHttpResponse::json(400, &serde_json::json!({ "error": error }))
+                }
+            });
+        }
+        if method == "POST"
+            && let Some((session_id, part_id)) = session_tool_cancel_target(subpath)
+        {
+            return Some(match self.cancel_tool_call(&session_id, &part_id) {
                 Ok(payload) => GatewayHttpResponse::json(200, &payload),
                 Err(error) => {
                     GatewayHttpResponse::json(400, &serde_json::json!({ "error": error }))

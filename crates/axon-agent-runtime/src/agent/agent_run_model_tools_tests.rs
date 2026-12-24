@@ -650,6 +650,7 @@ fn search_receipt(status: SearchToolExecutionStatus) -> SearchToolExecutionRecei
         binary_paths: Vec::new(),
         unreadable_paths: Vec::new(),
         incomplete: false,
+        cancelled: false,
         result_sha256: "result".to_owned(),
         remote_trigger_allowed: false,
         direct_shell_execution_performed: false,

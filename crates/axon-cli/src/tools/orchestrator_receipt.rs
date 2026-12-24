@@ -119,3 +119,26 @@ pub(crate) fn tool_receipt_from_runtime(
         duration_ms: None,
     }
 }
+
+/// 把「用户手动终止」写进回执：模型据此知道是人停的，不按普通失败去自动重试。
+pub(crate) fn mark_tool_cancelled_by_user(receipt: &mut ToolReceipt, subject: &str) {
+    receipt.status = "cancelled".to_owned();
+    receipt.error_type =
+        Some(axon_agent_runtime::AGENT_RUN_TOOL_ERROR_TYPE_CANCELLED_BY_USER.to_owned());
+    if !receipt.summary.contains("cancelledByUser=true") {
+        receipt.summary.push_str(&format!(
+            " cancelledByUser=true；{subject}已被用户手动终止，请勿自动重试，先向用户说明已停止并等待下一步指示。"
+        ));
+    }
+    if let Some(metadata) = receipt
+        .metadata
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        metadata.insert("cancelledByUser".to_owned(), serde_json::Value::Bool(true));
+        metadata.insert(
+            "status".to_owned(),
+            serde_json::Value::String("cancelled".to_owned()),
+        );
+    }
+}

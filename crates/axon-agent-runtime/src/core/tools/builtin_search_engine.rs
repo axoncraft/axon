@@ -58,6 +58,8 @@ pub(crate) struct SearchExecutionSummary {
     pub(crate) incomplete: bool,
     pub(crate) symlinks_skipped: usize,
     pub(crate) root_escapes_skipped: usize,
+    /// 扫描是否因协作式取消令牌提前中止。
+    pub(crate) cancelled: bool,
 }
 
 pub(crate) fn scan_workspace(
@@ -121,7 +123,13 @@ pub(crate) fn scan_workspace_with_index(
         incomplete: walk.incomplete,
         symlinks_skipped: walk.symlinks_skipped,
         root_escapes_skipped: walk.root_escapes_skipped,
+        cancelled: false,
     };
+    // 入口就被取消（含 walk 阶段被中断）：不进入扫描，直接按取消结论返回。
+    if cancelled(input) {
+        summary.cancelled = true;
+        summary.incomplete = true;
+    }
     let mut matched_file_index = 0usize;
 
     for entry in walk.entries {
@@ -130,6 +138,7 @@ pub(crate) fn scan_workspace_with_index(
         }
         if cancelled(input) {
             summary.incomplete = true;
+            summary.cancelled = true;
             break;
         }
         summary.files_scanned = summary.files_scanned.saturating_add(1);
@@ -139,6 +148,7 @@ pub(crate) fn scan_workspace_with_index(
 
         if sink.cancelled {
             summary.incomplete = true;
+            summary.cancelled = true;
             break;
         }
         if sink.binary {

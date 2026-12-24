@@ -112,6 +112,7 @@ pub(crate) mod run_thread_store;
 mod run_thread_tail;
 mod run_thread_title;
 mod run_tool_loop;
+mod run_tool_loop_cancel;
 mod run_tool_pool;
 mod run_tool_result_cache;
 mod run_turn_accounting;

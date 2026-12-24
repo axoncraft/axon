@@ -546,6 +546,7 @@ pub(crate) fn context(cwd: &Path) -> ToolOrchestratorContext {
         goal_transport_context: None,
         cancel_token: None,
         run_cancel_token: None,
+        active_tool_cancel: None,
         model_profile_id: axon_domain::ModelProfileId(0),
         supports_vision: true,
         permission_snapshot_id: axon_domain::PermissionSnapshotId(0),

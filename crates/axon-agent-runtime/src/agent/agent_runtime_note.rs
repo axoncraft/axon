@@ -44,6 +44,11 @@ pub enum AgentRuntimeNoteKind {
     /// 两者的通道与后续工具都不同，复用同一个 tag 会让模型把 `session_id`
     /// 送进 `job_output`。
     ShellSessionReclaimed,
+    /// 用户手动终止了单个工具调用（前台 shell / 检索）。
+    ///
+    /// 只停这一条调用，本轮继续：模型据此知道是人停的，不要自动重试，
+    /// 先向用户确认下一步。
+    ToolCancelledByUser,
     /// 子代理终态恢复装配：上一轮（或上一进程）的子代理终态摘要与结果引用
     /// 注入父上下文（合同 §5.3.3 摘要级恢复）。
     ///
@@ -89,6 +94,7 @@ impl AgentRuntimeNoteKind {
             Self::CompletionNotice => "completion-notice",
             Self::PreFinalGuard => "pre-final-guard",
             Self::ShellSessionReclaimed => "shell-session-reclaimed",
+            Self::ToolCancelledByUser => "tool-cancelled-by-user",
             Self::ContinuationRestore => "continuation-restore",
             Self::AgentMailbox => "agent-mailbox",
             Self::McpServerDegraded => "mcp-server-degraded",

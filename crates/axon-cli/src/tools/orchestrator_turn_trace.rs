@@ -311,6 +311,7 @@ mod turn_trace_tests {
             goal_transport_context: None,
             cancel_token: None,
             run_cancel_token: None,
+            active_tool_cancel: None,
             model_profile_id: ModelProfileId(0),
             supports_vision: true,
             permission_snapshot_id: PermissionSnapshotId(0),

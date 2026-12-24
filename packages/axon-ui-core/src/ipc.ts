@@ -692,3 +692,4 @@ export const desktopSetComposerReasoningEffort = (
 export * from './ipcService';
 export * from './ipcTunnel';
 export * from './ipcLocation';
+export * from './ipcToolCancel';

@@ -44,7 +44,7 @@ pub(crate) use orchestrator_receipt::record_scheduled_execution_receipts;
 pub(crate) use orchestrator_receipt::{
     blocked_tool_receipt, completed_tool_receipt, failed_tool_input_receipt, failed_tool_receipt,
     failed_tool_receipt_from_axon_error, failed_tool_receipt_with_error_type,
-    tool_receipt_from_runtime,
+    mark_tool_cancelled_by_user, tool_receipt_from_runtime,
 };
 pub(crate) use orchestrator_time::now_ms;
 
@@ -596,6 +596,7 @@ mod tests {
             goal_transport_context: None,
             cancel_token: None,
             run_cancel_token: None,
+            active_tool_cancel: None,
             model_profile_id: axon_domain::ModelProfileId(0),
             supports_vision: true,
             permission_snapshot_id: axon_domain::PermissionSnapshotId(0),

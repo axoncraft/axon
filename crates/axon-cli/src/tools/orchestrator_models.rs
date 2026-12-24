@@ -83,6 +83,8 @@ pub(crate) struct ToolOrchestratorContext {
     pub(crate) goal_transport_context: Option<serde_json::Value>,
     pub(crate) cancel_token: Option<ToolCancelToken>,
     pub(crate) run_cancel_token: Option<RunCancelToken>,
+    /// 单次工具调用的子令牌：用户点「终止」只置位它，不波及整轮与其它工具。
+    pub(crate) active_tool_cancel: Option<RunCancelToken>,
     pub(crate) model_profile_id: ModelProfileId,
     /// 当前调用路线是否声明图片输入能力；图片类工具据此决定是否读取。
     pub(crate) supports_vision: bool,
@@ -110,6 +112,7 @@ impl std::fmt::Debug for ToolOrchestratorContext {
             .field("timeout", &self.timeout)
             .field("has_cancel_token", &self.cancel_token.is_some())
             .field("has_run_cancel_token", &self.run_cancel_token.is_some())
+            .field("has_active_tool_cancel", &self.active_tool_cancel.is_some())
             .field("model_profile_id", &self.model_profile_id)
             .field("supports_vision", &self.supports_vision)
             .field("permission_snapshot_id", &self.permission_snapshot_id)
@@ -141,10 +144,51 @@ impl ToolOrchestratorContext {
     }
 
     pub(crate) fn shell_cancel_token(&self) -> Option<axon_agent_runtime::ShellCommandCancelToken> {
+        let parent = self.cancel_token.as_ref().map(Arc::clone);
+        let active_tool = self.active_tool_cancel.clone();
+        if parent.is_none() && active_tool.is_none() {
+            return None;
+        }
+        Some(Arc::new(move || {
+            parent.as_ref().is_some_and(|token| token())
+                || active_tool
+                    .as_ref()
+                    .is_some_and(axon_agent_runtime::RunCancelToken::is_cancelled)
+        }) as axon_agent_runtime::ShellCommandCancelToken)
+    }
+
+    /// 整轮级 shell 取消令牌：后台作业不参与单工具终止，只跟随整轮取消。
+    pub(crate) fn turn_shell_cancel_token(
+        &self,
+    ) -> Option<axon_agent_runtime::ShellCommandCancelToken> {
         self.cancel_token.as_ref().map(|token| {
             let token = Arc::clone(token);
             Arc::new(move || token()) as axon_agent_runtime::ShellCommandCancelToken
         })
+    }
+
+    /// 检索工具的协作式取消令牌：整轮取消与单工具终止都覆盖。
+    pub(crate) fn search_cancel_token(
+        &self,
+    ) -> Option<Arc<dyn Fn() -> bool + Send + Sync + 'static>> {
+        let parent = self.cancel_token.as_ref().map(Arc::clone);
+        let active_tool = self.active_tool_cancel.clone();
+        if parent.is_none() && active_tool.is_none() {
+            return None;
+        }
+        Some(Arc::new(move || {
+            parent.as_ref().is_some_and(|token| token())
+                || active_tool
+                    .as_ref()
+                    .is_some_and(axon_agent_runtime::RunCancelToken::is_cancelled)
+        }))
+    }
+
+    /// 当前工具调用的取消是否来自用户手动终止。
+    pub(crate) fn tool_cancelled_by_user(&self) -> bool {
+        self.active_tool_cancel
+            .as_ref()
+            .is_some_and(axon_agent_runtime::RunCancelToken::is_cancelled_by_user)
     }
 }
 

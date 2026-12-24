@@ -64,6 +64,21 @@ pub(super) fn session_job_stop_target(subpath: &str) -> Option<(String, String)>
         .then(|| (session_id.to_owned(), job_id.to_owned()))
 }
 
+/// 解析 `sessions/<sessionId>/tool-calls/<partId>/cancel` 子路径。
+///
+/// 工具 partId 形如 `tool-part:stream:7:0:call-1`，客户端按 URL 规则把整段编码成
+/// 一个路径段；这里解码回原样，解码失败按 404 处理。
+pub(super) fn session_tool_cancel_target(subpath: &str) -> Option<(String, String)> {
+    let rest = subpath.strip_prefix("sessions/")?;
+    let (session_id, tail) = rest.split_once('/')?;
+    let encoded = tail.strip_prefix("tool-calls/")?.strip_suffix("/cancel")?;
+    if session_id.is_empty() || encoded.is_empty() || encoded.contains('/') {
+        return None;
+    }
+    let part_id = percent_decode(encoded)?;
+    (!part_id.is_empty()).then(|| (session_id.to_owned(), part_id))
+}
+
 /// 解析 `sessions/<sessionId>/subagents/<agent>/messages` 子路径。
 ///
 /// 子代理标识在 URL 里是一个路径段（`/` 与 `:` 由调用方转义），这里解码回原样；

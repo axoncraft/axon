@@ -19,6 +19,7 @@ use crate::conversation::session_read::{self, SessionSubagents};
 use crate::conversation::stream::SubscribeTarget;
 use crate::conversation::subagent_message::{self, SubagentMessageReceipt};
 use crate::conversation::submit;
+use crate::conversation::tool_cancel::{self, ToolCancelReceipt};
 use crate::conversation::wire::{SubmissionReceipt, UserAnswerItem};
 
 /// Tauri IPC 命令：提交一条用户消息。
@@ -120,6 +121,18 @@ pub fn conversation_session_questions(
 #[tauri::command(async)]
 pub fn conversation_interrupt(session_id: String) -> Result<InterruptReceipt, String> {
     interrupt::interrupt_session(&session_id)
+}
+
+/// Tauri IPC 命令：手动终止一条正在执行的工具调用（前台 shell / 检索）。
+///
+/// 只停这一条调用，不中断本轮；回执里的 `cancelled` 是服务端真实结论，
+/// 没有活跃调用时返回 false，调用方不得假装终止成功。
+#[tauri::command(async)]
+pub fn conversation_cancel_tool_call(
+    session_id: String,
+    part_id: String,
+) -> Result<ToolCancelReceipt, String> {
+    tool_cancel::cancel_tool(&session_id, &part_id)
 }
 
 /// Tauri IPC 命令：请服务端显式收口一条静默轮次。

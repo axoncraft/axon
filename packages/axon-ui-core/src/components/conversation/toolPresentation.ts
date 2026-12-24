@@ -41,15 +41,50 @@ export function toolFailed(status: string, exitCode: number | null): boolean {
 
 /** Shell 参数单独提取命令，JSON 参数仍在输入区完整展示。 */
 export function shellCommand(value: string): string | null {
-    try {
-        const parsed: unknown = JSON.parse(value);
+  try {
+    const parsed: unknown = JSON.parse(value);
         if (typeof parsed !== 'object' || parsed === null) return null;
         const args = parsed as Record<string, unknown>;
         const command = args.command ?? args.cmd;
         return typeof command === 'string' ? command : null;
     } catch {
         return null;
+  }
+}
+
+/**
+ * 能否由用户手动终止单条调用：前台 shell（不含后台作业与 write_stdin 续接）与检索。
+ *
+ * 只判「资格」；是否有正在运行的调用由调用方按单元状态决定。
+ */
+export function toolUserCancelable(
+  toolKind: string,
+  toolName: string,
+  argumentsText: string,
+): boolean {
+  const kind = toolKind.toLowerCase();
+  const rawName = toolName.trim();
+  const name = rawName.replace(/^builtin\./, '');
+  if (kind === 'search' || name === 'search') return true;
+  const isShell =
+    kind === 'shell' ||
+    name === 'shell' ||
+    name === 'shell_command' ||
+    name === 'exec_command' ||
+    name === 'bash' ||
+    name === 'exec';
+  if (!isShell || name === 'write_stdin') return false;
+  // 后台作业走作业面板的停止入口；这里只管前台 shell。
+  try {
+    const parsed: unknown = JSON.parse(argumentsText);
+    if (typeof parsed === 'object' && parsed !== null) {
+      const args = parsed as Record<string, unknown>;
+      if (args.run_in_background === true) return false;
     }
+  } catch {
+    // 参数未闭合或不是 JSON 时仍按前台处理：运行中的调用应当可以终止。
+  }
+  return true;
 }
 
 /** 文件工具的参数字段可信；纯路径参数也支持无目录的文件名。 */
