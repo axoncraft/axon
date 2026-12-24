@@ -397,6 +397,60 @@ fn queued_turn_is_counted_and_settled_by_deadline() {
     );
 }
 
+/// 同会话有活跃轮（Running）时，排在它后面的队列项不算「无人领取」：不得被死线扫描判死。
+#[test]
+fn stale_queued_turn_waits_while_same_session_turn_is_running() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let session = test_session("session-queued-running");
+    store.create_session(&session, ".", 10).expect("会话");
+    let active_id = InteractionId::new("interaction-active-turn").expect("交互标识");
+    store
+        .append(&interaction_record(
+            &session,
+            "interaction-active-turn",
+            "message-active-turn",
+            2_000,
+        ))
+        .expect("入站事实");
+    store
+        .claim_processing_by_id(&active_id, 2_010, 1_000_000)
+        .expect("领取")
+        .expect("租约");
+
+    let queued_id = InteractionId::new("interaction-queued-wake").expect("交互标识");
+    store
+        .append(&interaction_record(
+            &session,
+            "interaction-queued-wake",
+            "message-queued-wake",
+            2_020,
+        ))
+        .expect("入站事实");
+    let lease = store
+        .claim_processing_by_id(&queued_id, 2_030, 100)
+        .expect("领取")
+        .expect("租约");
+    store
+        .release_processing(&queued_id, &lease.lease_token, 2_040)
+        .expect("释放回排队");
+
+    assert!(
+        store
+            .stale_queued_turns(2_200, 10)
+            .expect("等待期扫描")
+            .is_empty(),
+        "同会话仍有 Running 在途轮时，排队项不得被扫成判死候选"
+    );
+
+    store
+        .settle_in_flight_turn(&active_id, 2_300)
+        .expect("主轮收口");
+    let stale = store.stale_queued_turns(2_200, 10).expect("等待期扫描");
+    assert_eq!(stale.len(), 1, "主轮收口后排队项恢复正常死线判定");
+    assert_eq!(stale[0].interaction_id, queued_id);
+}
+
 fn claim_test_host(store: &SqliteRuntimeStore, host_id: &str) -> DaemonHostRecord {
     store
         .claim_host(

@@ -611,6 +611,8 @@ fn session_persistence_paths_share_data_directory() {
     );
 }
 
+#[path = "thread_repack_tests.rs"]
+mod thread_repack_tests;
 #[path = "thread_repair_tests.rs"]
 mod thread_repair_tests;
 #[path = "thread_rollover_bound_tests.rs"]

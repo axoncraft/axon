@@ -22,6 +22,7 @@ mod read_notes;
 mod replay;
 mod session_delete;
 mod session_prune;
+mod session_repack_threads;
 mod session_repair;
 mod session_repair_report;
 mod session_resolution;
@@ -32,6 +33,7 @@ use output::{SessionOutputCommand, run_session_output};
 use replay::{SessionReplayCommand, run_session_replay};
 use session_delete::run_session_delete;
 use session_prune::run_session_prune;
+use session_repack_threads::{SessionRepackThreadsCommand, run_session_repack_threads};
 use session_repair::{SessionRepairCommand, run_session_repair};
 pub(crate) use session_resolution::{TargetKind, open_control_store, resolve_session_target};
 use sessions_list::{SessionsListCommand, run_sessions_list};
@@ -82,6 +84,8 @@ pub enum SessionSubcommand {
     Output(SessionOutputCommand),
     /// 修复存量事件日志：序号重排与事件归属回填（默认 dry-run）。
     Repair(SessionRepairCommand),
+    /// 合并 Thread 历史里重复落盘的历史 item 帧（默认 dry-run）。
+    RepackThreads(SessionRepackThreadsCommand),
     /// 只读诊断 Thread 事件流与会话树。
     Doctor(SessionDoctorCommand),
 }
@@ -164,6 +168,9 @@ pub(crate) fn run_session(
         }
         SessionSubcommand::Output(command) => run_session_output(format, command),
         SessionSubcommand::Repair(command) => run_session_repair(format, &path, command),
+        SessionSubcommand::RepackThreads(command) => {
+            run_session_repack_threads(format, &path, command)
+        }
         SessionSubcommand::Doctor(command) => run_session_doctor(format, &path, command),
     }
 }

@@ -6,10 +6,9 @@ use std::time::Instant;
 #[cfg(test)]
 use axon_session::Thread;
 use axon_session::{
-    AppendTurnCommand, AppendTurnItemsCommand, FailTurnCommand, InterruptTurnCommand,
-    JsonlThreadEventStore, RepairOpenTurnsCommand, StartEmptyThreadCommand, StartThreadCommand,
-    StartTurnCommand, ThreadDetail, ThreadService, ThreadSettings, ThreadSource, Turn,
-    TurnRepairOutcome, TurnStatus,
+    AppendTurnCommand, FailTurnCommand, InterruptTurnCommand, JsonlThreadEventStore,
+    RepairOpenTurnsCommand, StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand,
+    ThreadDetail, ThreadService, ThreadSettings, ThreadSource, Turn, TurnRepairOutcome, TurnStatus,
 };
 
 use super::{
@@ -98,9 +97,9 @@ pub(super) use compaction_projection::{
 mod queries;
 pub(crate) use queries::{
     LatestTurnFacts, RecentTurnFact, ThreadTurnMetadata, latest_turn_facts_at_root,
-    latest_turn_usage_tokens_at_root, patch_turn_artifacts, previous_reflection_notice,
-    recent_turn_facts, thread_turn_metadata_from_record, turn_record, turn_record_by_sequence,
-    turn_sequence,
+    latest_turn_record_from_detail, latest_turn_usage_tokens_at_root, patch_turn_artifacts,
+    previous_reflection_notice, recent_turn_facts, thread_turn_metadata_from_record, turn_record,
+    turn_record_by_sequence, turn_sequence,
 };
 
 /// Thread mirror 中单个工具回执摘要的字符上限。
@@ -343,6 +342,10 @@ pub(super) fn mirror_session_started(
 ///
 /// 增量落盘不能按位置切片：item 的生成顺序不是「只追加尾部」（工具回执插在调用之间、
 /// reasoning 排在最后），切片会把回执错插到历史里并丢掉已有调用的结果。
+///
+/// 内容比较用 [`axon_session::ThreadHistoryItem::same_payload`]，明确忽略 `sequence`：
+/// 写侧每步按当前输出顺序从 0 重排，插入一条工具结果会让后面所有已有 item 的序号
+/// 整体位移，内容却没变；把序号位移当变更会让每步全量重写整轮历史。
 pub(super) fn pending_turn_items(
     existing: &[axon_session::ThreadHistoryItem],
     projected: &[axon_session::ThreadHistoryItem],
@@ -352,7 +355,7 @@ pub(super) fn pending_turn_items(
         .filter(|item| {
             !existing
                 .iter()
-                .any(|current| current.identity() == item.identity() && current == *item)
+                .any(|current| current.identity() == item.identity() && current.same_payload(item))
         })
         .cloned()
         .collect()
@@ -585,14 +588,18 @@ fn settings_from_record(record: &RunSessionRecord) -> ThreadSettings {
     }
 }
 
-pub(super) fn mirror_failed_session_to_thread(
+/// 失败收尾：基于已读到的 detail 写增量并落失败终态，不再回读整条 thread。
+///
+/// 调用方（`persist_failed_run`）只整读一次并把 detail 传进来；active turn 与待补 item
+/// 都从这份 detail 算出来，随后走带序号乐观校验的追加，冲突照旧拒绝。
+pub(super) fn mirror_failed_session_to_thread_with_detail(
     config_path: &Path,
+    detail: &ThreadDetail,
     record: &RunSessionRecord,
     failure: &axon_domain::RuntimeFailure,
 ) -> Result<(), String> {
     let root = resolved_axon_root(config_path)?;
     let service = ThreadService::new(JsonlThreadEventStore);
-    let detail = service.read_thread(&root, &record.thread_id)?;
     let active = detail
         .turns
         .iter()
@@ -602,25 +609,13 @@ pub(super) fn mirror_failed_session_to_thread(
     let failed_turn = turn_from_record(record, active.sequence)?;
     // 与中途落盘同一口径：按身份 upsert 只补差量，绝不按位置切片。
     let items = pending_turn_items(&active.history_items, &failed_turn.history_items);
-    if !items.is_empty() {
-        service.append_turn_items(
-            &root,
-            AppendTurnItemsCommand {
-                thread_id: record.thread_id.clone(),
-                turn_id: active.turn_id.clone(),
-                items,
-                recorded_at_ms: failure.timestamp,
-            },
-        )?;
-    }
-    service.fail_turn(
+    service.fail_active_turn(
         &root,
-        FailTurnCommand {
-            thread_id: record.thread_id.clone(),
-            turn_id: active.turn_id.clone(),
-            failure: failure.clone(),
-            recorded_at_ms: failure.timestamp,
-        },
+        &record.thread_id,
+        &active.turn_id,
+        items,
+        failure.clone(),
+        failure.timestamp,
     )
 }
 

@@ -31,7 +31,9 @@ pub use session_identity::{
 pub use session_query_service::{SessionQueryService, SessionSnapshot};
 mod thread_maintenance;
 mod thread_repair;
-pub use thread_maintenance::AnnotateChildOriginCommand;
+pub use thread_maintenance::{
+    AnnotateChildOriginCommand, ThreadItemRepackOutcome, ThreadItemRepackPlan,
+};
 pub use thread_repair::{RepairOpenTurnsCommand, TurnRepairOutcome};
 pub use thread_service::{
     AppendTurnCommand, AppendTurnItemsCommand, CompactThreadCommand, FailTurnCommand,

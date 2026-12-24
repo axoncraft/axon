@@ -154,3 +154,43 @@ fn repeated_partial_writes_keep_a_single_user_message() {
     assert_eq!(users, 1, "同一轮只能有一条用户消息");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn pending_turn_items_ignores_sequence_shift_from_inserted_tool_results() {
+    let reasoning = |sequence: u64| ThreadHistoryItem::Reasoning {
+        sequence,
+        provider_turn_id: 1,
+        part_id: "reasoning:1".to_owned(),
+        reasoning_id: "reasoning-1".to_owned(),
+        content: "思考内容".to_owned(),
+        provider_metadata: None,
+    };
+    let tool_result = |sequence: u64, part_id: &str| ThreadHistoryItem::ToolResult {
+        sequence,
+        provider_turn_id: 1,
+        part_id: part_id.to_owned(),
+        tool_call_id: part_id.to_owned(),
+        operation_id: part_id.to_owned(),
+        provider_call_id: part_id.to_owned(),
+        tool_name: "builtin.read".to_owned(),
+        content: "结果".to_owned(),
+        status: ThreadHistoryStatus::Completed,
+        receipt: None,
+        provider_metadata: None,
+    };
+    // 第一版只有一条 reasoning（sequence=2）。
+    let existing = vec![reasoning(2)];
+    // 第二版在它前面插入两条工具结果：reasoning 的 sequence 被整体推到 4，内容没变。
+    let projected = vec![
+        tool_result(0, "tool:a"),
+        tool_result(1, "tool:b"),
+        reasoning(4),
+    ];
+    let pending = pending_turn_items(&existing, &projected);
+    assert_eq!(
+        pending.len(),
+        2,
+        "只有新增的工具结果应被落盘，序号位移不得判成变更：{pending:?}"
+    );
+    assert!(pending.iter().all(|item| item.identity().0 == "toolResult"));
+}

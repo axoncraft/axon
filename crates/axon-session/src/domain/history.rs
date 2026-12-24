@@ -253,4 +253,153 @@ impl ThreadHistoryItem {
             | Self::InjectedContext { .. } => None,
         }
     }
+
+    /// 除 `sequence` 外内容是否一致。
+    ///
+    /// 写侧每一步都按当前输出顺序重新编号：中间插入一条工具结果，后面已有 item 的
+    /// `sequence` 就会整体位移，内容却没变。增量落盘按身份 upsert，只该看内容是否
+    /// 真的变了，不能把序号位移当成变更。
+    #[must_use]
+    pub fn same_payload(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::UserMessage {
+                    part_id: ap,
+                    content: ac,
+                    local_images: ai,
+                    local_files: af,
+                    provider_metadata: am,
+                    ..
+                },
+                Self::UserMessage {
+                    part_id: bp,
+                    content: bc,
+                    local_images: bi,
+                    local_files: bf,
+                    provider_metadata: bm,
+                    ..
+                },
+            ) => ap == bp && ac == bc && ai == bi && af == bf && am == bm,
+            (
+                Self::AssistantMessage {
+                    part_id: ap,
+                    content: ac,
+                    provider_metadata: am,
+                    ..
+                },
+                Self::AssistantMessage {
+                    part_id: bp,
+                    content: bc,
+                    provider_metadata: bm,
+                    ..
+                },
+            ) => ap == bp && ac == bc && am == bm,
+            (
+                Self::Reasoning {
+                    provider_turn_id: at,
+                    part_id: ap,
+                    reasoning_id: ar,
+                    content: ac,
+                    provider_metadata: am,
+                    ..
+                },
+                Self::Reasoning {
+                    provider_turn_id: bt,
+                    part_id: bp,
+                    reasoning_id: br,
+                    content: bc,
+                    provider_metadata: bm,
+                    ..
+                },
+            ) => at == bt && ap == bp && ar == br && ac == bc && am == bm,
+            (
+                Self::ToolCall {
+                    provider_turn_id: at,
+                    part_id: ap,
+                    tool_call_id: ai,
+                    operation_id: ao,
+                    provider_call_id: ac,
+                    tool_name: an,
+                    input: aip,
+                    status: ast,
+                    provider_metadata: am,
+                    ..
+                },
+                Self::ToolCall {
+                    provider_turn_id: bt,
+                    part_id: bp,
+                    tool_call_id: bi,
+                    operation_id: bo,
+                    provider_call_id: bc,
+                    tool_name: bn,
+                    input: bip,
+                    status: bst,
+                    provider_metadata: bm,
+                    ..
+                },
+            ) => {
+                at == bt
+                    && ap == bp
+                    && ai == bi
+                    && ao == bo
+                    && ac == bc
+                    && an == bn
+                    && aip == bip
+                    && ast == bst
+                    && am == bm
+            }
+            (
+                Self::InjectedContext {
+                    part_id: ap,
+                    message_json: am,
+                    ..
+                },
+                Self::InjectedContext {
+                    part_id: bp,
+                    message_json: bm,
+                    ..
+                },
+            ) => ap == bp && am == bm,
+            (
+                Self::ToolResult {
+                    provider_turn_id: at,
+                    part_id: ap,
+                    tool_call_id: ai,
+                    operation_id: ao,
+                    provider_call_id: ac,
+                    tool_name: an,
+                    content: act,
+                    status: ast,
+                    receipt: ar,
+                    provider_metadata: am,
+                    ..
+                },
+                Self::ToolResult {
+                    provider_turn_id: bt,
+                    part_id: bp,
+                    tool_call_id: bi,
+                    operation_id: bo,
+                    provider_call_id: bc,
+                    tool_name: bn,
+                    content: bct,
+                    status: bst,
+                    receipt: br,
+                    provider_metadata: bm,
+                    ..
+                },
+            ) => {
+                at == bt
+                    && ap == bp
+                    && ai == bi
+                    && ao == bo
+                    && ac == bc
+                    && an == bn
+                    && act == bct
+                    && ast == bst
+                    && ar == br
+                    && am == bm
+            }
+            _ => false,
+        }
+    }
 }

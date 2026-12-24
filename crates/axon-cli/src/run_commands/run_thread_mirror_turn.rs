@@ -4,6 +4,7 @@
 //! thread 事件」这一件事，顺带定下它的轮序。
 
 use super::*;
+use axon_session::AppendTurnItemsCommand;
 
 /// 将 provider child turn 收口到 Thread 终态。
 ///

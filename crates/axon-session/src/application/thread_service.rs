@@ -146,7 +146,14 @@ where
 
     /// 命名 thread。
     pub fn name_thread(&self, root: &Path, command: NameThreadCommand) -> Result<(), String> {
-        self.read_thread(root, &command.thread_id)?;
+        // 命名只做存在性校验：有界激活快照代替整读 thread，完成轮收尾因此不再
+        // 为一条标题事件再付一次全量反序列化。
+        let activation = self
+            .store
+            .read_thread_activation(root, &command.thread_id)?;
+        if !activation.exists {
+            return Err(format!("未找到 thread：{}", command.thread_id));
+        }
         self.append_simple(
             root,
             &command.thread_id,

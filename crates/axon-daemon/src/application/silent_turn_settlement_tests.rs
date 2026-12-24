@@ -167,6 +167,43 @@ fn never_claimed_queued_turn_is_settled_after_queue_deadline() {
     assert_eq!(conclusion_violations(&store), 0, "INV-2 必须为零行");
 }
 
+/// 活跃轮还在跑时，紧随其后的排队轮属于正常等待，不得被 30 分钟派发死线判死。
+#[test]
+fn queued_turn_behind_running_turn_survives_queue_deadline() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let session_id = DaemonSessionId::new("session-queued-behind").expect("会话");
+    store.create_session(&session_id, ".", 10).expect("会话");
+    let now = DEFAULT_QUEUE_DEADLINE_MS + 1_000;
+    let active = interaction_record(&session_id, "interaction-running-primary");
+    store.append(&active).expect("入站事实");
+    store
+        .claim_processing_by_id(&active.interaction_id, now - 1_000, 1_000_000)
+        .expect("领取")
+        .expect("租约");
+    let queued = interaction_record(&session_id, "interaction-queued-wake");
+    store.append(&queued).expect("入站事实");
+    let lease = store
+        .claim_processing_by_id(&queued.interaction_id, now - 900, 100)
+        .expect("领取")
+        .expect("租约");
+    store
+        .release_processing(&queued.interaction_id, &lease.lease_token, now - 800)
+        .expect("释放回排队");
+    let service = SilentTurnSettlementService::new(store.clone());
+
+    let report = service.settle_pending(now, 64).expect("批量收口");
+    assert_eq!(
+        report.queued_turns_settled, 0,
+        "同会话有 Running 在途轮时，排队项不得被死线判死"
+    );
+    assert_ne!(
+        turn_status(&store, &session_id, queued.interaction_id.as_str()),
+        axon_domain::InteractionStatus::Interrupted,
+        "排队项必须保持非终态，等活跃轮收口后继续"
+    );
+}
+
 fn interaction_record(session_id: &DaemonSessionId, interaction_id: &str) -> InteractionRecord {
     InteractionRecord::new(
         session_id.clone(),

@@ -413,6 +413,11 @@ impl InteractionSettlementStore for SqliteRuntimeStore {
                    AND w.cancellation_requested_at_ms IS NULL \
                    AND COALESCE(s.kind,'primary') IN ('primary','cron','goal') \
                    AND i.received_at_ms<=?2 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM work_items AS w2 \
+                       JOIN inbox AS i2 ON i2.interaction_id=w2.inbox_id \
+                       WHERE i2.session_id=i.session_id AND w2.status=?4 \
+                   ) \
                  ORDER BY i.received_at_ms ASC, w.inbox_id ASC LIMIT ?3",
             )
             .map_err(settlement_error)?;
@@ -421,7 +426,8 @@ impl InteractionSettlementStore for SqliteRuntimeStore {
                 params![
                     status_code(ExecutionStatus::Queued),
                     i64_value(received_before_ms).map_err(settlement_error)?,
-                    i64::from(limit)
+                    i64::from(limit),
+                    status_code(ExecutionStatus::Running)
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )

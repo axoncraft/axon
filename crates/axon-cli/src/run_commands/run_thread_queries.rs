@@ -432,6 +432,19 @@ pub(crate) fn turn_record(
     )))
 }
 
+/// 用已读 detail 取回最新一轮记录（同 `turn_record_by_sequence(None)`）。
+pub(crate) fn latest_turn_record_from_detail(
+    detail: &ThreadDetail,
+    identities: &crate::run_commands::RunIdentities,
+) -> Option<(RunSessionRecord, u64)> {
+    let turn = detail.turns.last()?;
+    let metadata = turn_metadata(&turn.token_usage_json)?;
+    Some((
+        turn_record_from_part(detail, turn, &metadata, identities),
+        turn.sequence,
+    ))
+}
+
 /// 按轮序或最新一轮取回 thread 轮次记录，并带回解出的轮序。
 pub(crate) fn turn_record_by_sequence(
     config_path: &Path,
@@ -441,15 +454,10 @@ pub(crate) fn turn_record_by_sequence(
     let Some(detail) = read_thread_detail(config_path, &identities.run_session_id) else {
         return Ok(None);
     };
-    let found = match sequence {
-        Some(wanted) => detail
-            .turns
-            .iter()
-            .find(|turn| turn.sequence == wanted)
-            .map(|turn| (turn, wanted)),
-        None => detail.turns.last().map(|turn| (turn, turn.sequence)),
+    let Some(wanted) = sequence else {
+        return Ok(latest_turn_record_from_detail(&detail, identities));
     };
-    let Some((turn, sequence)) = found else {
+    let Some(turn) = detail.turns.iter().find(|turn| turn.sequence == wanted) else {
         return Ok(None);
     };
     let Some(metadata) = turn_metadata(&turn.token_usage_json) else {
@@ -457,7 +465,7 @@ pub(crate) fn turn_record_by_sequence(
     };
     Ok(Some((
         turn_record_from_part(&detail, turn, &metadata, identities),
-        sequence,
+        wanted,
     )))
 }
 

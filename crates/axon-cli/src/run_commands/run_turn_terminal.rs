@@ -169,49 +169,53 @@ pub(crate) fn fail_turn(
             (None, None)
         }
         TurnCompletion::Surface => {
-            let final_status = if request
-                .cancel_token
-                .as_ref()
-                .is_some_and(axon_agent_runtime::RunCancelToken::is_cancelled)
-            {
-                axon_persona::TurnFinalStatus::Interrupted
+            if interrupted {
+                // 用户中断不做任何结算：不跑人格、不记记忆反馈，只把 thread 终态落准。
+                if let Err(persistence_error) =
+                    persist_failed_run(config_path, request, &error, partial_response, &failure)
+                {
+                    axon_logger::warning(&format!(
+                        "failed run persistence skipped: session_id={}, error={persistence_error}",
+                        request.session_id
+                    ));
+                }
+                (None, None)
             } else {
-                axon_persona::TurnFinalStatus::Failed
-            };
-            let part_id = format!("failed:{timestamp}");
-            super::run_persona_settlement::settle_persona_turn(
-                &super::run_persona_settlement::PersonaSettlementInput {
+                let part_id = format!("failed:{timestamp}");
+                super::run_persona_settlement::settle_persona_turn(
+                    &super::run_persona_settlement::PersonaSettlementInput {
+                        config_path,
+                        session_id: &request.session_id,
+                        assistant_part_id: &part_id,
+                        disclosure: request.goal_disclosure_policy,
+                        final_status: axon_persona::TurnFinalStatus::Failed,
+                        user_affect: None,
+                        user_fatigue: None,
+                        persona_drift_bp: None,
+                        drift_reason: None,
+                        scene_audience: None,
+                        // 失败路径没有轨迹也没有评估：不给信号，结算退回旧行为。
+                        signals: None,
+                    },
+                );
+                if let Err(persistence_error) =
+                    persist_failed_run(config_path, request, &error, partial_response, &failure)
+                {
+                    axon_logger::warning(&format!(
+                        "failed run persistence skipped: session_id={}, error={persistence_error}",
+                        request.session_id
+                    ));
+                }
+                let memory_usefulness = memory_usefulness_for_failed(request, &error);
+                let memory_autonomy = apply_memory_autonomy_feedback(
                     config_path,
-                    session_id: &request.session_id,
-                    assistant_part_id: &part_id,
-                    disclosure: request.goal_disclosure_policy,
-                    final_status,
-                    user_affect: None,
-                    user_fatigue: None,
-                    persona_drift_bp: None,
-                    drift_reason: None,
-                    scene_audience: None,
-                    // 失败路径没有轨迹也没有评估：不给信号，结算退回旧行为。
-                    signals: None,
-                },
-            );
-            if let Err(persistence_error) =
-                persist_failed_run(config_path, request, &error, partial_response, &failure)
-            {
-                axon_logger::warning(&format!(
-                    "failed run persistence skipped: session_id={}, error={persistence_error}",
-                    request.session_id
-                ));
+                    config,
+                    request,
+                    memory_usefulness.as_ref(),
+                    false,
+                );
+                (memory_usefulness, memory_autonomy)
             }
-            let memory_usefulness = memory_usefulness_for_failed(request, &error);
-            let memory_autonomy = apply_memory_autonomy_feedback(
-                config_path,
-                config,
-                request,
-                memory_usefulness.as_ref(),
-                false,
-            );
-            (memory_usefulness, memory_autonomy)
         }
     };
     FailedTurn {
@@ -230,12 +234,16 @@ fn persist_failed_run(
     failure: &axon_domain::RuntimeFailure,
 ) -> Result<(), String> {
     let started = RunSessionRecord::started(request);
-    let persisted = super::run_thread_store::turn_record_by_sequence(
-        config_path,
-        &super::RunIdentities::new(request.session_id.clone(), request.run_session_id.clone()),
-        None,
-    )?
-    .map(|(record, _)| record);
+    let identities =
+        super::RunIdentities::new(request.session_id.clone(), request.run_session_id.clone());
+    let root = super::run_session_store::resolved_axon_root(config_path)?;
+    let service = axon_session::ThreadService::new(axon_session::JsonlThreadEventStore);
+    // 失败收尾只整读一次 thread：同一份 detail 既恢复本轮 record，也定位 active turn。
+    let detail = service
+        .read_thread_optional(&root, &request.run_session_id)?
+        .ok_or_else(|| format!("未找到 thread：{}", request.run_session_id))?;
+    let persisted = super::run_thread_store::latest_turn_record_from_detail(&detail, &identities)
+        .map(|(record, _)| record);
     let mut record = select_failed_run_record(started, persisted);
     // 身份只认本轮请求：反查回来的记录只是同一段 Thread 的投影，标识以请求为准。
     record.session_id.clone_from(&request.session_id);
@@ -247,7 +255,12 @@ fn persist_failed_run(
         .parent_thread_id
         .clone_from(&request.parent_thread_id);
     record.mark_failed(failure.clone(), partial_response, error);
-    super::run_thread_store::mirror_failed_session_to_thread(config_path, &record, failure)
+    super::run_thread_store::mirror_failed_session_to_thread_with_detail(
+        config_path,
+        &detail,
+        &record,
+        failure,
+    )
 }
 
 pub(super) fn select_failed_run_record(

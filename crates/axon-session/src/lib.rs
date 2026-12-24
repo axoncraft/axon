@@ -16,10 +16,11 @@ pub use application::{
     FailTurnCommand, ForkThreadCommand, GoalCommandService, GoalCommandServiceError,
     GoalExecutionSpec, GoalQueryService, GoalQueryServiceError, InterruptTurnCommand,
     NameThreadCommand, RepairOpenTurnsCommand, ResumeThreadCommand, SessionQueryService,
-    SessionSnapshot, StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand, ThreadService,
-    TurnRepairOutcome, WorkspaceGitSnapshot, WorkspaceIdentity, WorkspaceResolver,
-    WorkspaceResolverError, WorkspaceSnapshot, WorkspaceSnapshotFieldState, interaction_session_id,
-    is_ulid, new_interaction_id, new_session_id, new_ulid, project_threads,
+    SessionSnapshot, StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand,
+    ThreadItemRepackOutcome, ThreadItemRepackPlan, ThreadService, TurnRepairOutcome,
+    WorkspaceGitSnapshot, WorkspaceIdentity, WorkspaceResolver, WorkspaceResolverError,
+    WorkspaceSnapshot, WorkspaceSnapshotFieldState, interaction_session_id, is_ulid,
+    new_interaction_id, new_session_id, new_ulid, project_threads,
 };
 pub use domain::WorkspaceRecord;
 pub use domain::context_snapshot::ContextSnapshot;
