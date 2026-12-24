@@ -102,75 +102,69 @@ fn has_active_turn(detail: &ThreadDetail) -> bool {
         .any(|turn| turn.status == TurnStatus::Active)
 }
 
-/// 合并同一 turn 的多次 `TurnItemsAppended`：每个 turn 只在最后一次的位置保留一条。
+/// 合并连续同轮的 `TurnItemsAppended` 帧：连续 run 只在最后一帧保留一条。
 ///
-/// 合并口径与投影的按身份 upsert 完全一致（同身份原位替换、新身份追加）；输出记录按
-/// 新顺序从 0 重新编号。没有可合并的重复帧时返回 `None`。
+/// 只折叠**相邻且同轮**的 item 帧，不从中间隔了 `TurnStarted`/`ThreadCheckpoint`
+/// 等其他事件的帧里搬运 item：`TurnStarted` 会用新快照整体替换轮次，跨边界合并会
+/// 改变投影结果（写放大事故线程里同一轮反复 `turnStarted`，必须按段合并）。
+/// 合并口径与投影的按身份 upsert 完全一致；输出记录按新顺序从 0 重新编号。
 fn compress_turn_items_records(
     records: &[ThreadEventRecord],
 ) -> Option<(Vec<ThreadEventRecord>, usize)> {
-    use std::collections::HashMap;
-
-    let mut item_event_counts: HashMap<&str, usize> = HashMap::new();
-    for record in records {
-        if let ThreadEvent::TurnItemsAppended { turn_id, .. } = &record.event {
-            *item_event_counts.entry(turn_id.as_str()).or_default() += 1;
-        }
-    }
-    let dropped: usize = item_event_counts
-        .values()
-        .map(|count| count.saturating_sub(1))
-        .sum();
-    if dropped == 0 {
-        return None;
-    }
-
-    let mut merged: HashMap<&str, Vec<ThreadHistoryItem>> = HashMap::new();
-    for record in records {
-        let ThreadEvent::TurnItemsAppended { turn_id, items } = &record.event else {
+    let mut output: Vec<ThreadEventRecord> = Vec::with_capacity(records.len());
+    let mut dropped = 0_usize;
+    let mut index = 0_usize;
+    while index < records.len() {
+        let ThreadEvent::TurnItemsAppended { turn_id, .. } = &records[index].event else {
+            output.push(records[index].clone());
+            index += 1;
             continue;
         };
-        let list = merged.entry(turn_id.as_str()).or_default();
-        for item in items {
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|existing| existing.identity() == item.identity())
-            {
-                *existing = item.clone();
-            } else {
-                list.push(item.clone());
-            }
+        let start = index;
+        let mut end = index + 1;
+        while end < records.len()
+            && matches!(
+                &records[end].event,
+                ThreadEvent::TurnItemsAppended { turn_id: next, .. } if next == turn_id
+            )
+        {
+            end += 1;
         }
-    }
-
-    let last_positions: HashMap<&str, usize> = records
-        .iter()
-        .enumerate()
-        .filter_map(|(index, record)| match &record.event {
-            ThreadEvent::TurnItemsAppended { turn_id, .. } => Some((turn_id.as_str(), index)),
-            _ => None,
-        })
-        .collect();
-
-    let mut output = Vec::with_capacity(records.len().saturating_sub(dropped));
-    for (index, record) in records.iter().enumerate() {
-        match &record.event {
-            ThreadEvent::TurnItemsAppended { turn_id, .. } => {
-                if last_positions.get(turn_id.as_str()) != Some(&index) {
-                    continue;
+        if end - start <= 1 {
+            output.push(records[start].clone());
+            index = end;
+            continue;
+        }
+        let mut merged: Vec<ThreadHistoryItem> = Vec::new();
+        for record in &records[start..end] {
+            if let ThreadEvent::TurnItemsAppended { items, .. } = &record.event {
+                for item in items {
+                    if let Some(existing) = merged
+                        .iter_mut()
+                        .find(|existing| existing.identity() == item.identity())
+                    {
+                        *existing = item.clone();
+                    } else {
+                        merged.push(item.clone());
+                    }
                 }
-                output.push(ThreadEventRecord {
-                    sequence: 0,
-                    recorded_at_ms: record.recorded_at_ms,
-                    event: ThreadEvent::TurnItemsAppended {
-                        turn_id: turn_id.clone(),
-                        items: merged.remove(turn_id.as_str()).unwrap_or_default(),
-                    },
-                    ..record.clone()
-                });
             }
-            _ => output.push(record.clone()),
         }
+        dropped = dropped.saturating_add(end - start - 1);
+        let last = &records[end - 1];
+        output.push(ThreadEventRecord {
+            sequence: 0,
+            recorded_at_ms: last.recorded_at_ms,
+            event: ThreadEvent::TurnItemsAppended {
+                turn_id: turn_id.clone(),
+                items: merged,
+            },
+            ..last.clone()
+        });
+        index = end;
+    }
+    if dropped == 0 {
+        return None;
     }
     for (sequence, record) in output.iter_mut().enumerate() {
         record.sequence = u64::try_from(sequence).unwrap_or(u64::MAX);

@@ -2,9 +2,10 @@
 
 use super::{root, settings, turn};
 use crate::{
-    AppendTurnItemsCommand, FailTurnCommand, JsonlThreadEventStore, StartEmptyThreadCommand,
-    StartTurnCommand, ThreadEvent, ThreadEventStore as _, ThreadHistoryItem, ThreadHistoryStatus,
-    ThreadItemRepackOutcome, ThreadService, ThreadSource, TurnStatus,
+    AppendTurnCommand, AppendTurnItemsCommand, FailTurnCommand, JsonlThreadEventStore,
+    StartEmptyThreadCommand, StartTurnCommand, ThreadEvent, ThreadEventStore as _,
+    ThreadHistoryItem, ThreadHistoryStatus, ThreadItemRepackOutcome, ThreadService, ThreadSource,
+    TurnStatus,
 };
 use axon_domain::RuntimeFailure;
 
@@ -197,5 +198,119 @@ fn fail_active_turn_writes_pending_items_and_terminal_without_full_reread() {
     assert_eq!(detail.turns.len(), 1);
     assert_eq!(detail.turns[0].status, TurnStatus::Failed);
     assert_eq!(detail.turns[0].history_items.len(), 3);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn repack_does_not_merge_item_frames_across_turn_started_reset() {
+    let root = root("repack-segments");
+    let service = ThreadService::new(JsonlThreadEventStore);
+    service
+        .start_empty_thread(
+            &root,
+            StartEmptyThreadCommand {
+                thread_id: "thread-segments".to_owned(),
+                session_root_id: "thread-segments".to_owned(),
+                parent_thread_id: None,
+                forked_from_thread_id: None,
+                source: ThreadSource::CliRun,
+                ephemeral: false,
+                settings: settings(),
+                created_at_ms: 100,
+            },
+        )
+        .unwrap();
+    service
+        .start_turn(
+            &root,
+            StartTurnCommand {
+                thread_id: "thread-segments".to_owned(),
+                recorded_at_ms: 110,
+                turn: turn("active-segments", 0, TurnStatus::Active),
+            },
+        )
+        .unwrap();
+    for step in 0..3_u64 {
+        service
+            .append_turn_items(
+                &root,
+                AppendTurnItemsCommand {
+                    thread_id: "thread-segments".to_owned(),
+                    turn_id: "active-segments".to_owned(),
+                    items: vec![tool_call_item(step + 2)],
+                    recorded_at_ms: 111 + step,
+                },
+            )
+            .unwrap();
+    }
+    // TurnCompleted 会用该 turn 快照整体替换轮次，把前一段 history_items 清空。
+    service
+        .append_turn(
+            &root,
+            AppendTurnCommand {
+                thread_id: "thread-segments".to_owned(),
+                recorded_at_ms: 200,
+                turn: turn("active-segments", 0, TurnStatus::Completed),
+            },
+        )
+        .unwrap();
+    service
+        .start_turn(
+            &root,
+            StartTurnCommand {
+                thread_id: "thread-segments".to_owned(),
+                recorded_at_ms: 205,
+                turn: turn("active-segments", 0, TurnStatus::Active),
+            },
+        )
+        .unwrap();
+    for step in 0..3_u64 {
+        service
+            .append_turn_items(
+                &root,
+                AppendTurnItemsCommand {
+                    thread_id: "thread-segments".to_owned(),
+                    turn_id: "active-segments".to_owned(),
+                    items: vec![tool_call_item(step + 12)],
+                    recorded_at_ms: 211 + step,
+                },
+            )
+            .unwrap();
+    }
+    service
+        .fail_turn(
+            &root,
+            FailTurnCommand {
+                thread_id: "thread-segments".to_owned(),
+                turn_id: "active-segments".to_owned(),
+                failure: RuntimeFailure::new(
+                    "provider_protocol",
+                    "provider_tool_call_incomplete",
+                    "provider failed",
+                    300,
+                ),
+                recorded_at_ms: 300,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .plan_thread_item_repack(&root, "thread-segments")
+            .unwrap(),
+        ThreadItemRepackOutcome::Candidate(crate::ThreadItemRepackPlan {
+            records_before: 11,
+            records_after: 7,
+            dropped_item_events: 4,
+        })
+    );
+    let before = service.read_thread(&root, "thread-segments").unwrap();
+    assert_eq!(before.turns[0].history_items.len(), 3);
+    assert!(
+        service
+            .repack_thread_items(&root, "thread-segments")
+            .unwrap()
+    );
+    let after = service.read_thread(&root, "thread-segments").unwrap();
+    assert_eq!(after, before);
     let _ = std::fs::remove_dir_all(root);
 }
