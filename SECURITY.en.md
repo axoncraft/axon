@@ -8,7 +8,7 @@ Axon ships via a stable launcher and an immutable version tree. Security fixes a
 
 | Version | Support status |
 |---|---|
-| Latest release (`0.0.16` line) | Receives security fixes |
+| Latest release (`0.0.17` line) | Receives security fixes |
 | Older versions | No backports; upgrade to the latest release first |
 
 See the [documentation index](./docs/en/README.md) or run `axon upgrade`.
