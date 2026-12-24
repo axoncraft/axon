@@ -121,13 +121,23 @@ pub(super) fn run_subagent_execution_wiring(
 }
 
 pub(super) fn subagent_graph_store(config_path: &Path) -> Arc<dyn AgentGraphStore> {
-    resolved_axon_root(config_path)
-        .ok()
-        .map(|root| root.join("data").join("subagent-graph.json"))
-        .and_then(|path| {
-            FileAgentGraphStore::open(path)
-                .ok()
-                .map(|store| Arc::new(store) as Arc<dyn AgentGraphStore>)
-        })
-        .unwrap_or_else(|| Arc::new(LocalAgentGraphStore::default()))
+    let path = match resolved_axon_root(config_path) {
+        Ok(root) => root.join("data").join("subagent-graph.json"),
+        Err(reason) => {
+            axon_logger::warning(&format!(
+                "子代理图存储根目录解析失败，回退内存存储：{reason}"
+            ));
+            return Arc::new(LocalAgentGraphStore::default());
+        }
+    };
+    match FileAgentGraphStore::open(&path) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            axon_logger::warning(&format!(
+                "子代理图存储打开失败，回退内存存储（{}）：{error:?}",
+                path.display()
+            ));
+            Arc::new(LocalAgentGraphStore::default())
+        }
+    }
 }

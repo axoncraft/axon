@@ -5,8 +5,13 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -16,6 +21,9 @@ use serde::{Deserialize, Serialize};
 use crate::{AgentGraphStore, LocalAgentGraphStore};
 
 const AGENT_GRAPH_FILE_REASON_IO: &str = "agent_graph_file:io";
+const OPEN_ATTEMPTS: usize = 3;
+const OPEN_RETRY_DELAY: Duration = Duration::from_millis(5);
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 文件持久化 AgentGraphStore。
 #[derive(Debug, Clone)]
@@ -29,13 +37,24 @@ impl FileAgentGraphStore {
     /// 打开或创建一个文件持久化 graph store。
     pub fn open(path: impl AsRef<Path>) -> AxonResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let store = Self {
-            path,
-            inner: LocalAgentGraphStore::new(),
-            write_lock: Arc::new(tokio::sync::Mutex::new(())),
-        };
-        store.load_from_disk()?;
-        Ok(store)
+        let mut last_error = None;
+        for attempt in 0..OPEN_ATTEMPTS {
+            let store = Self {
+                path: path.clone(),
+                inner: LocalAgentGraphStore::new(),
+                write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            };
+            match store.load_from_disk() {
+                Ok(()) => return Ok(store),
+                Err(error) => {
+                    last_error = Some(error);
+                    if attempt + 1 < OPEN_ATTEMPTS {
+                        std::thread::sleep(OPEN_RETRY_DELAY);
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| AxonError::runtime_failure(AGENT_GRAPH_FILE_REASON_IO)))
     }
 
     fn load_from_disk(&self) -> AxonResult<()> {
@@ -103,9 +122,39 @@ impl FileAgentGraphStore {
         }
         let content = serde_json::to_string_pretty(&snapshot)
             .map_err(|_| AxonError::runtime_failure(AGENT_GRAPH_FILE_REASON_IO))?;
-        fs::write(&self.path, content)
-            .map_err(|_| AxonError::runtime_failure(AGENT_GRAPH_FILE_REASON_IO))
+        write_snapshot_atomically(&self.path, content.as_bytes())
     }
+}
+
+/// 原子替换快照：同目录临时文件落盘后改名覆盖目标。
+///
+/// 直接 `fs::write` 会先截断目标再写入，并发重开图存储的读者会读到空文件或半截 JSON，
+/// 被调用方回退成空内存 store 后整棵子代理树就丢了；改名后读者只可能看到完整旧/新快照。
+fn write_snapshot_atomically(path: &Path, content: &[u8]) -> AxonResult<()> {
+    let temporary = temporary_snapshot_path(path);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(AxonError::runtime_failure(format!(
+            "{AGENT_GRAPH_FILE_REASON_IO}:{error}"
+        )));
+    }
+    Ok(())
+}
+
+fn temporary_snapshot_path(path: &Path) -> PathBuf {
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("subagent-graph.json");
+    path.with_file_name(format!(".{name}.{}.{sequence}.tmp", std::process::id()))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -411,6 +460,71 @@ mod tests {
             runtime.status(&crate::AgentPath::parse("/root/build").unwrap()),
             crate::AgentStatus::NotFound
         );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+    #[test]
+    fn concurrent_reopen_never_observes_partial_snapshot() {
+        let path = graph_path();
+        let now = 100;
+        let store = FileAgentGraphStore::open(&path).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for id in 1..=512_u64 {
+                let node = if id == 1 {
+                    ThreadSpawnNode::new(1, "root".into(), "E:/zbg".into(), 0, None, now)
+                        .with_agent_path("/root")
+                } else {
+                    ThreadSpawnNode::new(
+                        id,
+                        format!("child-{id}"),
+                        "E:/zbg".into(),
+                        1,
+                        Some(1),
+                        now,
+                    )
+                    .with_agent_path(format!("/root/child-{id}"))
+                };
+                store.create_thread_node(node).await.unwrap();
+            }
+        });
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let path = path.clone();
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let mut reopens = 0_usize;
+                while !stop.load(Ordering::Relaxed) {
+                    let reopened =
+                        FileAgentGraphStore::open(&path).expect("并发写期间图存储必须可重开");
+                    let nodes = rt.block_on(reopened.list_all_threads()).unwrap();
+                    assert_eq!(
+                        nodes.len(),
+                        512,
+                        "重开必须看到完整快照，不能读到空文件或半截 JSON"
+                    );
+                    reopens += 1;
+                }
+                reopens
+            })
+        };
+        rt.block_on(async {
+            for step in 0..120_u64 {
+                store
+                    .update_thread_node(1, None, Some(format!("step-{step}")), None)
+                    .await
+                    .unwrap();
+            }
+        });
+        stop.store(true, Ordering::Relaxed);
+        let reopens = reader.join().expect("读线程不应崩溃");
+        assert!(reopens > 0, "读线程至少完成一次重开校验");
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
