@@ -619,3 +619,15 @@ fn memory_turn_hits(hits: &[MemoryHybridHit]) -> Vec<MemoryTurnHit> {
 pub fn guidance_origin_hint(origin: MemorySourceOrigin) -> bool {
     origin == MemorySourceOrigin::AgentProcedure
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axon_config::AxonConfig;
+
+    #[test]
+    fn memory_embedding_dimension_defaults_to_1024_when_unconfigured() {
+        let config = AxonConfig::default();
+        assert_eq!(memory_embedding_dimension(&config), 1024);
+    }
+}

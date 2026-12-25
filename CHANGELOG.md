@@ -10,7 +10,7 @@
 
 ### Removed
 
-- 移除 `memory.embedding.dimension` 全局配置项，Memory 向量维度统一取模型目录中所选模型的 `embedding_dimension`；旧配置中残留的 `dimension` 键会被忽略。
+- 移除 `memory.embedding.dimension` 全局配置项，Memory 向量维度统一取模型目录中所选模型的 `embedding_dimension`（未配置时默认 `1024`）；旧配置中残留的 `dimension` 键会被忽略。
 
 ## [0.0.5] - 2026-12-05
 

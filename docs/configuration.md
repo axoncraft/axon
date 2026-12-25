@@ -183,7 +183,7 @@ Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gat
 | `memory.embedding.model` | 字符串 | `supports_embedding = true` 模型的 `name` 或 `id`；启用时不能为空 | `""` |
 | `skills.disabled` | 字符串数组 | 任意 Skill name | `[]` |
 
-启用后向量维度直接取所选模型的 `embedding_dimension`，没有单独的全局维度配置；旧配置中残留的 `memory.embedding.dimension` 会被忽略。
+启用后向量维度直接取所选模型的 `embedding_dimension`，没有单独的全局维度配置；未启用或未匹配到模型维度时回落 `1024`；旧配置中残留的 `memory.embedding.dimension` 会被忽略。
 
 ### 地理位置上下文
 

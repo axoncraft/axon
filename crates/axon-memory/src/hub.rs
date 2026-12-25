@@ -21,8 +21,8 @@ pub(crate) mod hub_embedding;
 #[path = "hub_search.rs"]
 pub(crate) mod hub_search;
 
-/// 默认 embedding 维度。
-pub const MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION: usize = 384;
+/// 默认 embedding 维度（未配置模型维度时的回落值）。
+pub const MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION: usize = 1024;
 
 /// 列表归档过滤状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
