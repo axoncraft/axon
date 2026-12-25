@@ -95,11 +95,16 @@ axon daemon attach <SESSION_ID>        # 重新挂接到指定会话事件流
 axon serve --host 127.0.0.1 --port 3000
 ```
 
-Daemon 是 Axon 的常驻后台服务，负责接收输入、按工作区有序执行、托管定时任务、维护记忆治理并提供本机网关。客户端断开后，后台工作继续执行到终态。
+Daemon 是 Axon 的常驻后台服务，负责接收输入、按工作区有序执行、托管定时任务并提供本机网关。客户端断开后，后台工作继续执行到终态。
 
 ## 5. 自动化、统计与度量
 
 ```bash
+axon memory --help                     # 记忆卡片管理（stats / doctor / list / search / write / inspect / consolidate / quality / export / forget / archive）
+axon memory write --kind preference --summary "偏好 PowerShell 7" --evidence "用户明确要求"   # 写入个人偏好
+axon memory write --kind experience --summary "构建需隔离环境" --evidence "实测记录" --workspace-path <仓库路径>
+axon memory search "PowerShell" --limit 5    # 混合检索记忆卡片
+axon memory doctor --repair            # 校验加速索引完整性并自动重建异常代际
 axon cron --help                       # 管理定时任务（list / create / update / pause / resume / run / remove / tick / holiday）
 axon cron create --name 巡检 --schedule "0 9 * * *" --prompt "巡检仓库" --wake session:session-01ARZ3NDEKTSV4RRFFQ69G5FAV
                                        # --wake 决定执行完唤醒哪条会话：向它注入一轮主 turn 继续跟进；

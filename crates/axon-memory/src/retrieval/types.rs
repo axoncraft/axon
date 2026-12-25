@@ -30,6 +30,8 @@ pub struct MemoryHybridQuery {
     pub kinds: Option<Vec<MemoryKind>>,
     /// 更新时间闭区间毫秒 `[start, end]`。
     pub time_range: Option<(i64, i64)>,
+    /// 可选 Token 预算（传入时启用贪心背包装箱 + Palace 强锚点保底）。
+    pub max_tokens: Option<usize>,
 }
 
 /// 检索作用域过滤。

@@ -174,6 +174,10 @@ fn stable_prompt_defines_tool_and_workplace_boundaries() {
         tool_policy.contains("每次提交完整计划快照，全局仅允许存在至多一个 `in_progress`"),
         "计划状态机必须限定单 in_progress"
     );
+    assert!(
+        tool_policy.contains("进展即更新") && tool_policy.contains("收尾前核对"),
+        "计划纪律必须写明进展即更新与收尾前核对"
+    );
     assert!(tool_policy.contains("多个互不依赖的 sidecar 应在同一条消息里一次发出"));
     assert!(tool_policy.contains("写可以同批，前提是各写各的文件"));
     assert!(tool_policy.contains("写入集不可判定的命令仍独占整批"));

@@ -154,6 +154,59 @@ fn group_audience_filters_global_memory_before_injection() {
 }
 
 #[test]
+fn group_workspace_policy_filters_personal_namespace_cards_but_keeps_workspace_cards() {
+    let snapshot = AgentContextRuntime.snapshot(AgentContextSnapshotInput {
+        pane_id: PaneId(11),
+        cwd: "E:\\zbg\\axon-code".to_owned(),
+        git_state: None,
+        shell_history: Vec::new(),
+        command_activity: None,
+        apply_history: Vec::new(),
+        chat_history: Vec::new(),
+        total_limit: TokenBudget::new(1024).unwrap(),
+        reserved_for_tools: TokenBudget::new(1).unwrap(),
+    });
+    let mut personal = memory_hit(42, MemorySourceOrigin::ExplicitUserPreference);
+    personal.record.memory_kind = axon_domain::MemoryKind::Preference;
+    personal.record.scope = "personal";
+    personal.record.namespace_ref = Some("personal:owner-real".to_owned());
+    personal.record.user_ref = Some("owner-real".to_owned());
+    let mut home_ws = memory_hit(43, MemorySourceOrigin::DebuggingExperience);
+    home_ws.record.namespace_ref = Some(axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned());
+
+    let group_injected = AgentContextRuntime.inject_memory_recall(
+        snapshot.clone(),
+        &AgentMemoryRecallInput {
+            hits: vec![personal.clone(), home_ws.clone()],
+            code_symbol_hits: Vec::new(),
+            audience: AudienceContext::new(AudienceKind::Group, DisclosurePolicy::Workspace),
+        },
+    );
+    let group_memory = group_injected
+        .sections
+        .iter()
+        .find(|section| section.kind() == AgentContextSectionKind::MemoryRecall)
+        .expect("群聊仍应保留 Workspace 卡片");
+    assert!(!group_memory.content().contains("memory-ref:layer-42"));
+    assert!(group_memory.content().contains("memory-ref:layer-43"));
+
+    let private_injected = AgentContextRuntime.inject_memory_recall(
+        snapshot,
+        &AgentMemoryRecallInput {
+            hits: vec![personal, home_ws],
+            code_symbol_hits: Vec::new(),
+            audience: private_audience(),
+        },
+    );
+    let private_memory = private_injected
+        .sections
+        .iter()
+        .find(|section| section.kind() == AgentContextSectionKind::MemoryRecall)
+        .expect("私聊应注入 Personal 卡片");
+    assert!(private_memory.content().contains("memory-ref:layer-42"));
+}
+
+#[test]
 fn ledger_context_precedes_memory_and_drops_invalid_decision() {
     let scope = ScopeRef::workspace("ledger-workspace").unwrap();
     let task = GoalRecord::new(

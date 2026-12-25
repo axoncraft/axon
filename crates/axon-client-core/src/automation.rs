@@ -122,25 +122,30 @@ pub fn cron_remove(job_id: String) -> Result<Value, String> {
     gateway::delete_json(&path(&job_id, ""))
 }
 
-/// 列出当前可见面的记忆时间轴页面。
+/// 读取记忆时间轴或按关键词检索，不指定类型时覆盖全部类型。
 pub fn memory_list(
-    memory_kind: String,
+    memory_kind: Option<String>,
     scope: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
     cursor_updated_at_ms: Option<u64>,
     cursor_memory_id: Option<String>,
+    query: Option<String>,
 ) -> Result<Value, String> {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("memoryKind", memory_kind.trim());
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    let kind = memory_kind.as_deref().unwrap_or_default().trim();
+    params.append_pair("memoryKind", if kind.is_empty() { "all" } else { kind });
+    if let Some(text) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.append_pair("q", text);
+    }
     if let Some(scope) = scope
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        query.append_pair("scope", scope);
+        params.append_pair("scope", scope);
     }
-    query.append_pair(
+    params.append_pair(
         "status",
         status
             .as_deref()
@@ -149,18 +154,18 @@ pub fn memory_list(
             .unwrap_or("active"),
     );
     let page_size = limit.unwrap_or(50).clamp(1, 100).to_string();
-    query.append_pair("limit", &page_size);
+    params.append_pair("limit", &page_size);
     if let Some(value) = cursor_updated_at_ms {
-        query.append_pair("cursorUpdatedAtMs", &value.to_string());
+        params.append_pair("cursorUpdatedAtMs", &value.to_string());
     }
     if let Some(value) = cursor_memory_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        query.append_pair("cursorMemoryId", value);
+        params.append_pair("cursorMemoryId", value);
     }
-    gateway::get_json(&format!("/memory?{}", query.finish()))
+    gateway::get_json(&format!("/memory?{}", params.finish()))
 }
 
 /// 读取当前可见面的记忆统计；`status` 决定页签计数的口径。
@@ -199,7 +204,15 @@ pub fn memory_write(input: Value) -> Result<Value, String> {
     gateway::post_json("/memory", &input)
 }
 
-/// 遗忘记忆并写入 tombstone。
+/// 原地修订或以新卡替代目标记忆。
+pub fn memory_update(memory_id: String, input: Value) -> Result<Value, String> {
+    if memory_id.is_empty() || !memory_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("记忆编号必须是十进制数字".to_owned());
+    }
+    gateway::post_json(&format!("/memory/{memory_id}"), &input)
+}
+
+/// 将记忆移入回收站。
 pub fn memory_forget(memory_id: String) -> Result<Value, String> {
     gateway::post_json(&format!("/memory/{memory_id}/forget"), &json!({}))
 }

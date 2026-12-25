@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use axon_agent_runtime::{
     AgentModelLocalFileRef, AgentModelLocalImageRef, AgentModelMessage, AgentModelMessageKind,
-    AgentModelMessageSource, AgentRunToolOutputPolicy, AgentRunToolResultReceipt, ProviderToolCall,
+    AgentModelMessageSource, AgentRunToolOutputPolicy, AgentRunToolResultReceipt,
+    AgentRuntimeNoteKind, ProviderToolCall, UpdatePlanToolExecutionReceipt,
     agent_run_tool_calls_message, agent_run_tool_result_messages,
 };
 use axon_session::{
@@ -13,7 +14,13 @@ use axon_session::{
 };
 
 fn thread_history_json(detail: &ThreadDetail) -> Result<String, String> {
-    model_messages_from_turns(&detail.turns, &detail.folded_tool_call_ids)
+    let mut messages = serde_json::from_str::<Vec<serde_json::Value>>(&model_messages_from_turns(
+        &detail.turns,
+        &detail.folded_tool_call_ids,
+    )?)
+    .map_err(|error| format!("模型历史 JSON 无效：{error}"))?;
+    ensure_active_plan_in_history(detail, &mut messages);
+    serde_json::to_string(&messages).map_err(|error| format!("历史序列化失败：{error}"))
 }
 
 pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String, String> {
@@ -39,7 +46,91 @@ pub(crate) fn thread_model_history_json(detail: &ThreadDetail) -> Result<String,
             .into_iter()
             .filter_map(|message| model_message_history_value(&message).ok()),
     );
+    ensure_active_plan_in_history(detail, &mut messages);
     serde_json::to_string(&messages).map_err(|error| format!("历史序列化失败：{error}"))
+}
+
+/// 存量已换窗会话的恢复兜底：可见窗口里没有最新 `update_plan` 快照时，
+/// 从 `detail.turns` 的落盘回执补一条 ContinuationRestore runtime note。
+///
+/// 只在会话恢复装配历史时调用，不进入每轮请求路径；插在可见 `<active-plan>` 块之后
+/// （无块则 checkpoint 之后，再无则最前），使逆序取最新快照时新补的快照优先；
+/// 快照一致时跳过，保证同 detail 重复调用逐字节一致、不扰动前缀缓存。
+fn ensure_active_plan_in_history(detail: &ThreadDetail, messages: &mut Vec<serde_json::Value>) {
+    let Some(plan) = latest_plan_receipt_from_detail(detail) else {
+        return;
+    };
+    let visible = messages
+        .iter()
+        .rev()
+        .filter(|value| message_may_carry_active_plan(value))
+        .find_map(|value| {
+            serde_json::from_value::<AgentModelMessage>(value.clone())
+                .ok()
+                .and_then(|message| axon_agent_runtime::latest_active_plan(&[message]))
+        });
+    if visible.as_ref().is_some_and(|current| *current == plan) {
+        return;
+    }
+    let Ok(note) = model_message_history_value(&AgentModelMessage::runtime_note(
+        AgentRuntimeNoteKind::ContinuationRestore,
+        axon_agent_runtime::active_plan_note_text(&plan),
+    )) else {
+        return;
+    };
+    let insert_at: usize = messages
+        .iter()
+        .rposition(|value| {
+            value
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|content| content.contains(axon_agent_runtime::ACTIVE_PLAN_OPEN))
+        })
+        .or_else(|| {
+            messages.iter().position(|value| {
+                serde_json::from_value::<AgentModelMessage>(value.clone())
+                    .map(|message| message.kind == AgentModelMessageKind::ConversationCheckpoint)
+                    .unwrap_or(false)
+            })
+        })
+        .map_or(0, |index| index + 1);
+    messages.insert(insert_at, note);
+}
+
+/// 逆序找最新可见计划前的字面量快筛，避免对每条大消息做整条反序列化。
+pub(super) fn message_may_carry_active_plan(value: &serde_json::Value) -> bool {
+    value
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|content| content.contains(axon_agent_runtime::ACTIVE_PLAN_OPEN))
+        || value
+            .get("provider_metadata")
+            .and_then(|metadata| metadata.get("tool_result"))
+            .and_then(|result| result.get("output"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|output| output.contains("update_plan"))
+}
+
+/// 逆序扫 `detail.turns` 的落盘 ToolResult 回执元数据，取最近一次有效 `update_plan` 快照。
+fn latest_plan_receipt_from_detail(
+    detail: &ThreadDetail,
+) -> Option<UpdatePlanToolExecutionReceipt> {
+    for turn in detail.turns.iter().rev() {
+        for item in turn.history_items.iter().rev() {
+            if let ThreadHistoryItem::ToolResult {
+                tool_name,
+                receipt: Some(receipt),
+                ..
+            } = item
+                && (tool_name == "update_plan" || tool_name == "builtin.update_plan")
+                && let Some(metadata) = receipt.metadata.as_ref()
+                && let Some(plan) = axon_agent_runtime::active_plan_from_metadata(metadata)
+            {
+                return Some(plan);
+            }
+        }
+    }
+    None
 }
 
 /// 换窗后活动窗口投影缺失：不读归档分片、不加载任何旧轮次，直接按空历史开启当前窗口。
@@ -327,7 +418,7 @@ fn append_turn_model_messages<'a>(
     }
 }
 
-fn model_message_history_value(
+pub(super) fn model_message_history_value(
     message: &AgentModelMessage,
 ) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::to_value(message)
@@ -599,6 +690,9 @@ fn history_status_name(status: ThreadHistoryStatus) -> String {
     .to_owned()
 }
 
+#[cfg(test)]
+#[path = "run_thread_model_history_plan_tests.rs"]
+mod active_plan_tests;
 #[cfg(test)]
 #[path = "run_thread_model_history_tests.rs"]
 mod tests;

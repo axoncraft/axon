@@ -67,6 +67,16 @@ impl std::fmt::Debug for FileWriteLock {
 impl FileWriteLock {
     /// 在指定目录下获取排他锁（跨进程与进程内多线程均互斥）。
     pub fn acquire(lock_dir: &Path, name: &str) -> AxonResult<Self> {
+        Self::open_lock_file(lock_dir, name, false)?
+            .ok_or_else(|| AxonError::memory_persistence("锁文件获取失败"))
+    }
+
+    /// 非阻塞尝试获取排他锁（被其它进程或线程占用时返回 `Ok(None)`）。
+    pub fn try_acquire(lock_dir: &Path, name: &str) -> AxonResult<Option<Self>> {
+        Self::open_lock_file(lock_dir, name, true)
+    }
+
+    fn open_lock_file(lock_dir: &Path, name: &str, non_blocking: bool) -> AxonResult<Option<Self>> {
         fs::create_dir_all(lock_dir)
             .map_err(|error| AxonError::memory_persistence(format!("创建锁目录失败: {error}")))?;
         let path = lock_dir.join(format!("{name}.lock"));
@@ -79,10 +89,20 @@ impl FileWriteLock {
             .map_err(|error| {
                 AxonError::memory_persistence(format!("打开锁文件失败 {}: {error}", path.display()))
             })?;
-        file.lock().map_err(|error| {
-            AxonError::memory_persistence(format!("获取文件锁失败 {}: {error}", path.display()))
-        })?;
-        Ok(Self { file })
+        if non_blocking {
+            match file.try_lock() {
+                Ok(()) => Ok(Some(Self { file })),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(std::fs::TryLockError::Error(error)) => Err(AxonError::memory_persistence(
+                    format!("尝试获取文件锁失败 {}: {error}", path.display()),
+                )),
+            }
+        } else {
+            file.lock().map_err(|error| {
+                AxonError::memory_persistence(format!("获取文件锁失败 {}: {error}", path.display()))
+            })?;
+            Ok(Some(Self { file }))
+        }
     }
 }
 

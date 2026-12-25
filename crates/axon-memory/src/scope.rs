@@ -178,10 +178,13 @@ pub fn memory_scope_refs_with_namespace(cwd: &Path, namespace_ref: &str) -> Memo
     scope
 }
 
-/// 规范化外部传入的 workspace namespace（去掉重复 `workspace:` 前缀）。
+/// 规范化外部传入的 namespace：保留 `personal:<owner>` 与全局兼容别名，workspace 前缀幂等归一。
 #[must_use]
 pub fn normalize_namespace_ref(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.starts_with("personal:") || trimmed == MEMORY_GLOBAL_NAMESPACE_REF {
+        return trimmed.to_owned();
+    }
     let stripped = trimmed
         .strip_prefix("workspace:")
         .unwrap_or(trimmed)

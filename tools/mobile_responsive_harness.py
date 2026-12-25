@@ -135,10 +135,9 @@ HARNESS_BRIDGE_JS = r"""
   };
   const sampleMemories = [
     {
-      memoryId: 'mem-1',
-      memoryKind: 'profile',
-      scope: 'personal',
-      state: 'active',
+      memoryId: '101', memoryKind: 'profile', scope: 'personal', state: 'strong',
+      title: '移动端操作习惯', uri: 'memory:101', tags: ['触控'], createdAtMs: nowMs - 600000,
+      evidence: '用户确认了触控热区要求', triggerCue: '设计手机按钮时', body: '小屏保持单列布局。',
       memorySummary: '移动端保持原生紧凑排布与透明 44px 触控热区',
       confidenceBasisPoints: 9600,
       decayedScoreBasisPoints: 9300,
@@ -148,10 +147,9 @@ HARNESS_BRIDGE_JS = r"""
       archivedAtMs: null,
     },
     {
-      memoryId: 'mem-2',
-      memoryKind: 'profile',
-      scope: 'workspace:axon-code',
-      state: 'active',
+      memoryId: '102', memoryKind: 'knowledge', scope: 'workspace', state: 'strong',
+      title: '手势导航', namespaceRef: 'workspace:axon-code', uri: 'memory:102', tags: ['手势'],
+      evidence: '窄屏导航验收结果', body: '不接管左侧系统返回。', createdAtMs: nowMs - 950000,
       memorySummary: '全面屏手势模式下避让左侧系统返回热区',
       confidenceBasisPoints: 9100,
       decayedScoreBasisPoints: 8900,
@@ -429,24 +427,45 @@ HARNESS_BRIDGE_JS = r"""
         case 'conversation_unsubscribe':
           return null;
         case 'memory_scopes':
-          return {
-            status: 'ok',
-            scopes: [{ scope: 'workspace:axon-code', scopeKind: 'workspace', namespaceRef: 'axon-code', label: 'axon-code', recordCount: 2 }],
-            needsRepair: false,
-          };
+          return { status: 'memory_ready', scopes: [
+            { scope: 'personal', scopeKind: 'personal', namespaceRef: 'personal:owner', label: '个人记忆', recordCount: 1 },
+            { scope: 'workspace:axon-code', scopeKind: 'workspace', namespaceRef: 'workspace:axon-code', label: 'axon-code', recordCount: 1 },
+          ] };
         case 'memory_stats':
-          return {
-            status: 'ok',
-            scope: 'all',
-            totalRecords: 2,
-            activeRecords: 2,
-            archivedRecords: 0,
-            memoryKindCounts: [{ memoryKind: 'profile', count: 2 }],
-            needsRepair: false,
-            legacyRecordTables: [],
-          };
-        case 'memory_list':
-          return { records: sampleMemories, nextCursor: null, needsRepair: false };
+        case 'memory_list': {
+          const visible = sampleMemories.filter(r => (!args.scope || args.scope === 'all' || [r.scope, r.namespaceRef].includes(args.scope))
+            && (args.status === 'all' || Boolean(r.archivedAtMs) === (args.status === 'archived')));
+          const records = visible.filter(r => (!args.memoryKind || args.memoryKind === 'all' || r.memoryKind === args.memoryKind)
+            && (!args.query || JSON.stringify(r).includes(args.query))).map(r => ({...r, matchSource: args.query ? 'lexical' : undefined}));
+          return { status: 'memory_ready', scope: args.scope || 'all', totalRecords: visible.length, supersededRecords: 0,
+            activeRecords: visible.filter(r => !r.archivedAtMs).length, archivedRecords: visible.filter(r => r.archivedAtMs).length,
+            memoryKindCounts: [...new Set(visible.map(r => r.memoryKind))].map(memoryKind => ({memoryKind, count: visible.filter(r => r.memoryKind === memoryKind).length})),
+            records, nextCursor: null };
+        }
+        case 'memory_get': {
+          const record = sampleMemories.find(r => r.memoryId === args.memoryId);
+          if (!record) throw new Error('找不到记忆');
+          return { status: 'memory_ready', record, body: record.body, lineage: { supersedes: [], supersededBy: null } };
+        }
+        case 'memory_write':
+        case 'memory_update': {
+          const prior = sampleMemories.find(r => r.memoryId === args.memoryId);
+          const record = args.input.reviseInPlace && prior ? prior : {memoryId: String(Date.now()), scope: prior?.scope || 'personal'};
+          Object.assign(record, args.input, {memorySummary: args.input.summary, state: 'strong', updatedAtMs: Date.now()});
+          if (prior !== record) sampleMemories.unshift(record);
+          if (prior && record !== prior) prior.archivedAtMs = Date.now();
+          return { status: 'memory_written', records: [{...record, embeddingStatus: 'queued'}] };
+        }
+        case 'memory_unarchive':
+        case 'memory_archive':
+          sampleMemories.find(r => r.memoryId === args.memoryId).archivedAtMs = cmd === 'memory_archive' ? Date.now() : null;
+          return { status: 'ok', memoryId: args.memoryId };
+        case 'memory_forget':
+        case 'memory_remove': {
+          const i = sampleMemories.findIndex(r => r.memoryId === args.memoryId);
+          if (i >= 0) sampleMemories.splice(i, 1);
+          return { status: 'ok', memoryId: args.memoryId };
+        }
         case 'voice_config_read':
           return { frontModel: null, channels: [], models: [], protocols: ['volcengine-ark-multimodal', 'dashscope'], roles: ['asr', 'tts'] };
         case 'pricing_rules':

@@ -11,8 +11,7 @@ use axon_domain::{
     AudienceContext, DecisionRecord, DisclosurePolicy, GoalRecord, GoalStatus, PaneId,
     ResultRecord, ScopeRef, TokenBudget,
 };
-use axon_memory::MEMORY_GLOBAL_NAMESPACE_REF;
-use axon_memory::MemoryHybridHit;
+use axon_memory::{MEMORY_GLOBAL_NAMESPACE_REF, MemoryHybridHit, is_personal_kind};
 
 use crate::{
     AgentPaneApplyHistoryRecord, AgentPaneChatHistoryRecord, AgentPaneGitState, ContextBudgetPlan,
@@ -466,6 +465,16 @@ pub fn filter_memory_hits_for_audience(
 
 fn is_global_memory_hit(hit: &MemoryHybridHit) -> bool {
     let record = &hit.record;
+    if record.scope == "personal" || is_personal_kind(record.memory_kind) {
+        return true;
+    }
+    if record
+        .namespace_ref
+        .as_deref()
+        .is_some_and(|ns| ns.starts_with("personal:"))
+    {
+        return true;
+    }
     record.user_ref.is_none()
         && record.namespace_ref.as_deref() == Some(MEMORY_GLOBAL_NAMESPACE_REF)
 }

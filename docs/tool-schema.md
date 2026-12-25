@@ -8,7 +8,7 @@
 
 - `builtin.search.paths`、`builtin.glob.paths`：路径字符串或路径字符串数组。
 - `builtin.glob.include`：单个 `files`、`directories`、`all`，或最多两项的非空数组（如 `["files","directories"]`）；省略时默认为 `all`。
-- `builtin.memory_write.supersedes_memory_ids`：单个正整数 Memory ID 或正整数数组。
+- `builtin.memory_write.supersedes_memory_ids` 与 `builtin.memory_read.memory_ids`：单个正整数或十进制字符串 Memory ID，或对应数组（超出 JS 安全整数范围的 ID 必须用十进制字符串）。
 
 例如，下面两种写法等价：
 
@@ -23,17 +23,21 @@
 
 `builtin.memory_write` 的 `kind` 必须是 `profile`、`preference`、`experience`、`knowledge` 或 `procedure`；`summary` 与 `evidence` 必须是非空字符串。运行时当前不执行敏感关键词过滤，内容通过基础校验后进入既有的 Memory 准入、合并与持久化流程。Personal scope 只接受前两类，Workspace scope 只接受后三类。写入后的 CLI/导出记录使用 `memoryKind` 返回同一稳定代码值。
 
-`builtin.memory_search` 与 `builtin.memory_write` 都声明必填 `intent`（写法与长度同 `builtin.shell_command.intent`）：桌面端与 TUI 的折叠态只显示这一句话，`query`、`summary`、`evidence` 等原始参数留在展开态。
+`builtin.memory_search`、`builtin.memory_write` 与 `builtin.memory_read` 都声明必填 `intent`（写法与长度同 `builtin.shell_command.intent`）：桌面端与 TUI 的折叠态只显示这一句话，其余参数留在展开态。
 
-桌面端记忆管理 Gateway 使用 `/api/v1/memory`：列表请求必须提供 `memoryKind`，并支持 `scope`、`limit`、`cursorUpdatedAtMs`、`cursorMemoryId`；统计使用 `/stats`（同样接受 `scope`）；实际存在的 scope 列表使用 `/scopes`；详情使用 `/{memoryId}`；创建使用 `POST /memory`；修改使用 `POST /memory/{memoryId}`，通过 `supersedesMemoryIds` 形成替代关系；遗忘使用 `POST /memory/{memoryId}/forget` 写入 tombstone；物理删除使用 `DELETE /memory/{memoryId}`。
+- `builtin.memory_search`（schema v3）必填 `query` 与 `intent`；可选 `limit`（正整数，默认 5）、`since_ms` / `until_ms`（成对出现的毫秒时间戳闭区间）、`max_tokens`（整数，最小 64；传入时按 token 预算装箱并在预算内优先保底强锚点卡，返回 `truncated` 标记是否还有剩余候选未装入）。返回 `hits` 每项含 `memoryId`、`uri`、`scoreBasisPoints`、`textRank`、`vectorRank`、`memoryKind`、`scope`、`title`、`summary`、`contentRef`，以及顶层 `embeddingStatus`、`embeddingReason`。
+- `builtin.memory_read`（schema v1）用于 L2 全文借阅：必填 `intent`，`uris`（取自 `memory_search` 返回的 `uri`）与 `memory_ids`（单个或数组）至少提供一个；返回对应卡片的完整 `summary`、`evidence`、`body`、标签与演化信息。先用 `memory_search` 定位摘要，再用 `memory_read` 读取真正需要的少数卡片全文。
+- `builtin.memory_write`（schema v7）必填 `kind`、`summary`、`evidence`、`intent`；可选 `supersedes_memory_ids`（替代旧卡 ID，旧卡立即退出召回）、`title`（短标题）、`trigger_cue`（触发场景线索）、`tags`（字符串数组，最多 10 个，每个不超过 32 字符）、`body`（补充正文，供 `memory_read` 读取）。写入会先生成独立 Markdown 文件落盘，返回回执时即可被 `memory_search` 命中；语义向量在后台异步计算（回执 `embeddingStatus` 为 `queued` / `disabled` / `ready`）。写入端没有原地修订参数，原地修订通过下方管理接口 `POST /api/v1/memory/{memoryId}` 完成。
+
+桌面端与移动端记忆管理 Gateway 使用 `/api/v1/memory`：列表 `memoryKind` 可选（缺省或 `all` 表示全部 5 类，也可用 `kind` 别名），并支持 `scope`、`status`（`active`/`archived`/`all`）、`q`（非空时按关键词与向量混合检索，直接返回上限内结果且 `nextCursor` 为 null）、`limit`（默认 50、上限 100）、`cursorUpdatedAtMs`、`cursorMemoryId`；统计使用 `/stats`（同样接受 `scope`、`status`，返回 `totalRecords`、`activeRecords`、`archivedRecords`、`supersededRecords` 与 `memoryKindCounts`）；实际存在的 scope 列表使用 `/scopes`；详情使用 `/{memoryId}`（返回 `record`、`body` 与 `lineage`）；创建使用 `POST /memory`；修改使用 `POST /memory/{memoryId}`（默认 `supersedesMemoryIds` / 路径 ID 形成替代关系，传 `reviseInPlace: true` 或 `mode: "revise"` 则原地修订该条，保持 `memoryId` 不变）；遗忘使用 `POST /memory/{memoryId}/forget`（移入 `.trash/` 回收目录）；物理删除使用 `DELETE /memory/{memoryId}`。
 
 `scope` 取值为 `all`（默认）、`personal`、`workspace` 或 `workspace:<namespace>`；缺省时返回当前 owner 的 Personal 记录加全部 Workspace 记录，其他 owner 的 Personal 记录不出现在任何读取路径。Gateway 从当前 owner 派生 Personal scope，并拒绝客户端提交 `userRef`、`namespaceRef` 等身份字段。列表按 `updatedAtMs DESC, memoryId ASC` 排序，用 `(updatedAtMs, memoryId)` 游标翻页，单页上限 100 条。
 
-`memoryId` 与游标 `memoryId` 一律为十进制字符串：id 是 u64，超出 JS 安全整数区间，按数字传输会在 WebView 内被舍入并打错目标。`supersedesMemoryIds` 同样以字符串为准，并兼容未丢精度的数字。时间轴行还返回 `confidenceBasisPoints`、`decayedScoreBasisPoints`（按 30 天半衰期、以 `lastActiveAtMs` 起算的指数衰减）、`halfLifeDays`、`lastActiveAtMs`；`namespaceRef`、`repoRef` 等内部派生字段不下发。
+`memoryId` 与游标 `memoryId` 一律为十进制字符串：id 是 u64，超出 JS 安全整数区间，按数字传输会在 WebView 内被舍入并打错目标。`supersedesMemoryIds` 同样以字符串为准，并兼容未丢精度的数字。列表与详情行还返回 `title`、`uri`、`triggerCue`、`tags`、`evidence`、`supersededBy`、`supersededByUri`、`confidenceBasisPoints`、`decayedScoreBasisPoints`、`halfLifeDays`、`lastActiveAtMs`；搜索命中时另附 `matchSource`（`lexical` / `vector` / `both`）与 `embeddingStatus`。半衰期按类型区分：画像与偏好约 365 天、知识与流程约 180 天、经验约 60 天。
 
-写请求体的 `memoryKind`、`summary`、`evidence` 必填。`experience`、`knowledge`、`procedure` 属于 Workspace 记忆，必须额外提供 `workspacePath`（文件夹绝对路径），Gateway 用该目录经 Workspace Registry 派生 namespace 与 `repoRef`；`profile`、`preference` 属于 Personal 记忆，提供 `workspacePath` 会被拒绝。请求体可以是单条对象、对象数组或 `{"records": [...]}` 包装体；批量写入先整批校验再落库，任一条非法都不产生半批记录。未知字段一律拒绝。
+写请求体的 `memoryKind`、`summary`、`evidence` 必填。`experience`、`knowledge`、`procedure` 属于 Workspace 记忆，新建时必须额外提供 `workspacePath`（文件夹绝对路径，修订或替代已有卡片时自动继承原卡作用域）；`profile`、`preference` 属于 Personal 记忆，不提供 `workspacePath`。请求体可以是单条对象、对象数组或 `{"records": [...]}` 包装体；批量写入先整批校验再落盘，任一条非法都不产生半批记录。客户端提交 `userRef`、`namespaceRef` 等身份字段会被忽略或拒绝，Personal 归属一律由 Gateway 当前 owner 决定。
 
-所有列表、统计和写操作回执都包含 `needsRepair`，表示检索索引是否需要修复；统计回执另含 `legacyRecordTables`，列出升级时归档的旧记录。
+记忆以 Markdown 文件为唯一权威来源，索引损坏会在下次检索时自动重建，不再产生 `legacyRecordTables` 或存储投影修复告警。
 
 ## 计划更新
 

@@ -14,9 +14,7 @@ use axon_agent_runtime::{
 use axon_config::ConfigLoader;
 use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
 use axon_domain::{MemoryId, MemoryKind};
-use axon_memory::{
-    MemoryArchiveStatus, MemoryCardRecord, MemoryHub, MemoryTimelineCursor, MemoryVisibility,
-};
+use axon_memory::{MemoryArchiveStatus, MemoryCardRecord, MemoryHub, MemoryVisibility};
 use serde_json::{Value, json};
 
 use crate::memory_http_scope::{
@@ -196,10 +194,13 @@ impl MemoryHttpAdapter {
                 MemoryVisibility::All => true,
                 MemoryVisibility::Workspace => rec.scope == "workspace",
                 MemoryVisibility::Personal(o) => {
-                    rec.scope == "personal" && (rec.user_ref.as_deref() == Some(o) || rec.user_ref.is_none())
+                    rec.scope == "personal"
+                        && (rec.user_ref.as_deref() == Some(o) || rec.user_ref.is_none())
                 }
                 MemoryVisibility::OwnerScoped(o) => {
-                    rec.scope == "workspace" || rec.user_ref.as_deref() == Some(o) || rec.user_ref.is_none()
+                    rec.scope == "workspace"
+                        || rec.user_ref.as_deref() == Some(o)
+                        || rec.user_ref.is_none()
                 }
             };
             if !vis_ok {
@@ -209,12 +210,15 @@ impl MemoryHttpAdapter {
             if let Some(map) = row.as_object_mut() {
                 map.insert(
                     "matchSource".to_owned(),
-                    Value::String(match (hit.text_rank.is_some(), hit.vector_rank.is_some()) {
-                        (true, true) => "both",
-                        (true, false) => "lexical",
-                        (false, true) => "vector",
-                        (false, false) => "lexical",
-                    }.to_owned()),
+                    Value::String(
+                        match (hit.text_rank.is_some(), hit.vector_rank.is_some()) {
+                            (true, true) => "both",
+                            (true, false) => "lexical",
+                            (false, true) => "vector",
+                            (false, false) => "lexical",
+                        }
+                        .to_owned(),
+                    ),
                 );
                 map.insert(
                     "scoreBasisPoints".to_owned(),
@@ -384,7 +388,7 @@ impl MemoryHttpAdapter {
         let hub = self.hub()?;
         let dispatcher = MemoryToolDispatcher::new(WRITE_TIMEOUT);
         let mut reports = Vec::with_capacity(planned.len());
-        for (item, (kind, scope, targets, cwd_hint)) in items.iter().zip(planned.into_iter()) {
+        for (item, (kind, scope, targets, cwd_hint)) in items.iter().zip(planned) {
             let now = now_ms();
             let extras = CanonicalWriteExtras {
                 title: item.title.clone(),
@@ -435,6 +439,31 @@ impl MemoryHttpAdapter {
             "records": reports,
             "needsRepair": false,
         }))
+    }
+
+    fn update(&self, id: &str, body: &[u8]) -> Result<Value, MemoryHttpError> {
+        let memory_id = parse_memory_id(id)?;
+        self.ensure_card_visible(memory_id)?;
+        // URL 指定目标卡片：默认修订语义由 body 的 `mode` / `reviseInPlace` 显式决定。
+        let mut value: serde_json::Value = serde_json::from_slice(body).map_err(|error| {
+            MemoryHttpError::bad_request(format!("Memory 更新请求不是合法 JSON：{error}"))
+        })?;
+        if let Some(obj) = value.as_object_mut() {
+            let mode_revise = obj.get("mode").and_then(|v| v.as_str()) == Some("revise");
+            let explicit_revise = obj
+                .get("reviseInPlace")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            obj.remove("mode");
+            if mode_revise || explicit_revise {
+                obj.insert("reviseInPlace".to_owned(), Value::Bool(true));
+            } else {
+                obj.insert("reviseInPlace".to_owned(), Value::Bool(false));
+            }
+        }
+        let patched_body = serde_json::to_vec(&value)
+            .map_err(|error| MemoryHttpError::internal(format!("序列化更新请求失败：{error}")))?;
+        self.write(&patched_body, vec![memory_id])
     }
 
     fn plan_write(
@@ -563,10 +592,7 @@ impl GatewayHttpRouteHandler for MemoryHttpAdapter {
             ("GET", ["scopes"]) => self.scopes(),
             ("GET", [id]) => self.get(id),
             ("POST", []) => self.write(body, Vec::new()),
-            ("POST", [id]) => match parse_memory_id(id) {
-                Ok(memory_id) => self.write(body, vec![memory_id]),
-                Err(error) => Err(error),
-            },
+            ("POST", [id]) => self.update(id, body),
             ("POST", [id, "forget"]) => self.forget(id),
             ("POST", [id, "archive"]) => self.archive(id),
             ("POST", [id, "unarchive"]) => self.unarchive(id),
@@ -582,188 +608,13 @@ impl GatewayHttpRouteHandler for MemoryHttpAdapter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ScopeChoice {
-    All,
-    Personal,
-    Workspace,
-    Namespace(String),
-}
-
-impl ScopeChoice {
-    fn visibility<'a>(&'a self, owner: &'a str) -> MemoryVisibility<'a> {
-        match self {
-            Self::All | Self::Namespace(_) => MemoryVisibility::OwnerScoped(owner),
-            Self::Personal => MemoryVisibility::Personal(owner),
-            Self::Workspace => MemoryVisibility::Workspace,
-        }
-    }
-
-    fn namespace_ref(&self) -> Option<&str> {
-        match self {
-            Self::Namespace(namespace) => Some(namespace),
-            _ => None,
-        }
-    }
-
-    fn search_scopes(
-        &self,
-        adapter: &MemoryHttpAdapter,
-        owner: &str,
-    ) -> Vec<axon_memory::MemoryHybridScope> {
-        match self {
-            Self::Personal => vec![axon_memory::MemoryHybridScope {
-                user_ref: Some(owner.to_owned()),
-                namespace_ref: format!("personal:{owner}"),
-            }],
-            Self::Workspace => adapter
-                .hub()
-                .map(|hub| {
-                    hub.scope_facets(owner)
-                        .into_iter()
-                        .filter(|f| f.scope_kind == "workspace")
-                        .map(|f| axon_memory::MemoryHybridScope {
-                            user_ref: None,
-                            namespace_ref: f.namespace_ref,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Self::Namespace(ns) => vec![axon_memory::MemoryHybridScope {
-                user_ref: None,
-                namespace_ref: ns.clone(),
-            }],
-            Self::All => {
-                let mut scopes = vec![axon_memory::MemoryHybridScope {
-                    user_ref: Some(owner.to_owned()),
-                    namespace_ref: format!("personal:{owner}"),
-                }];
-                if let Ok(hub) = adapter.hub() {
-                    for facet in hub.scope_facets(owner) {
-                        if facet.scope_kind == "workspace" {
-                            scopes.push(axon_memory::MemoryHybridScope {
-                                user_ref: None,
-                                namespace_ref: facet.namespace_ref,
-                            });
-                        }
-                    }
-                }
-                scopes
-            }
-        }
-    }
-
-    fn code(&self) -> &'static str {
-        match self {
-            Self::All | Self::Namespace(_) => "all",
-            Self::Personal => "personal",
-            Self::Workspace => "workspace",
-        }
-    }
-}
-
-fn parse_scope_choice(query: Option<&str>) -> Result<ScopeChoice, MemoryHttpError> {
-    let raw = query_value(query, "scope").unwrap_or_else(|| "all".to_owned());
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "all" || trimmed.is_empty() {
-        return Ok(ScopeChoice::All);
-    }
-    if lower == "personal" {
-        return Ok(ScopeChoice::Personal);
-    }
-    if lower == "workspace" {
-        return Ok(ScopeChoice::Workspace);
-    }
-    if lower.starts_with("workspace:") {
-        return Ok(ScopeChoice::Namespace(
-            axon_memory::normalize_namespace_ref(&trimmed[10..]),
-        ));
-    }
-    Err(MemoryHttpError::bad_request(
-        "scope 必须是 all、personal、workspace 或 workspace:<namespace>",
-    ))
-}
-
-pub(super) fn now_ms() -> u64 {
-    axon_time::unix_now_ms()
-}
-
-fn parse_memory_id(value: &str) -> Result<MemoryId, MemoryHttpError> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .map(MemoryId)
-        .ok_or_else(|| MemoryHttpError::bad_request("memoryId 无效"))
-}
-
-fn parse_status(query: Option<&str>) -> Result<MemoryArchiveStatus, MemoryHttpError> {
-    match query_value(query, "status") {
-        None => Ok(MemoryArchiveStatus::Active),
-        Some(value) => MemoryArchiveStatus::from_code(&value)
-            .ok_or_else(|| MemoryHttpError::bad_request("status 必须是 active、archived 或 all")),
-    }
-}
-
-fn parse_cursor(query: Option<&str>) -> Result<Option<MemoryTimelineCursor>, MemoryHttpError> {
-    let updated = query_value(query, "cursorUpdatedAtMs");
-    let id = query_value(query, "cursorMemoryId");
-    match (updated, id) {
-        (None, None) => Ok(None),
-        (Some(updated), Some(id)) => Ok(Some(MemoryTimelineCursor {
-            updated_at_ms: updated
-                .parse()
-                .map_err(|_| MemoryHttpError::bad_request("cursorUpdatedAtMs 无效"))?,
-            memory_id: id
-                .parse()
-                .map_err(|_| MemoryHttpError::bad_request("cursorMemoryId 无效"))?,
-        })),
-        _ => Err(MemoryHttpError::bad_request(
-            "分页游标必须同时提供更新时间和 memoryId",
-        )),
-    }
-}
-
-fn query_value(query: Option<&str>, key: &str) -> Option<String> {
-    url::form_urlencoded::parse(query?.as_bytes())
-        .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
-}
-
-pub(crate) struct MemoryHttpError {
-    status: u16,
-    message: String,
-}
-
-impl MemoryHttpError {
-    fn bad_request(message: impl Into<String>) -> Self {
-        Self {
-            status: 400,
-            message: message.into(),
-        }
-    }
-    fn not_found(message: impl Into<String>) -> Self {
-        Self {
-            status: 404,
-            message: message.into(),
-        }
-    }
-    fn internal(message: impl Into<String>) -> Self {
-        Self {
-            status: 500,
-            message: message.into(),
-        }
-    }
-    fn from_scope(error: MemoryScopeError) -> Self {
-        match error {
-            MemoryScopeError::BadRequest(message) => Self::bad_request(message),
-            MemoryScopeError::Internal(message) => Self::internal(message),
-        }
-    }
-    fn from_parse(error: memory_http_adapter_row::WriteBodyError) -> Self {
-        Self::bad_request(error.0)
-    }
-}
+#[path = "memory_http_scope_params.rs"]
+mod scope_params;
+pub(crate) use scope_params::MemoryHttpError;
+use scope_params::{
+    ScopeChoice, now_ms, parse_cursor, parse_memory_id, parse_scope_choice, parse_status,
+    query_value,
+};
 
 #[cfg(test)]
 #[path = "memory_http_adapter_tests.rs"]

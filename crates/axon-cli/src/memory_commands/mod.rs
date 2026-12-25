@@ -21,6 +21,7 @@ mod inspect;
 mod quality;
 mod render;
 mod view;
+mod write_command;
 
 pub use consolidate::MemoryConsolidateCommand;
 pub use core_commands::{MemoryDoctorCommand, MemoryListCommand, MemorySearchCommand};
@@ -29,12 +30,14 @@ pub use governance::{MemoryArchiveCommand, MemoryForgetCommand};
 use governance::{run_memory_archive, run_memory_forget};
 pub use inspect::MemoryInspectCommand;
 pub use quality::MemoryQualityCommand;
+pub use write_command::MemoryWriteCommand;
 
 use consolidate::run_memory_consolidate;
 use core_commands::{run_memory_doctor, run_memory_list, run_memory_search, run_memory_stats};
 use export::run_memory_export;
 use inspect::run_memory_inspect;
 use quality::run_memory_quality;
+use write_command::run_memory_write;
 
 const MEMORY_CLI_DEFAULT_LIMIT: usize = 16;
 const MEMORY_STATUS_READY: &str = "memory_ready";
@@ -70,6 +73,8 @@ pub enum MemorySubcommand {
     Forget(MemoryForgetCommand),
     /// 归档或取消归档指定记忆卡片。
     Archive(MemoryArchiveCommand),
+    /// 写入一条 Markdown 记忆卡片（立即可搜）。
+    Write(MemoryWriteCommand),
 }
 
 /// Memory list 状态过滤。
@@ -152,6 +157,7 @@ pub fn run_memory(
         MemorySubcommand::Export(cmd) => run_memory_export(format, &context, cmd),
         MemorySubcommand::Forget(cmd) => run_memory_forget(format, &context, cmd),
         MemorySubcommand::Archive(cmd) => run_memory_archive(format, &context, cmd),
+        MemorySubcommand::Write(cmd) => run_memory_write(format, &context, cmd),
     }
 }
 

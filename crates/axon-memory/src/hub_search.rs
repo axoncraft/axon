@@ -32,23 +32,66 @@ impl MemoryHub {
         kinds: Option<Vec<MemoryKind>>,
         time_range: Option<(i64, i64)>,
     ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
+        self.search_scopes_with_budget(
+            config,
+            prompt,
+            image_urls,
+            limit,
+            now_ms,
+            embedding_timeout,
+            scopes,
+            kinds,
+            time_range,
+            None,
+        )
+    }
+
+    /// 带 Token 预算的跨库合并检索（跨库合并后再统一做一次 Token 背包装箱）。
+    pub fn search_scopes_with_budget(
+        &self,
+        config: &AxonConfig,
+        prompt: &str,
+        image_urls: &[String],
+        limit: usize,
+        now_ms: u64,
+        embedding_timeout: Duration,
+        scopes: &[MemoryHybridScope],
+        kinds: Option<Vec<MemoryKind>>,
+        time_range: Option<(i64, i64)>,
+        max_tokens: Option<usize>,
+    ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
         let embedding_report =
             memory_query_embedding_with_images(config, prompt, image_urls, embedding_timeout);
         let query_embedding = embedding_report.embedding.as_deref();
         let mut merged: HashMap<u64, MemoryHybridHit> = HashMap::new();
 
         let target_libs = self.libraries_for_search_scopes(scopes);
+        let per_lib_limit = if max_tokens.is_some() {
+            limit.saturating_mul(4).clamp(64, 512)
+        } else {
+            limit.max(16) * 2
+        };
         for lib in target_libs {
             for sc in scopes {
+                let sc_ns = sc.namespace_ref.trim();
+                let sc_is_personal = if sc_ns.is_empty() {
+                    None
+                } else {
+                    Some(sc_ns.starts_with("personal:") || sc_ns == MEMORY_GLOBAL_NAMESPACE_REF)
+                };
+                if sc_is_personal.is_some_and(|want_personal| lib.is_personal != want_personal) {
+                    continue;
+                }
                 let hits = lib.search(
                     &MemoryHybridQuery {
                         query_text: prompt.to_owned(),
                         query_embedding: embedding_report.embedding.clone(),
-                        limit: limit.max(10) * 2,
+                        limit: per_lib_limit,
                         now_ms,
                         scope: Some(sc.clone()),
                         kinds: kinds.clone(),
                         time_range,
+                        max_tokens,
                     },
                     query_embedding,
                     &self.vectors,
@@ -78,7 +121,12 @@ impl MemoryHub {
                 .cmp(&a.score_basis_points)
                 .then_with(|| b.record.updated_at_ms.cmp(&a.record.updated_at_ms))
         });
-        hits.truncate(limit);
+        if let Some(budget) = max_tokens {
+            hits = crate::retrieval::pack_scored_hits_by_token_budget(hits, budget);
+            hits.truncate(limit);
+        } else {
+            hits.truncate(limit);
+        }
         (hits, embedding_report.status, embedding_report.reason)
     }
 
@@ -176,6 +224,59 @@ impl MemoryHub {
             }
         }
         out
+    }
+
+    /// 所有已知非 Personal 库中出现过的 namespace（含仅含归档/已替代卡的库，供跨作用域检索枚举）。
+    #[must_use]
+    pub fn workspace_namespaces(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for lib in self.all_libraries_including_registered() {
+            if lib.is_personal {
+                continue;
+            }
+            let _ = lib.refresh_from_disk(false);
+            for entry in lib.snapshot().cards_by_path.values() {
+                let card = &entry.0;
+                set.insert(card.namespace_ref.clone());
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    /// 立即压实所有已知库（Personal + 各 Workspace）侧车，返回成功数量。
+    pub fn compact_all_libraries(&self) -> usize {
+        let libs = self.all_libraries_including_registered();
+        let mut ok = 0;
+        for lib in libs {
+            if lib.compact_now(false).unwrap_or(false) {
+                ok += 1;
+            }
+        }
+        ok
+    }
+
+    /// 校验所有已知库侧车代际完整性，返回 `(checked_count, broken_count)`。
+    pub fn verify_sidecars(&self) -> (usize, usize) {
+        let mut checked = 0;
+        let mut broken = 0;
+        for lib in self.all_libraries_including_registered() {
+            let (c, b) = lib.verify_sidecar();
+            checked += c;
+            broken += b;
+        }
+        (checked, broken)
+    }
+
+    /// 强制重建所有已知库侧车索引，返回成功修复数量。
+    pub fn repair_all_indexes(&self) -> usize {
+        let libs = self.all_libraries_including_registered();
+        let mut repaired = 0;
+        for lib in libs {
+            if lib.repair_sidecar() {
+                repaired += 1;
+            }
+        }
+        repaired
     }
 
     /// 后台维护（清理超 30 天 `.trash/`）。
@@ -350,7 +451,8 @@ impl MemoryHub {
             a.memory_kind
                 .as_str()
                 .cmp(b.memory_kind.as_str())
-                .then_with(|| a.record.id.cmp(&b.record.id))
+                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+                .then_with(|| b.record.id.cmp(&a.record.id))
         });
         for rec in cards.into_iter().take(max_records) {
             let summary = rec

@@ -145,14 +145,12 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         let record = hub
             .revise_card(target_id, &draft, input.now_ms)
             .map_err(|error| AxonError::tool_execution_failed(error.to_string()))?;
-        let emb_status = if hub.embedding_enabled { "queued" } else { "disabled" };
-        let mut report = build_write_report(
-            Some(record),
-            admission,
-            false,
-            Vec::new(),
-            emb_status,
-        );
+        let emb_status = if hub.embedding_enabled {
+            "queued"
+        } else {
+            "disabled"
+        };
+        let mut report = build_write_report(Some(record), admission, false, Vec::new(), emb_status);
         report.admission_accepted = true;
         return Ok(report);
     }
@@ -260,6 +258,8 @@ fn make_draft(
         confidence_bp: MEMORY_TOOL_CONFIDENCE_BASIS_POINTS,
         importance_bp: MEMORY_TOOL_IMPORTANCE_BASIS_POINTS,
         source_session: Some(conversation_id.to_owned()),
+        palace_anchor: false,
+        depends_on: Vec::new(),
     }
 }
 

@@ -579,6 +579,7 @@ pub fn search_golden_hits(
                     scope: None,
                     kinds: None,
                     time_range: None,
+                    max_tokens: None,
                 },
                 None,
                 hub.vector_store(),

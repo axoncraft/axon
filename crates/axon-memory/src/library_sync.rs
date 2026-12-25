@@ -160,7 +160,7 @@ impl MemoryHub {
             if snap
                 .cards_by_path
                 .values()
-                .any(|(c, _)| c.namespace_ref == trimmed || c.namespace_ref == norm)
+                .any(|entry| entry.0.namespace_ref == trimmed || entry.0.namespace_ref == norm)
             {
                 matched.push(lib);
             }

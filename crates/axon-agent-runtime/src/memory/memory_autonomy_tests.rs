@@ -61,6 +61,7 @@ fn record(
         relative_path: format!("cards/knowledge/test-{memory_id}.md"),
         scope: "workspace",
         origin_code: "agent_knowledge",
+        palace_anchor: false,
     }
 }
 

@@ -35,13 +35,10 @@ const MODEL_REFERENCE_KEYS = new Set([
 /** 默认控件列宽度常量：已在下方响应式中按 @[480px]:w-56 挂载，避免静态提取遗漏。 */
 const CONTROL_WIDTH = 'w-56';
 
-/** 悬浮提示：真实配置键加上中文说明，便于对回配置文件。 */
+/** 桌面端悬浮提示：一行中文标签加配置键，说明已内联展示时不重复堆叠。 */
 function buildTooltip(spec: ConfigKeySpec): string {
-  const detail = configDetail(spec);
-  const parts = [configLabel(spec), spec.key];
-  if (detail.length > 0) parts.splice(1, 0, detail);
-  if (!spec.editable) parts.push('该配置项只读');
-  return parts.join('\n');
+  const head = `${configLabel(spec)}（${spec.key}）`;
+  return spec.editable ? head : `${head}，只读`;
 }
 
 interface ConfigFieldRowProps {
@@ -85,6 +82,7 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
 
   const label = configLabel(spec);
   const detail = configDetail(spec);
+  const rowTitle = hideDetail ? undefined : buildTooltip(spec);
   const [secretOpen, setSecretOpen] = useState(false);
   const fixedSecret = configSecretAction(spec.key);
   const multiline = configMultilineSpec(spec.key);
@@ -203,7 +201,7 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
       )}
       {staleModelReference && (
         <Text tone="secondary" size="xs" className="mt-0.5 block">
-          当前值不在可用清单里（供应商已停用或模型已删除）
+          当前模型不可用，请重新选择
         </Text>
       )}
     </div>
@@ -214,19 +212,19 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
   return (
     <div className="@container">
       {multiline !== null ? (
-        <div className="space-y-2 py-3.5" title={buildTooltip(spec)}>
+        <div className="space-y-2 py-3.5" title={rowTitle}>
           {headerBlock}
           <div>{control}</div>
         </div>
       ) : isBoolean ? (
-        <div className="flex items-start justify-between gap-4 py-3.5" title={buildTooltip(spec)}>
+        <div className="flex items-start justify-between gap-4 py-3.5" title={rowTitle}>
           {headerBlock}
           <div className="shrink-0">{control}</div>
         </div>
       ) : (
         <div
           className="flex flex-col gap-2 py-3.5 @[480px]:flex-row @[480px]:items-start @[480px]:justify-between @[480px]:gap-6"
-          title={buildTooltip(spec)}
+          title={rowTitle}
         >
           {headerBlock}
           <div className={`w-full shrink-0 @[480px]:w-56 ${CONTROL_WIDTH === 'w-56' ? '' : CONTROL_WIDTH}`}>

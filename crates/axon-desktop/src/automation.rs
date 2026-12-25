@@ -94,12 +94,13 @@ pub fn cron_remove(job_id: String) -> Result<Value, String> {
 /// 列出当前可见面的记忆时间轴页面。
 #[tauri::command(async)]
 pub fn memory_list(
-    memory_kind: String,
+    memory_kind: Option<String>,
     scope: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
     cursor_updated_at_ms: Option<u64>,
     cursor_memory_id: Option<String>,
+    query: Option<String>,
 ) -> Result<Value, String> {
     axon_client_core::automation::memory_list(
         memory_kind,
@@ -108,6 +109,7 @@ pub fn memory_list(
         limit,
         cursor_updated_at_ms,
         cursor_memory_id,
+        query,
     )
 }
 
@@ -135,7 +137,13 @@ pub fn memory_write(input: Value) -> Result<Value, String> {
     axon_client_core::automation::memory_write(input)
 }
 
-/// 遗忘记忆并写入 tombstone。
+/// 原地修订或以新卡替代目标记忆。
+#[tauri::command(async)]
+pub fn memory_update(memory_id: String, input: Value) -> Result<Value, String> {
+    axon_client_core::automation::memory_update(memory_id, input)
+}
+
+/// 将记忆移入回收站。
 #[tauri::command(async)]
 pub fn memory_forget(memory_id: String) -> Result<Value, String> {
     axon_client_core::automation::memory_forget(memory_id)

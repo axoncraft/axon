@@ -297,6 +297,9 @@ fn resolved_memory_embedding_dimension(config: &AxonConfig) -> usize {
     if !config.memory.embedding.enabled {
         return 0;
     }
+    if config.memory.embedding.dimension > 0 {
+        return config.memory.embedding.dimension;
+    }
     config
         .models
         .iter()

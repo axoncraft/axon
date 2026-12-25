@@ -30,6 +30,11 @@ pub(super) fn run_memory_consolidate(
     } else {
         runtime.consolidate(&input)
     };
+    let sidecars_compacted = if command.dry_run {
+        0
+    } else {
+        context.orchestrator.compact_all_libraries()
+    };
     match result {
         Ok(report) => render_value(
             format,
@@ -38,6 +43,7 @@ pub(super) fn run_memory_consolidate(
                 "memoryDir": display_path(&context.orchestrator.config().memory_dir),
                 "generatedAtMs": now_ms(),
                 "ttlCleaned": report.ttl_cleaned,
+                "sidecarsCompacted": sidecars_compacted,
                 "lowActivityArchived": report.low_activity_archived,
                 "activeRecords": report.active_records,
                 "refOnly": report.ref_only,

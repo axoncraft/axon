@@ -469,6 +469,7 @@ pub fn run() {
             memory_scopes,
             memory_get,
             memory_write,
+            automation::memory_update,
             memory_forget,
             memory_archive,
             memory_unarchive,

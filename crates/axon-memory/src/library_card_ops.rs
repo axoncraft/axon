@@ -6,9 +6,7 @@ use axon_domain::{AxonError, AxonResult, MemoryKind};
 use sha2::{Digest, Sha256};
 
 use crate::card::codec::read_card_file;
-use crate::card::types::{
-    CARD_BODY_MAX_CHARS, CardDiagnostic, CardEmbeddingStatus, CardWriteDraft, MemoryCard,
-};
+use crate::card::types::{CARD_BODY_MAX_CHARS, CardDiagnostic, CardWriteDraft, MemoryCard};
 use crate::library::CardTableSnapshot;
 use crate::storage::fs_atomic::is_visible_card_path;
 
@@ -25,6 +23,19 @@ pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraf
     if let Some(body) = draft.body.as_deref() {
         card.body = body.trim().chars().take(CARD_BODY_MAX_CHARS).collect();
     }
+    card.palace_anchor = draft.palace_anchor;
+    card.depends_on = normalize_uri_list(&draft.depends_on);
+}
+
+fn normalize_uri_list(values: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.starts_with("mem://") && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 pub(crate) fn normalize_library_root(path: &Path) -> PathBuf {
@@ -114,7 +125,8 @@ pub(crate) fn allocate_id_and_uri(
     );
     for salt in 0..64u32 {
         let digest = Sha256::digest(format!("{seed}|{salt}").as_bytes());
-        let raw = u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8])) & 0x7FFF_FFFF_FFFF_FFFF;
+        let raw =
+            u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8])) & 0x7FFF_FFFF_FFFF_FFFF;
         let card_id = raw.max(1);
         if snap.id_to_path.contains_key(&card_id) {
             continue;
@@ -169,9 +181,7 @@ pub(crate) fn scan_cards_into(
                             });
                             continue;
                         }
-                        snapshot.id_to_path.insert(card.card_id, path.clone());
-                        snapshot.uri_to_path.insert(card.uri.clone(), path.clone());
-                        snapshot.cards_by_path.insert(path, (card, status));
+                        snapshot.insert_card_shared(path, card, status);
                     }
                     Err(error) => diagnostics.push(CardDiagnostic {
                         relative_path: path
@@ -185,27 +195,6 @@ pub(crate) fn scan_cards_into(
             }
         }
     }
-}
-
-pub(crate) fn insert_card_preserving_index(
-    snap: &mut CardTableSnapshot,
-    path: &Path,
-    card: MemoryCard,
-    status: CardEmbeddingStatus,
-) {
-    if let Some(old_path) = snap.uri_to_path.get(&card.uri).cloned()
-        && old_path != path
-    {
-        if let Some((old_card, _)) = snap.cards_by_path.remove(&old_path)
-            && snap.id_to_path.get(&old_card.card_id) == Some(&old_path)
-        {
-            snap.id_to_path.remove(&old_card.card_id);
-        }
-        snap.uri_to_path.remove(&card.uri);
-    }
-    snap.id_to_path.insert(card.card_id, path.to_path_buf());
-    snap.uri_to_path.insert(card.uri.clone(), path.to_path_buf());
-    snap.cards_by_path.insert(path.to_path_buf(), (card, status));
 }
 
 /// 读取 `palace/*.md` 常驻文档（按文件名稳定排序）。

@@ -15,6 +15,10 @@ pub use {
     exports_agent_run::*, exports_builtin_tools::*, exports_memory::*, exports_self_iteration::*,
 };
 
+pub use crate::active_plan::{
+    ACTIVE_PLAN_CLOSE, ACTIVE_PLAN_OPEN, active_plan_from_metadata, active_plan_note_text,
+    latest_active_plan, render_active_plan_block,
+};
 pub use crate::agent_apply_history::{
     AGENT_PANE_APPLY_HISTORY_SCHEMA_VERSION, AgentPaneApplyHistoryRecord,
 };

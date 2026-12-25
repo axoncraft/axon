@@ -28,12 +28,17 @@ axon setup location [--enabled true|false] [--provider tencent|amap] [--api-key-
 axon skills [--summary]
 axon mcp list [--limit <n>] | get <SERVER_ID> | add --url <url> [--bearer-token-env-var <ENV>] [--working-dir <dir>] | remove <SERVER_ID> | login [--browser] [--scope <scope>] [--client-id <id>] [--resource <uri>] <SERVER_ID> | logout <SERVER_ID>
 
-axon memory stats|doctor|list|search <QUERY>|inspect <MEMORY_ID> ...
-axon memory conflicts|compare <LEFT_MEMORY_ID> <RIGHT_MEMORY_ID>|review|quality [--golden-set <path>] [--task-observations <path>]|sync-audit ...
-axon --format json memory quality                      # golden 段默认读 data/memory-golden-set.json（模板 docs/memory-golden-set.template.json）；taskSuccessRate 需 --task-observations
-axon memory consolidate|consistency|recover-conflict [MEMORY_IDS]...|approve|approve-pending|archive-pending|quarantine <MEMORY_ID>|forget <MEMORY_ID> ...
-axon memory export --output <path> [--limit <n>] [--signing-key-id --signing-seed-hex --encryption-key-id --encryption-key-hex]
-axon memory import --input <path> [--yes] [--trusted-public-key-hex --decryption-key-hex]
+axon memory [stats]                                     # 缺省即 stats；显示卡片汇总
+axon memory doctor [--repair]                           # 检查解析诊断与侧车索引完整性，--repair 自动重建索引
+axon memory list [--kind active|archived|all] [--memory-kind profile|preference|experience|knowledge|procedure] [--namespace <ns>] [--limit <n>]
+axon memory search <QUERY> [--memory-kind <逗号分隔类型>] [--namespace <ns>] [--limit <n>] [--image <URL_OR_PATH>]...
+axon memory write --kind <类型> --summary <一句话结论> --evidence <证据> [--title <短标题>] [--trigger-cue <触发线索>] [--tags <逗号分隔>] [--body <补充正文>] [--namespace <ns>] [--workspace-path <目录>] [--supersedes <旧ID逗号分隔>] [--palace-anchor]
+axon memory inspect <MEMORY_ID>                         # 查看单卡详情与 supersedes / supersededBy 演化链
+axon memory consolidate [--dry-run]                     # 非 dry-run 触发治理维护并压实全部已知库侧车索引
+axon memory quality [--golden-set <path>] [--task-observations <path>]
+axon memory export --output <path.zip>                # 导出个人库 Markdown 卡片为 zip 归档（无 --limit）
+axon memory forget <MEMORY_ID>                          # 移入 .trash/ 回收目录（30 天内可人工恢复）
+axon memory archive <MEMORY_ID> [--unarchive]           # 归档 / 取消归档
 
 axon daemon install|uninstall|start|stop|restart
 axon daemon status                                  # 只输出 installed / running

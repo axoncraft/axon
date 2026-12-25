@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 /// 单条写入请求。
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct MemoryWriteItem {
     /// 五值稳定类型。
     pub memory_kind: String,
@@ -123,10 +123,8 @@ pub(crate) fn memory_view(record: &MemoryCardRecord, include_full: bool) -> Valu
         "relativePath": record.relative_path,
         "needsRepair": false,
     });
-    if include_full {
-        if let Some(map) = view.as_object_mut() {
-            map.insert("body".to_owned(), Value::String(record.body.clone()));
-        }
+    if include_full && let Some(map) = view.as_object_mut() {
+        map.insert("body".to_owned(), Value::String(record.body.clone()));
     }
     view
 }

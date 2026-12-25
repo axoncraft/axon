@@ -40,7 +40,8 @@ pub use aging::{
 pub use card::{
     CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
     CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome, MemoryCard,
-    MemoryCardRecord, is_personal_kind, memory_origin_code, origin_for_kind,
+    MemoryCardRecord, card_content_hash, estimate_l1_tokens, half_life_days_for_kind,
+    is_personal_kind, memory_origin_code, origin_for_kind,
 };
 pub use citation::{
     MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
@@ -97,7 +98,8 @@ pub use storage::quality_log::{
     append_jsonl_line,
 };
 pub use storage::stats_wal::{
-    MemoryUsageEvent, MemoryUsageKind, MemoryUsageStore, StatsWal, UsageEventKind, global_stats,
+    MemoryUsageEvent, MemoryUsageKind, MemoryUsageStore, StatsWal, UsageEventKind,
+    current_wal_offset, global_stats, merge_card_stats, parse_current_line, replay_wal_range,
 };
 
 /// 记忆库路径描述（供运行态质量存储与 CLI 展示读取 `memory_dir`）。

@@ -97,6 +97,7 @@ pub(super) fn prepare_memory_recall_for_run(
     attached_files: &[PathBuf],
     command: &RunCommand,
     scope: RunMemoryScopeEvent,
+    disclosure: axon_domain::DisclosurePolicy,
     performance: Option<&dyn TurnPerformanceRecorder>,
 ) -> PreparedMemoryRecall {
     let recall_started = std::time::Instant::now();
@@ -134,24 +135,12 @@ pub(super) fn prepare_memory_recall_for_run(
     if let Some(performance) = performance {
         performance.record(TurnPerformanceStage::MemoryEmbeddingReady);
     }
-    // Global 与 Workspace 分路查询，复用单次 query_embedding 消除重复远端 HTTP 请求，底层 scope 过滤保持错配 fail-closed。
-    let global_query = hybrid_query_memory_with_embedding(
-        &orchestrator,
-        prompt,
-        &query_embedding,
-        MEMORY_HIT_LIMIT,
-        recall_now_ms,
-        Some(MemoryHybridScope {
-            user_ref: None,
-            namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
-        }),
-        None,
-    );
-    let workspace_query = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
+    // Personal（兼容别名 MEMORY_GLOBAL_NAMESPACE_REF）与当前 Workspace 分路查询，复用单次 query_embedding。
+    let global_query = if disclosure == axon_domain::DisclosurePolicy::Workspace {
         PreparedMemoryQuery {
             hits: Vec::new(),
-            embedding_status: global_query.embedding_status,
-            reason: None,
+            embedding_status: query_embedding.status,
+            reason: query_embedding.reason.clone(),
         }
     } else {
         hybrid_query_memory_with_embedding(
@@ -162,7 +151,32 @@ pub(super) fn prepare_memory_recall_for_run(
             recall_now_ms,
             Some(MemoryHybridScope {
                 user_ref: None,
-                namespace_ref: scope.namespace.clone(),
+                namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+            }),
+            None,
+        )
+    };
+    let workspace_ns = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
+        axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()
+    } else {
+        scope.namespace.clone()
+    };
+    let workspace_query = if disclosure == axon_domain::DisclosurePolicy::Global {
+        PreparedMemoryQuery {
+            hits: Vec::new(),
+            embedding_status: query_embedding.status,
+            reason: query_embedding.reason.clone(),
+        }
+    } else {
+        hybrid_query_memory_with_embedding(
+            &orchestrator,
+            prompt,
+            &query_embedding,
+            MEMORY_HIT_LIMIT,
+            recall_now_ms,
+            Some(MemoryHybridScope {
+                user_ref: None,
+                namespace_ref: workspace_ns,
             }),
             None,
         )

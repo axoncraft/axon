@@ -36,6 +36,12 @@ pub struct CardFrontmatter {
     /// 是否归档。
     #[serde(default)]
     pub archived: bool,
+    /// 是否作为 Palace 强锚点参与 Token 背包保底与低衰减。
+    #[serde(default)]
+    pub palace_anchor: bool,
+    /// 声明依赖的卡片 URI（用于 CSR 1~2 跳图谱扩散）。
+    #[serde(default)]
+    pub depends_on: Vec<String>,
     /// 置信度 basis points。
     #[serde(default = "default_confidence_bp")]
     #[serde(deserialize_with = "deserialize_u16_flexible")]
@@ -186,6 +192,10 @@ pub struct MemoryCard {
     pub tags: Vec<String>,
     /// 是否归档。
     pub archived: bool,
+    /// 是否 Palace 强锚点卡。
+    pub palace_anchor: bool,
+    /// 声明依赖的 URI（图谱正向扩散边）。
+    pub depends_on: Vec<String>,
     /// 置信度 basis points。
     pub confidence_bp: u16,
     /// 重要度 basis points。
@@ -318,6 +328,7 @@ impl MemoryCard {
                 .map(|path| path.to_string_lossy().into_owned()),
             superseded_by_id: superseded_by.map(|card| card.card_id),
             superseded_by_uri: superseded_by.map(|card| card.uri.clone()),
+            palace_anchor: self.palace_anchor,
             superseded: is_superseded,
             half_life_days,
             decayed_score_basis_points: decayed_bp,
@@ -395,6 +406,8 @@ pub const fn is_personal_kind(kind: MemoryKind) -> bool {
 pub struct CardLiveStats {
     /// 最近一次活跃时间。
     pub last_active_ms: u64,
+    /// 累计召回/注入次数。
+    pub recall_count: u32,
     /// 正向采纳成功样本数。
     pub success_count: u32,
     /// 采纳后失败样本数。
@@ -470,6 +483,8 @@ pub struct MemoryCardRecord {
     pub scope: &'static str,
     /// 来源类型字符串代码。
     pub origin_code: &'static str,
+    /// 是否 Palace 强锚点卡。
+    pub palace_anchor: bool,
 }
 
 impl Default for MemoryCardRecord {
@@ -559,6 +574,7 @@ impl MemoryCardRecord {
             relative_path: format!("cards/{}/fixture-{id}.md", kind.as_str()),
             scope: if is_personal { "personal" } else { "workspace" },
             origin_code: memory_origin_code(origin),
+            palace_anchor: false,
         }
     }
 }
@@ -613,6 +629,54 @@ pub struct CardWriteDraft {
     pub importance_bp: u16,
     /// 来源会话。
     pub source_session: Option<String>,
+    /// 是否 Palace 强锚点卡。
+    pub palace_anchor: bool,
+    /// 声明依赖的卡片 URI（图谱扩散）。
+    pub depends_on: Vec<String>,
+}
+
+/// 卡片 L1 短摘要 token 估算（CJK 单字约 1 token，其余按约 4 字节 1 token 估算，至少为 1）。
+#[must_use]
+pub fn estimate_l1_tokens(text: &str) -> u32 {
+    let mut cjk = 0_u32;
+    let mut other_bytes = 0_u32;
+    for ch in text.chars() {
+        if crate::index::tokenize::is_cjk(ch) {
+            cjk = cjk.saturating_add(1);
+        } else {
+            other_bytes = other_bytes.saturating_add(ch.len_utf8() as u32);
+        }
+    }
+    cjk.saturating_add(other_bytes.div_ceil(4)).max(1)
+}
+
+/// 卡片内容哈希（`kind | namespace | title | summary | trigger_cue | tags | evidence | body` 的 xxh3_64），
+/// 用于 overlay 与代际 compaction 内容指纹匹配及 `stats` 内容变更继承判定。
+#[must_use]
+pub fn card_content_hash(card: &MemoryCard) -> u64 {
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    let sep = b"\x1f";
+    h.update(card.kind.as_str().as_bytes());
+    h.update(sep);
+    h.update(card.namespace_ref.as_bytes());
+    h.update(sep);
+    h.update(card.title.trim().as_bytes());
+    h.update(sep);
+    h.update(card.summary.trim().as_bytes());
+    h.update(sep);
+    h.update(card.trigger_cue.trim().as_bytes());
+    h.update(sep);
+    for (i, tag) in card.tags.iter().enumerate() {
+        if i > 0 {
+            h.update(b",");
+        }
+        h.update(tag.as_bytes());
+    }
+    h.update(sep);
+    h.update(card.evidence.trim().as_bytes());
+    h.update(sep);
+    h.update(card.body.trim().as_bytes());
+    h.digest()
 }
 
 /// 卡片写入结果。

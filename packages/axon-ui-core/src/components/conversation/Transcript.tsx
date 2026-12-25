@@ -638,6 +638,7 @@ export const TranscriptCellView: React.FC<{
       return (
         <AssistantBlock
           text={stripTranscriptHeads(projectMemoryCitationText(cell.text))}
+          citationText={cell.text}
           streaming={cell.streaming}
           atMs={cell.atMs}
           source={cell.id}

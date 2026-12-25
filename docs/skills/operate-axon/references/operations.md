@@ -49,18 +49,19 @@ axon debug session show <session-id>
 axon debug session read <session-id>
 axon debug session replay <session-id>
 axon memory stats
-axon memory search <query> [--image <URL_OR_PATH>]
+axon memory search <query> [--limit <n>] [--namespace <ns>]
 axon memory inspect <memory-id>
 ```
 
 - Session 的删除、修复和 fork 会改变数据或执行上下文，须先取得用户授权；`axon debug session` 是只读优先的运维诊断面，用户不需要也不应管理 session_id。
 - `axon debug session replay <session-id>` 输出的三项都来自 thread 事件面：`chain` 是沿 parent 回溯的 resume 链（含每段末轮的 prompt/response 字符数），`turns` 是该会话的轮次摘要（`status`、`recordedAtMs`、`turnEventCount`、`toolReceiptCount`、`reflectionNotice`），`toolOutput` 只在显式传入 `--provider-call-id` 时出现，读取的是该回执关联的归档正文。
-- 只有明确、可复用且有证据的结论才写入 Memory。归档、隔离、遗忘、导入或其他治理动作前，先确认范围并获得授权。
-- Memory 的 JSON 记录包含稳定的 `memoryKind` 字段，取值为 `profile`、`preference`、`experience`、`knowledge` 或 `procedure`；Personal 只允许前两类，Workspace 只允许后三类。
-- 打开旧版本写入的 Memory 库时，缺少 `memoryKind` 列的 `memory_records` 会被整体重命名为 `memory_records_legacy_<毫秒时间戳>` 并释放其索引名，随后建出目标态新表；旧行不删除也不猜测类型。`GET /api/v1/memory/stats` 的 `legacyRecordTables` 会列出这些归档表，界面以告警条呈现。
-- `axon memory consistency` 同时核对两个方向：记录到投影的缺口，以及投影到记录的残留（`orphan: projections=… text_documents=…`）。后者覆盖「记录已不存在但向量投影、Tantivy 文档或 HNSW 向量仍在」的历史残留；`--repair` 会清理这类残留并用完整投影集整体替换物理向量索引。
+- 只有明确、可复用且有证据的结论才写入 Memory。Agent 工具侧：先 `builtin.memory_search` 拿摘要与 `uri`，需要全文再 `builtin.memory_read`（`uris` 或 `memory_ids` 至少给一个），写卡用 `builtin.memory_write`（可选 `title`、`trigger_cue`、`tags`、`body` 与 `supersedes_memory_ids`）。归档、遗忘、替代或压实治理动作前，先确认范围并获得授权。
+- Memory 的 JSON 记录包含稳定的 `memoryKind` 字段，取值为 `profile`、`preference`、`experience`、`knowledge` 或 `procedure`；`profile`/`preference` 固定属于个人库，`experience`/`knowledge`/`procedure` 固定属于工作区库。在 `~/.axon` 下写入的工作区类记忆归入固定的「Axon 主目录」工作区桶（`workspace:axon-home`），不降级为个人记忆。
+- 每张卡片以 Markdown 文件落盘（frontmatter 存元数据，正文含证据段与可选补充正文）：个人库在 `$HOME/.axon/memory/cards/<类型>/`，普通 Git 仓库的工作区库在 `<主工作区根>/.axon/memory/cards/<类型>/`，`~/.axon` 内写入的工作区库在 `~/.axon/workspace-memory/cards/<类型>/`。可用编辑器直接查看或修改（外改会在 1 秒内同步到内存与索引）。加速索引在 `.index/` 下（`gen-<id>/` 代际目录 + `CURRENT` 指针），纯属派生缓存：索引损坏或手动删掉整个 `.index/` 后，检索先用内存索引召回、后台数秒内自动重建；也可用 `axon memory doctor` 查看完整性，`axon memory doctor --repair` 主动重建。
+- 修改记忆有两种语义：`reviseInPlace: true`（或 `POST /api/v1/memory/{memoryId}` 传 `mode: "revise"`）原地修订，保持 `memoryId` 不变；默认替代演进生成新卡并记录 `supersedes`，旧卡立即退出召回但保留在「已归档/全部」中供详情页追溯。`forget`（`POST /memory/{memoryId}/forget` 或 `axon memory forget <ID>`）把 `.md` 移入 `.trash/`（退出一切召回与列表，30 天内可由管理员人工恢复，超期自动清理）；`DELETE /memory/{memoryId}` 物理删除不可恢复。
+- 新引擎不再读取旧版 `data/memory/memory.db`、`hnsw.idx` 与 `tantivy/`。用户升级后若确认新 Markdown 记忆正常，旧文件由用户自行手工删除，Agent 不得擅自替用户删除或假装已迁移其中数据。
 - 静态前缀（系统提示、`AGENTS.md`、个人记忆、技能目录、MCP 工具表）在同一会话、同一工作区、同一上下文窗口内复用第一份启动快照：对它们的改动不在会话中途进入前缀，而在新会话或换窗后生效；MCP 工具表还可用显式刷新立即生效，入口是 TUI `/mcp` 与网关 MCP 重探（两者都会释放该配置下所有窗口的冻结）。冻结是进程内能力：Daemon 长驻进程跨轮复用同一份快照，`axon run` 每次都是新进程，因而每次运行都会重建快照、改动立刻生效。
-- 桌面记忆管理通过 Gateway `/api/v1/memory` 使用 `memoryKind`、`scope`、有界游标分页和当前作用域统计；`scope` 取值为 `all`、`personal`、`workspace` 或 `workspace:<namespace>`，实际存在的 scope 由 `/memory/scopes` 列出。`POST /memory/{memoryId}` 以 `supersedesMemoryIds` 形成修改关系，`POST /memory/{memoryId}/forget` 写入 tombstone，`DELETE /memory/{memoryId}` 执行物理删除。仓库类型（`experience`、`knowledge`、`procedure`）写入时必须提供 `workspacePath` 文件夹绝对路径，请求体可以是单条对象、数组或 `{"records": [...]}` 包装体。客户端不得提交 `userRef` 或 `namespaceRef`，回执中的 `needsRepair` 表示索引投影清理状态。
+- 桌面与移动记忆管理通过 Gateway `/api/v1/memory` 使用可选 `memoryKind`（`all` 或省略表示全部 5 类）、`scope`、`status`、`q`（非空走混合检索，返回 `matchSource`）、有界游标分页和当前作用域统计；`scope` 取值为 `all`、`personal`、`workspace` 或 `workspace:<namespace>`，实际存在的 scope 由 `/memory/scopes` 列出。`POST /memory/{memoryId}` 默认替代为新卡、传 `reviseInPlace: true` 原地修订；`POST /memory/{memoryId}/forget` 移入 `.trash/`，`POST /memory/{memoryId}/archive`（或 `unarchive`）归档，`DELETE /memory/{memoryId}` 执行物理删除。新建仓库类型（`experience`、`knowledge`、`procedure`）卡片时必须提供 `workspacePath` 文件夹绝对路径，请求体可以是单条对象、数组或 `{"records": [...]}` 包装体。客户端不得提交 `userRef` 或 `namespaceRef`。
 
 ### 查看、恢复与诊断会话
 

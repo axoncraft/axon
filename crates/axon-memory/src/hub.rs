@@ -251,7 +251,9 @@ impl MemoryHub {
             .registry
             .lock()
             .map_err(|_| AxonError::memory_persistence("library registry lock poisoned"))?;
-        guard.get_or_open(root, is_personal)
+        let lib = guard.get_or_open(root, is_personal)?;
+        lib.attach_vector_store(Arc::clone(&self.vectors));
+        Ok(lib)
     }
 
     /// 解析工作地点对应的工作区库。
@@ -297,7 +299,7 @@ impl MemoryHub {
             if snap
                 .cards_by_path
                 .values()
-                .any(|(c, _)| c.namespace_ref == namespace_ref)
+                .any(|entry| entry.0.namespace_ref == namespace_ref)
             {
                 return Ok(Some(Arc::clone(lib)));
             }
@@ -348,7 +350,7 @@ impl MemoryHub {
                     .snapshot()
                     .cards_by_path
                     .values()
-                    .find_map(|(c, _)| c.workspace_root.clone())
+                    .find_map(|entry| entry.0.workspace_root.clone())
                     .unwrap_or_else(|| lib.library_root.clone());
                 WorkspaceMemoryLocation {
                     library_root: lib.library_root.clone(),
@@ -562,15 +564,10 @@ pub fn resolve_memory_axon_root(config_path: &Path) -> Result<PathBuf, String> {
 
 pub(crate) fn normalize_ns(raw: &str) -> String {
     let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("workspace:")
-        .unwrap_or(trimmed)
-        .trim_start_matches("workspace:");
-    if stripped == "axon-home" || stripped.is_empty() {
-        AXON_HOME_MEMORY_NAMESPACE.to_owned()
-    } else {
-        format!("workspace:{stripped}")
+    if trimmed.is_empty() {
+        return AXON_HOME_MEMORY_NAMESPACE.to_owned();
     }
+    crate::scope::normalize_namespace_ref(trimmed)
 }
 
 /// 兼容旧导出：`init_memory_orchestrator`。

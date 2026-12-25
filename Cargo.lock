@@ -929,6 +929,7 @@ dependencies = [
 name = "axon-memory-mmap"
 version = "0.0.17"
 dependencies = [
+ "bytemuck",
  "memmap2",
  "tempfile",
 ]
@@ -936,6 +937,9 @@ dependencies = [
 [[package]]
 name = "axon-memory-simd"
 version = "0.0.17"
+dependencies = [
+ "half",
+]
 
 [[package]]
 name = "axon-mobile"

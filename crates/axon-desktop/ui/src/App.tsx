@@ -29,6 +29,7 @@ import { useLastViewRestore } from '@axon/ui-core/useLastViewRestore';
 import { useSessionPresence } from '@axon/ui-core/useSessionPresence';
 import { buildPaletteItems } from './paletteItems';
 import { MemoryPage } from '@axon/ui-core/components/MemoryPage';
+import { MemoryNavigation } from '@axon/ui-core/components/MemoryCitationBadge';
 import { WorkspaceOverview } from '@axon/ui-core/components/WorkspaceOverview';
 import {
   FOCUS_COMPOSER_EVENT,
@@ -70,6 +71,8 @@ const AUTO_COLLAPSE_WIDTH = 1024;
 
 export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<NavTab>('chat');
+  const [memoryId, setMemoryId] = useState<string | null>(null);
+  const openMemory = useCallback((id: string) => { setMemoryId(id); setCurrentTab('memory'); }, []);
   /**
    * 用户手动开合的偏好；为空表示「还没表过态」，此时按窗口宽度自动决定。
    *
@@ -575,6 +578,7 @@ export const App: React.FC = () => {
           视图切换只动 opacity 与 transform：`key` 换掉整块内容，入场动画由
           `.view-swap-in` 承担，因此切页没有白屏，也不会有上一屏残影。
         */}
+        <MemoryNavigation.Provider value={openMemory}>
         <div key={currentTab} className="view-swap-in flex-1 min-h-0 min-w-0 flex">
         {health === null ? (
           <main className="flex-1 min-w-0 h-full flex flex-col bg-canvas">
@@ -602,7 +606,8 @@ export const App: React.FC = () => {
             onOpenSessionTarget={(target) => openBackgroundSession(cronSessionSelection(target))}
           />
         ) : currentTab === 'memory' ? (
-          <MemoryPage connected={health.available} />
+          <MemoryPage connected={health.available} defaultWorkspacePath={activeWorkspace?.path}
+            initialMemoryId={memoryId} onConsumeInitialMemoryId={() => setMemoryId(null)} />
         ) : currentTab === 'goals' ? (
           <GoalsPage
             /* 目标执行会话交给主舞台：与自动化页共用同一套 session 目标口径。 */
@@ -623,6 +628,7 @@ export const App: React.FC = () => {
           </ErrorBoundary>
         )}
         </div>
+        </MemoryNavigation.Provider>
       </div>
 
       {health !== null && !health.available && (

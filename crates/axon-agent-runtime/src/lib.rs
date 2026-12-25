@@ -24,6 +24,8 @@ pub(crate) fn test_stream_outcome(body: impl AsRef<str>) -> ProviderStreamingTra
     }
 }
 
+#[path = "core/context/active_plan.rs"]
+mod active_plan;
 #[path = "agent/agent_apply_history.rs"]
 mod agent_apply_history;
 #[path = "agent/agent_chat_history.rs"]
@@ -103,6 +105,9 @@ mod agent_runtime_note;
 mod environment_context;
 #[cfg(test)]
 pub(crate) use agent_run_runtime::OUTCOME_VISIBLE_OUTPUT;
+#[cfg(test)]
+#[path = "core/context/active_plan_rollover_tests.rs"]
+mod active_plan_rollover_tests;
 #[path = "agent/agent_run_tool_args.rs"]
 mod agent_run_tool_args;
 #[path = "agent/agent_run_tool_result_wire.rs"]

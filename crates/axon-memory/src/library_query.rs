@@ -4,11 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axon_domain::MemoryKind;
 
-use crate::card::types::{CardLiveStats, MemoryCard, MemoryCardRecord};
+use crate::card::types::{MemoryCard, MemoryCardRecord};
 use crate::embedding::MemoryVectorStore;
 use crate::index::lexical::LexicalIndex;
 use crate::retrieval::{MemoryHybridExplain, MemoryHybridHit, MemoryHybridQuery};
-use crate::storage::stats_wal::global_stats;
 
 use super::library::LibraryRuntime;
 use crate::library_card_ops::read_palace_documents;
@@ -68,23 +67,57 @@ impl LibraryRuntime {
         if query.limit == 0 {
             return Vec::new();
         }
-        let _ = self.refresh_from_disk(false);
-        let snap = self.read_snapshot();
+        // 热路径零磁盘扫描：增量同步由后台 200ms 周期任务与 notify 监听器异步完成。
+        // 首次冷启动尚无侧车时优先尝试挂载磁盘已有 CURRENT（避免多进程同时压实）；
+        // 磁盘也完全没有侧车时直接回退内存检索（零压实），同时后台异步补齐侧车。
+        self.ensure_sidecar_fresh_for_search();
+        let mut snap = self.sidecar.load_full();
+        if snap.is_none() {
+            if let Ok(Some(disk_snap)) =
+                crate::retrieval::sidecar_snapshot::IndexSnapshot::open_from_current(
+                    &self.library_root,
+                )
+            {
+                self.sidecar.store(Some(std::sync::Arc::new(disk_snap)));
+                self.bump_sidecar_epoch();
+                snap = self.sidecar.load_full();
+            } else {
+                self.schedule_sidecar_check();
+            }
+        }
+        let table = self.read_snapshot();
+        self.reconcile_overlay_if_needed_fast();
+        if let Some(snap_ref) = snap.as_ref() {
+            return crate::retrieval::pipeline::search_sidecar(
+                self,
+                snap_ref,
+                &table,
+                query,
+                query_embedding,
+                vector_store,
+            );
+        }
+        self.search_in_memory_table(query, query_embedding, vector_store, &table)
+    }
+
+    pub(crate) fn search_in_memory_table(
+        &self,
+        query: &MemoryHybridQuery,
+        query_embedding: Option<&[f32]>,
+        vector_store: &MemoryVectorStore,
+        snap: &crate::library::CardTableSnapshot,
+    ) -> Vec<MemoryHybridHit> {
         let matches_filters = |card: &MemoryCard| -> bool {
             if card.archived || snap.is_superseded(card) {
                 return false;
             }
             if let Some(sc) = query.scope.as_ref() {
                 let ns = sc.namespace_ref.trim();
-                let personal_matches = card.is_personal()
-                    && (ns.is_empty()
-                        || ns == crate::scope::MEMORY_GLOBAL_NAMESPACE_REF
-                        || ns == card.namespace_ref);
-                if !personal_matches
-                    && !ns.is_empty()
-                    && ns != crate::scope::MEMORY_GLOBAL_NAMESPACE_REF
-                    && card.namespace_ref != ns
-                {
+                if ns == crate::scope::MEMORY_GLOBAL_NAMESPACE_REF {
+                    if !card.is_personal() {
+                        return false;
+                    }
+                } else if !ns.is_empty() && card.namespace_ref != ns {
                     return false;
                 }
                 if let Some(user_ref) = sc
@@ -114,7 +147,7 @@ impl LibraryRuntime {
         let active_cards: Vec<&MemoryCard> = snap
             .cards_by_path
             .values()
-            .map(|(c, _)| c)
+            .map(|entry| &entry.0)
             .filter(|card| matches_filters(card))
             .collect();
         if active_cards.is_empty() {
@@ -178,7 +211,8 @@ impl LibraryRuntime {
             } else {
                 0.0
             };
-            let stats = global_stats().get(&self.library_root, active_cards[idx].card_id);
+            let stats =
+                self.card_stats_with_snapshot(active_cards[idx], self.sidecar.load().as_deref());
             let view = crate::aging::CardAgingView {
                 kind: active_cards[idx].kind,
                 updated_at_ms: active_cards[idx].updated_at_ms,
@@ -202,15 +236,18 @@ impl LibraryRuntime {
                 active_cards[a.1]
                     .updated_at_ms
                     .cmp(&active_cards[b.1].updated_at_ms)
+                    .then_with(|| active_cards[a.1].card_id.cmp(&active_cards[b.1].card_id))
             })
         });
-        candidates.truncate(query.limit);
+        if query.max_tokens.is_none() {
+            candidates.truncate(query.limit);
+        }
 
-        candidates
+        let hits: Vec<MemoryHybridHit> = candidates
             .into_iter()
             .map(|(fused, idx)| {
                 let card = active_cards[idx];
-                let stats = global_stats().get(&self.library_root, card.card_id);
+                let stats = self.card_stats_with_snapshot(card, self.sidecar.load().as_deref());
                 let record = card.to_record(query.now_ms, None, stats);
                 let lr = lex_map.get(&idx);
                 let vr = vec_map.get(&idx);
@@ -232,7 +269,14 @@ impl LibraryRuntime {
                     },
                 }
             })
-            .collect()
+            .collect();
+        if let Some(budget) = query.max_tokens {
+            let mut packed = crate::retrieval::pack_scored_hits_by_token_budget(hits, budget);
+            packed.truncate(query.limit);
+            packed
+        } else {
+            hits
+        }
     }
 
     /// 分页列出卡片（支持 kind=Any、status、namespace、owner 可见性与关键词过滤）。
@@ -245,7 +289,7 @@ impl LibraryRuntime {
         let cursor = filter.cursor;
         let limit = filter.limit;
         let query_text = filter.query_text;
-        let _ = self.refresh_from_disk(false);
+        self.refresh_sync_for_admin();
         let snap = self.read_snapshot();
         let now_ms = crate::now_unix_ms();
         let q_trimmed = query_text.map(str::trim).filter(|q| !q.is_empty());
@@ -254,11 +298,12 @@ impl LibraryRuntime {
                 &MemoryHybridQuery {
                     query_text: q.to_owned(),
                     query_embedding: None,
-                    limit: 1_000,
+                    limit: snap.cards_by_path.len().max(1),
                     now_ms,
                     scope: None,
                     kinds: None,
                     time_range: None,
+                    max_tokens: None,
                 },
                 None,
                 crate::shared_vector_store(),
@@ -271,7 +316,7 @@ impl LibraryRuntime {
         let mut matched: Vec<&MemoryCard> = snap
             .cards_by_path
             .values()
-            .map(|(c, _)| c)
+            .map(|entry| &entry.0)
             .filter(|card| {
                 if let Some(k) = kind
                     && card.kind != k
@@ -324,7 +369,7 @@ impl LibraryRuntime {
             })
             .take(limit)
             .map(|card| {
-                let stats = global_stats().get(&self.library_root, card.card_id);
+                let stats = self.card_stats_with_snapshot(card, self.sidecar.load().as_deref());
                 card.to_record(now_ms, snap.superseding_card(card), stats)
             })
             .collect()
@@ -333,12 +378,12 @@ impl LibraryRuntime {
     /// 查询单卡详情与演化关系。
     #[must_use]
     pub fn get_detail(&self, card_id: u64) -> Option<(MemoryCardRecord, CardLineage)> {
-        let _ = self.refresh_from_disk(false);
+        self.refresh_sync_for_admin();
         let snap = self.read_snapshot();
         let (card, _) = snap.find_by_id(card_id)?;
         let now_ms = crate::now_unix_ms();
         let superseding = snap.superseding_card(card);
-        let stats = global_stats().get(&self.library_root, card.card_id);
+        let stats = self.card_stats_with_snapshot(card, self.sidecar.load_full().as_deref());
         let record = card.to_record(now_ms, superseding, stats);
         let supersedes = card
             .supersedes
@@ -357,26 +402,26 @@ impl LibraryRuntime {
     /// 按 ID 读取卡片记录视图（内部工具 / 治理使用）。
     #[must_use]
     pub fn record_by_id(&self, card_id: u64, now_ms: u64) -> Option<MemoryCardRecord> {
-        let _ = self.refresh_from_disk(false);
+        self.refresh_sync_for_admin();
         let snap = self.read_snapshot();
         let (card, _) = snap.find_by_id(card_id)?;
         Some(card.to_record(
             now_ms,
             snap.superseding_card(card),
-            global_stats().get(&self.library_root, card.card_id),
+            self.card_stats_with_snapshot(card, self.sidecar.load_full().as_deref()),
         ))
     }
 
     /// 按 URI 读取卡片记录视图（O(1) 内存索引）。
     #[must_use]
     pub fn record_by_uri(&self, uri: &str, now_ms: u64) -> Option<MemoryCardRecord> {
-        let _ = self.refresh_from_disk(false);
+        self.refresh_sync_for_admin();
         let snap = self.read_snapshot();
         let (card, _) = snap.find_by_uri(uri)?;
         Some(card.to_record(
             now_ms,
             snap.superseding_card(card),
-            global_stats().get(&self.library_root, card.card_id),
+            self.card_stats_with_snapshot(card, self.sidecar.load_full().as_deref()),
         ))
     }
 
@@ -388,7 +433,7 @@ impl LibraryRuntime {
         namespace_ref: Option<&str>,
         visibility: crate::MemoryVisibility<'_>,
     ) -> LibrarySummary {
-        let _ = self.refresh_from_disk(false);
+        self.refresh_sync_for_admin();
         let snap = self.read_snapshot();
         let mut summary = LibrarySummary {
             total: 0,
@@ -397,7 +442,8 @@ impl LibraryRuntime {
             superseded: 0,
             by_kind: BTreeMap::new(),
         };
-        for (card, _) in snap.cards_by_path.values() {
+        for entry in snap.cards_by_path.values() {
+            let card = &entry.0;
             if let Some(ns) = namespace_ref
                 && !ns.is_empty()
                 && card.namespace_ref != ns
@@ -436,7 +482,8 @@ impl LibraryRuntime {
     ) -> Vec<(String, &'static str, usize, Option<std::path::PathBuf>)> {
         let snap = self.snapshot();
         let mut counts: HashMap<String, (usize, Option<std::path::PathBuf>)> = HashMap::new();
-        for (card, _) in snap.cards_by_path.values() {
+        for entry in snap.cards_by_path.values() {
+            let card = &entry.0;
             if card.archived || snap.is_superseded(card) {
                 continue;
             }
@@ -504,11 +551,14 @@ pub(crate) fn visibility_accepts(
 /// 查询排序后的全部活跃记录（供 Personal 快照、离线质量评测与自治反馈批量取数）。
 #[must_use]
 pub fn all_active_records(lib: &LibraryRuntime, now_ms: u64) -> Vec<MemoryCardRecord> {
-    let snap = lib.snapshot();
+    let snap = lib.read_snapshot();
     snap.cards_by_path
         .values()
-        .map(|(c, _)| c)
+        .map(|entry| &entry.0)
         .filter(|card| !card.archived && !snap.is_superseded(card))
-        .map(|card| card.to_record(now_ms, None, CardLiveStats::default()))
+        .map(|card| {
+            let stats = lib.card_stats_with_snapshot(card, lib.sidecar.load_full().as_deref());
+            card.to_record(now_ms, snap.superseding_card(card), stats)
+        })
         .collect()
 }

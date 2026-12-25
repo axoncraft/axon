@@ -2,6 +2,12 @@
 
 #[path = "arch_dispatch.rs"]
 mod arch_dispatch;
+mod sym_i8;
+
+pub use sym_i8::{
+    I8KernelTier, dot_i8, dot_i8_reference, dot_i8_with_tier, quantize_sym_i8, topk_sq8,
+    topk_sq8_masked, topk_sq8_words,
+};
 
 /// SQ8 非对称量化结果：u8 编码、零点偏移与步长。
 ///
@@ -28,6 +34,13 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 pub fn normalized_dot(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len(), "向量维度必须一致");
     arch_dispatch::dot_f32(a, b)
+}
+
+/// 计算 f16 位模式向量与 f32 查询向量的点积（逐块解码 f16，避免整行分配）。
+#[must_use]
+pub fn dot_f16_f32(bits: &[u16], query: &[f32]) -> f32 {
+    assert_eq!(bits.len(), query.len(), "向量维度必须一致");
+    arch_dispatch::dot_f16_f32(bits, query)
 }
 
 /// 把 f32 向量量化为 SQ8。
@@ -155,5 +168,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn f16_dot_matches_f32_reference() {
+        let raw: Vec<half::f16> = (0..260)
+            .map(|i| half::f16::from_f32(((i as f32 * 0.037).sin()) * 2.0))
+            .collect();
+        let q: Vec<f32> = (0..260).map(|i| (i as f32 * 0.051).cos()).collect();
+        let bits: Vec<u16> = raw.iter().map(|v| v.to_bits()).collect();
+        let expected: f32 = raw.iter().zip(&q).map(|(a, b)| a.to_f32() * b).sum();
+        let got = super::dot_f16_f32(&bits, &q);
+        assert!(
+            (got - expected).abs() < 1e-2,
+            "got={got} expected={expected}"
+        );
     }
 }

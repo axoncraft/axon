@@ -116,16 +116,21 @@ pub(super) fn run_memory_doctor(
     command: &MemoryDoctorCommand,
 ) -> CliRunResult {
     let diagnostics = context.orchestrator.all_diagnostics();
-    let maintenance = if command.repair {
-        let (cleaned, _) = context.orchestrator.run_background_maintenance(now_ms());
-        cleaned
+    let (mut sidecars_checked, mut sidecars_broken) = context.orchestrator.verify_sidecars();
+    let (maintenance, repaired_sidecars) = if command.repair {
+        let cleaned = context.orchestrator.run_background_maintenance(now_ms()).0;
+        context.orchestrator.repair_all_indexes();
+        let (checked, broken) = context.orchestrator.verify_sidecars();
+        sidecars_checked = checked;
+        sidecars_broken = broken;
+        (cleaned, 0)
     } else {
-        0
+        (0, 0)
     };
     render_value(
         format,
         &json!({
-            "status": if diagnostics.is_empty() { "memory_doctor_ready" } else { "memory_doctor_has_diagnostics" },
+            "status": if diagnostics.is_empty() && sidecars_broken == 0 { "memory_doctor_ready" } else { "memory_doctor_has_diagnostics" },
             "memoryDir": display_path(&context.orchestrator.config().memory_dir),
             "generatedAtMs": now_ms(),
             "diagnosticsCount": diagnostics.len(),
@@ -135,7 +140,10 @@ pub(super) fn run_memory_doctor(
             })).collect::<Vec<_>>(),
             "trashCleaned": maintenance,
             "checked": true,
-            "needsRepair": false,
+            "needsRepair": !command.repair && (sidecars_broken > 0 || !diagnostics.is_empty()),
+            "sidecarsChecked": sidecars_checked,
+            "sidecarsBroken": sidecars_broken,
+            "sidecarsRepaired": repaired_sidecars,
         }),
     )
 }
@@ -234,12 +242,13 @@ pub(super) fn run_memory_search(
                     scope: None,
                     kinds: kinds.clone(),
                     time_range: None,
+                    max_tokens: None,
                 },
                 None,
                 context.orchestrator.vector_store(),
             ));
         }
-        all_hits.sort_by(|a, b| b.score_basis_points.cmp(&a.score_basis_points));
+        all_hits.sort_by_key(|hit| std::cmp::Reverse(hit.score_basis_points));
         all_hits.truncate(limit);
         let items: Vec<Value> = all_hits
             .iter()

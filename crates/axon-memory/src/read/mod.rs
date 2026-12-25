@@ -198,6 +198,7 @@ pub fn hybrid_query_memory_with_embedding(
                     scope: Some(sc.clone()),
                     kinds: None,
                     time_range,
+                    max_tokens: None,
                 },
                 embedding.embedding.as_deref(),
                 orchestrator.vector_store(),
@@ -304,7 +305,7 @@ pub fn memory_query_summary_for_scopes(
         return Err("memory_search limit 必须为正整数".to_owned());
     }
     let orchestrator = init_memory_orchestrator(config_path, config)?;
-    let (hits_vec, embedding_status, embedding_reason) = orchestrator.search_scopes(
+    let (hits_vec, embedding_status, embedding_reason) = orchestrator.search_scopes_with_budget(
         config,
         prompt,
         &[],
@@ -314,6 +315,7 @@ pub fn memory_query_summary_for_scopes(
         scopes,
         None,
         time_range,
+        max_tokens.filter(|budget| *budget >= 64),
     );
     let token_budget = max_tokens.filter(|budget| *budget >= 64);
     let mut used_chars = 0usize;

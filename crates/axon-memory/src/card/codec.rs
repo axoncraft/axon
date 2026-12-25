@@ -99,6 +99,8 @@ pub fn parse_card_markdown(
             .filter(|tag| !tag.is_empty())
             .collect(),
         archived: fm.archived,
+        palace_anchor: fm.palace_anchor,
+        depends_on: fm.depends_on,
         confidence_bp: fm.confidence_bp.min(10_000),
         importance_bp: fm.importance_bp.min(10_000),
         supersedes: fm.supersedes,
@@ -265,6 +267,8 @@ pub fn serialize_card_markdown(
     push_field(&mut out, "kind", card.kind.as_str());
     push_list(&mut out, "tags", &card.tags);
     push_bool(&mut out, "archived", card.archived);
+    push_bool(&mut out, "palace_anchor", card.palace_anchor);
+    push_list(&mut out, "depends_on", &card.depends_on);
     out.push_str(&format!("confidence_bp: {}\n", card.confidence_bp));
     out.push_str(&format!("importance_bp: {}\n", card.importance_bp));
     push_list(&mut out, "supersedes", &card.supersedes);
@@ -388,6 +392,8 @@ mod tests {
             kind: MemoryKind::Knowledge,
             tags: vec!["rust".to_owned(), "memory".to_owned()],
             archived: false,
+            palace_anchor: true,
+            depends_on: vec!["mem://w/abc12345/dep-card".to_owned()],
             confidence_bp: 8500,
             importance_bp: 8000,
             supersedes: vec!["mem://w/abc12345/old-card".to_owned()],
