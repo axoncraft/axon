@@ -259,11 +259,12 @@ pub(crate) fn normalize_path_key(path: &Path) -> String {
     }
 }
 
-fn git_common_cache()
--> &'static std::sync::RwLock<std::collections::HashMap<(PathBuf, u128, u64), Option<PathBuf>>> {
-    static CACHE: OnceLock<
-        std::sync::RwLock<std::collections::HashMap<(PathBuf, u128, u64), Option<PathBuf>>>,
-    > = OnceLock::new();
+type GitCommonCacheKey = (PathBuf, u128, u64);
+type GitCommonCache =
+    std::sync::RwLock<std::collections::HashMap<GitCommonCacheKey, Option<PathBuf>>>;
+
+fn git_common_cache() -> &'static GitCommonCache {
+    static CACHE: OnceLock<GitCommonCache> = OnceLock::new();
     CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
 }
 

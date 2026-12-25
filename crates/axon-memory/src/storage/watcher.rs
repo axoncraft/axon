@@ -140,10 +140,7 @@ fn debounce_loop<F>(
 ) where
     F: Fn(bool),
 {
-    loop {
-        let Some(state) = weak_state.upgrade() else {
-            break;
-        };
+    while let Some(state) = weak_state.upgrade() {
         let (due_count, palace_dirty) = {
             let (lock, cvar) = &*state;
             let Ok(mut guard) = lock.lock() else {

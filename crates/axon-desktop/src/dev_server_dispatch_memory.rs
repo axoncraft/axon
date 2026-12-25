@@ -31,7 +31,7 @@ pub(crate) fn dispatch_memory_command(
             crate::automation::memory_stats(optional_string("scope"), optional_string("status"))
         }
         "memory_scopes" => crate::automation::memory_scopes(),
-        "memory_get" => as_str("memoryId").and_then(|id| crate::automation::memory_get(id)),
+        "memory_get" => as_str("memoryId").and_then(crate::automation::memory_get),
         "memory_write" => args
             .get("input")
             .cloned()

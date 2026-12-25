@@ -107,6 +107,7 @@ impl AgentMemoryWriteRuntime {
         Ok(archived)
     }
 
+    #[cfg(test)]
     pub(crate) fn trigger(
         &self,
         input: AgentMemoryWriteInput<'_>,
