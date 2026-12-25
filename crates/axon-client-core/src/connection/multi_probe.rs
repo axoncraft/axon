@@ -260,7 +260,12 @@ mod tests {
         let cert =
             rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("自签证书");
         let pkcs8 = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let cfg = rustls::ServerConfig::builder()
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("rustls crypto provider 已安装")
+            .clone();
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS 协议版本")
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], pkcs8.into())
             .expect("TLS 配置");

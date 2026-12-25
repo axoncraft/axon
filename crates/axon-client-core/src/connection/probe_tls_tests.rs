@@ -22,7 +22,12 @@ fn spawn_self_signed_tls_server() -> String {
     let cert_der = certified.cert.der().clone();
     let key_der = certified.signing_key.serialize_der();
     let pkcs8 = rustls::pki_types::PrivatePkcs8KeyDer::from(key_der);
-    let config = ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .expect("rustls crypto provider 应已安装")
+        .clone();
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("服务端 TLS 协议版本应受支持")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], pkcs8.into())
         .expect("服务端 TLS 配置应成立");
