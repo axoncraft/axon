@@ -189,7 +189,10 @@ impl MemoryHub {
         let mut matched = Vec::new();
         for lib in self.all_non_personal_libraries() {
             if norm == AXON_HOME_MEMORY_NAMESPACE
-                && lib.library_root == self.axon_root.join(AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME)
+                && normalize_path_key(&lib.library_root)
+                    == normalize_path_key(
+                        &self.axon_root.join(AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME),
+                    )
             {
                 matched.push(lib);
                 continue;
@@ -207,8 +210,9 @@ impl MemoryHub {
     }
 
     fn has_non_personal_lib(&self, root: &std::path::Path) -> bool {
+        let target = normalize_path_key(root);
         self.all_non_personal_libraries()
             .iter()
-            .any(|lib| lib.library_root == root)
+            .any(|lib| normalize_path_key(&lib.library_root) == target)
     }
 }

@@ -237,11 +237,7 @@ fn canonical_dir(path: &Path) -> AxonResult<PathBuf> {
 }
 
 fn canonical_path_lossy(path: &Path) -> PathBuf {
-    let cleaned = strip_verbatim_prefix(path);
-    cleaned
-        .canonicalize()
-        .map(canonical_path_clean)
-        .unwrap_or(cleaned)
+    crate::library_card_ops::normalize_library_root(path)
 }
 
 fn canonical_path_clean(path: PathBuf) -> PathBuf {

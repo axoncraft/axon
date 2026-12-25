@@ -192,16 +192,18 @@ fn memory_http_routes_cover_write_list_revise_govern_and_delete() {
         .expect("new memoryId")
         .to_owned();
     assert_ne!(new_id, know_id);
-    let (_, old_detail) = call(
+    let (old_status, old_detail) = call(
         &adapter,
         "GET",
         &format!("/api/v1/memory/{know_id}"),
         None,
         &Value::Null,
     );
+    assert_eq!(old_status, 200, "旧卡详情读取失败: {old_detail}");
     assert!(
         old_detail["record"]["supersededBy"].is_string()
-            || old_detail["record"]["archivedAtMs"].is_number()
+            || old_detail["record"]["archivedAtMs"].is_number(),
+        "旧卡应带替代或归档标记: {old_detail}"
     );
 
     // 6. 归档 / 取消归档 / stats
@@ -220,10 +222,17 @@ fn memory_http_routes_cover_write_list_revise_govern_and_delete() {
         Some("status=archived"),
         &Value::Null,
     );
+    let (_, archived_list) = call(
+        &adapter,
+        "GET",
+        "/api/v1/memory",
+        Some("status=archived&limit=50"),
+        &Value::Null,
+    );
     assert_eq!(
         stats_arch["totalRecords"].as_u64(),
         Some(2),
-        "旧卡被替代和手动归档都应计入 archived: {stats_arch}"
+        "旧卡被替代和手动归档都应计入 archived: {stats_arch}; archivedList={archived_list}"
     );
     let (status, _) = call(
         &adapter,

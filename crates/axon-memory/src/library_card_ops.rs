@@ -41,15 +41,74 @@ pub(crate) fn normalize_uri_list(values: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn normalize_library_root(path: &Path) -> PathBuf {
-    let cleaned = path
-        .to_str()
-        .and_then(|s| s.strip_prefix("\\\\?\\"))
-        .map_or_else(|| path.to_path_buf(), PathBuf::from);
-    let resolved = std::fs::canonicalize(&cleaned).unwrap_or(cleaned);
-    resolved
-        .to_str()
-        .and_then(|s| s.strip_prefix("\\\\?\\"))
-        .map_or_else(|| resolved.clone(), PathBuf::from)
+    let cleaned = strip_verbatim_prefix(path);
+    if let Ok(resolved) = std::fs::canonicalize(&cleaned) {
+        return strip_verbatim_prefix(&resolved);
+    }
+    let absolute = if cleaned.is_absolute() {
+        cleaned
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&cleaned))
+            .unwrap_or(cleaned)
+    };
+    let lexical = lexical_clean_path(&absolute);
+    if let Ok(resolved) = std::fs::canonicalize(&lexical) {
+        return strip_verbatim_prefix(&resolved);
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = lexical.as_path();
+    loop {
+        if let Ok(base) = std::fs::canonicalize(cursor) {
+            let mut out = strip_verbatim_prefix(&base);
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = cursor.file_name() else {
+            return lexical;
+        };
+        tail.push(name.to_os_string());
+        match cursor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => cursor = parent,
+            _ => return lexical,
+        }
+    }
+}
+
+fn lexical_clean_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(stripped) = text
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| text.strip_prefix("//?/UNC/"))
+    {
+        return PathBuf::from(format!(r"\\{stripped}"));
+    }
+    if let Some(stripped) = text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix("//?/"))
+    {
+        return PathBuf::from(stripped);
+    }
+    path.to_path_buf()
 }
 
 pub(crate) fn validate_draft(draft: &CardWriteDraft) -> AxonResult<()> {
