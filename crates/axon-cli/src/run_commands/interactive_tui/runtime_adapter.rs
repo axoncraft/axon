@@ -124,7 +124,7 @@ impl AgentTuiRuntimeAdapter for CliAgentTuiRuntimeAdapter {
             std::thread::spawn(move || {
                 axon_rustls_provider::ensure_rustls_crypto_provider();
                 if let Ok(loaded) = axon_config::ConfigLoader::load_from_path(&config_path) {
-                    let _ = axon_memory_read::prewarm_memory_embedding(
+                    let _ = axon_memory::prewarm_memory_embedding(
                         &loaded.config,
                         std::time::Duration::from_millis(500),
                     );

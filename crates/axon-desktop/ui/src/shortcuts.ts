@@ -114,12 +114,6 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         keys: ['↑', '↓', 'Enter'],
         note: 'Esc 收起面板',
       },
-      {
-        id: 'memory-wheel',
-        label: '切换记忆条目',
-        keys: ['↑', '↓'],
-        note: '滚轮同样可用；拖动或点选可直接跳转',
-      },
       { id: 'close-overlay', label: '关闭最上层弹窗', keys: ['Esc'] },
     ],
   },

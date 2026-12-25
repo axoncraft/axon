@@ -4,7 +4,7 @@ import type { ConfigKeySpec } from './types';
  * 配置项的中文产品化文案。
  *
  * 桌面端与移动端共用这一份：标签控制在六个汉字以内，说明控制在一行以内，
- * 移动端直接不展示说明（见 `ConfigFieldRow` 的 `hideDetail`），
+ * 移动端不展示补充说明也不挂原生悬浮提示（见 `ConfigFieldRow` 的 `hideDetail`），
  * 桌面端把说明作为第二行补充。不出现 name / id / catalog 这类实现词汇。
  */
 
@@ -52,8 +52,8 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
   'channel_balancer.affinity_ttl_ms': { label: '亲和时长', detail: '单位毫秒' },
 
   // 记忆
-  'memory.embedding.enabled': { label: '记忆检索', detail: '开启向量检索' },
-  'memory.embedding.model': { label: '向量模型', detail: '记忆检索使用' },
+  'memory.embedding.enabled': { label: '向量召回', detail: '关闭时用关键词检索' },
+  'memory.embedding.model': { label: '向量模型', detail: '向量召回使用的模型' },
 
   // 语音
   'voice.front_model': { label: '前台模型', detail: '留空跟随主模型' },

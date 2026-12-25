@@ -1,0 +1,221 @@
+//! 卡片写入辅助：字段规范化、相对路径生成、ID/URI 分配、目录扫描与 palace 读取。
+
+use std::path::{Path, PathBuf};
+
+use axon_domain::{AxonError, AxonResult, MemoryKind};
+use sha2::{Digest, Sha256};
+
+use crate::card::codec::read_card_file;
+use crate::card::types::{CARD_BODY_MAX_CHARS, CardDiagnostic, CardWriteDraft, MemoryCard};
+use crate::library::CardTableSnapshot;
+use crate::storage::fs_atomic::is_visible_card_path;
+
+pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraft) {
+    if let Some(title) = draft.title.as_deref() {
+        card.title = title.trim().to_owned();
+    }
+    if let Some(cue) = draft.trigger_cue.as_deref() {
+        card.trigger_cue = cue.trim().to_owned();
+    }
+    if !draft.tags.is_empty() {
+        card.tags = normalize_tags(draft.tags.clone());
+    }
+    if let Some(body) = draft.body.as_deref() {
+        card.body = body.trim().chars().take(CARD_BODY_MAX_CHARS).collect();
+    }
+    card.palace_anchor = draft.palace_anchor;
+    card.depends_on = normalize_uri_list(&draft.depends_on);
+}
+
+fn normalize_uri_list(values: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.starts_with("mem://") && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+pub(crate) fn normalize_library_root(path: &Path) -> PathBuf {
+    let cleaned = path
+        .to_str()
+        .and_then(|s| s.strip_prefix("\\\\?\\"))
+        .map_or_else(|| path.to_path_buf(), PathBuf::from);
+    let resolved = std::fs::canonicalize(&cleaned).unwrap_or(cleaned);
+    resolved
+        .to_str()
+        .and_then(|s| s.strip_prefix("\\\\?\\"))
+        .map_or_else(|| resolved.clone(), PathBuf::from)
+}
+
+pub(crate) fn validate_draft(draft: &CardWriteDraft) -> AxonResult<()> {
+    if draft.summary.trim().is_empty() {
+        return Err(AxonError::invalid_input("summary 不能为空"));
+    }
+    if draft.evidence.trim().is_empty() {
+        return Err(AxonError::invalid_input("evidence 不能为空"));
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        for piece in tag.split([',', '，', ' ']) {
+            let clean = piece.trim().trim_start_matches('#');
+            if clean.is_empty() || out.iter().any(|t| t == clean) {
+                continue;
+            }
+            out.push(clean.chars().take(32).collect());
+            if out.len() >= 10 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn relative_card_path(kind: MemoryKind, draft: &CardWriteDraft, card_id: u64) -> String {
+    let seed = format!("{}:{}", draft.title.as_deref().unwrap_or(""), draft.summary);
+    let slug = ascii_slug(draft.title.as_deref().unwrap_or(""), &seed);
+    let hash6 = format!("{:06x}", (card_id & 0xFF_FFFF) as u32);
+    format!("cards/{}/{slug}-{hash6}.md", kind.as_str())
+}
+
+fn ascii_slug(title: &str, fallback_seed: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && slug.len() < 32 {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_end_matches('-');
+    if trimmed.len() >= 3 {
+        return trimmed.to_owned();
+    }
+    let digest = Sha256::digest(fallback_seed.as_bytes());
+    format!(
+        "note-{:08x}",
+        u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+    )
+}
+
+pub(crate) fn allocate_id_and_uri(
+    snap: &CardTableSnapshot,
+    is_personal: bool,
+    draft: &CardWriteDraft,
+    namespace_ref: &str,
+) -> (String, u64) {
+    let seed = format!(
+        "{namespace_ref}|{}|{}|{}|{}",
+        draft.kind.as_str(),
+        draft.summary.trim(),
+        crate::now_unix_ms(),
+        uuid::Uuid::new_v4()
+    );
+    for salt in 0..64u32 {
+        let digest = Sha256::digest(format!("{seed}|{salt}").as_bytes());
+        let raw =
+            u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8])) & 0x7FFF_FFFF_FFFF_FFFF;
+        let card_id = raw.max(1);
+        if snap.id_to_path.contains_key(&card_id) {
+            continue;
+        }
+        let hash6 = format!("{:06x}", (card_id & 0xFF_FFFF) as u32);
+        let base_slug = ascii_slug(draft.title.as_deref().unwrap_or(""), &draft.summary);
+        let uri = if is_personal {
+            format!("mem://p/{base_slug}-{hash6}")
+        } else {
+            let ns8 = namespace_ref
+                .trim_start_matches("workspace:")
+                .chars()
+                .take(8)
+                .collect::<String>();
+            format!("mem://w/{ns8}/{base_slug}-{hash6}")
+        };
+        if !snap.uri_to_path.contains_key(&uri) {
+            return (uri, card_id);
+        }
+    }
+    let card_id = (crate::now_unix_ms() << 16) | u64::from(uuid::Uuid::new_v4().as_bytes()[0]);
+    (format!("mem://p/card-{card_id}"), card_id)
+}
+
+pub(crate) fn axon_error_message(error: &AxonError) -> String {
+    error.to_string()
+}
+
+pub(crate) fn scan_cards_into(
+    library_root: &Path,
+    snapshot: &mut CardTableSnapshot,
+    diagnostics: &mut Vec<CardDiagnostic>,
+) {
+    let mut stack = vec![library_root.join("cards")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if is_visible_card_path(&path) {
+                match read_card_file(&path, library_root) {
+                    Ok((card, status)) => {
+                        if snapshot.id_to_path.contains_key(&card.card_id)
+                            || snapshot.uri_to_path.contains_key(&card.uri)
+                        {
+                            diagnostics.push(CardDiagnostic {
+                                relative_path: card.relative_path.clone(),
+                                message: "重复的 card_id 或 uri".to_owned(),
+                            });
+                            continue;
+                        }
+                        snapshot.insert_card_shared(path, card, status);
+                    }
+                    Err(error) => diagnostics.push(CardDiagnostic {
+                        relative_path: path
+                            .strip_prefix(library_root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                        message: axon_error_message(&error),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// 读取 `palace/*.md` 常驻文档（按文件名稳定排序）。
+#[must_use]
+pub fn read_palace_documents(library_root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(library_root.join("palace")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("md") && path.is_file()
+        })
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .take(16)
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .map(|text| text.trim().chars().take(2_000).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect()
+}

@@ -451,13 +451,12 @@ fn open_gateway_key_store(root: &Path) -> Option<Arc<GatewayKeyStore>> {
     }
 }
 
-// 系统 Cron（记忆巩固、usage 汇总、会话清理）由守护进程自身调度执行，
-// 服务模式与前台模式都必须注册，否则服务形态下这些维护任务永不运行。
+// 系统 Cron（usage 汇总、会话清理）由守护进程自身调度执行；旧记忆巩固任务在此标记移除。
 fn ensure_system_crons(command: &DaemonRunCommand) -> Result<(), String> {
     let cron_root = crate::runtime_paths::runtime_axon_root_path(&command.config_path)
         .map_err(|error| format!("解析 Cron 运行态根目录失败: {error}"))?;
-    crate::cron_commands::ensure_memory_consolidation_cron(&cron_root)
-        .map_err(|error| format!("初始化 Daemon 系统 Cron 失败: {error}"))?;
+    crate::cron_commands::remove_legacy_memory_consolidation_cron(&cron_root)
+        .map_err(|error| format!("清理旧版记忆巩固 Cron 失败: {error}"))?;
     crate::cron_commands::ensure_usage_rollup_cron(&cron_root)
         .map_err(|error| format!("初始化 Daemon usage Cron 失败: {error}"))?;
     crate::cron_commands::ensure_session_cleanup_cron(&cron_root)

@@ -30,8 +30,6 @@ axon-fs-walk = { path = "../axon-fs-walk" }
 axon-jsonl = { path = "../axon-jsonl" }
 axon-logger = { path = "../axon-logger" }
 axon-memory = { path = "../axon-memory" }
-axon-memory-read = { path = "../axon-memory-read" }
-axon-memory-ops = { path = "../axon-memory-ops" }
 axon-mcp-runtime = { path = "../axon-mcp-runtime" }
 axon-protocol = { path = "../axon-protocol" }
 axon-provider-transport = { path = "../axon-provider-transport" }

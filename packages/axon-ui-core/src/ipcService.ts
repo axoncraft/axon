@@ -1,3 +1,16 @@
+import type {
+  MemoryActionResult,
+  MemoryArchiveStatus,
+  MemoryCursor,
+  MemoryDetail,
+  MemoryKind,
+  MemoryScopesResult,
+  MemoryStatsResult,
+  MemoryTimelineResult,
+  MemoryWriteInput,
+  MemoryWriteReceipt,
+} from './memoryTypes';
+
 //! 定时、记忆、用量、定价与语音查询的 IPC 封装。
 //!
 //! 从 `ipc.ts` 按职责拆出：本文件只做参数整形与命令名映射，不承载界面逻辑。
@@ -9,14 +22,6 @@ import type {
   CronConfigResult,
   CronSessionFilter,
   CronSessionsResult,
-  MemoryArchiveStatus,
-  MemoryCursor,
-  MemoryKind,
-  MemoryScopesResult,
-  MemoryStatsResult,
-  MemoryTimelineResult,
-  MemoryWriteInput,
-  MemoryWriteReceipt,
   PriceRule,
   PriceRuleInput,
   PricingAutoSyncReport,
@@ -91,11 +96,12 @@ export const cronRemove = (jobId: string): Promise<CronJob> => call('cron_remove
 
 const MEMORY_PAGE_SIZE = 50;
 export const memoryList = (
-  memoryKind: MemoryKind,
+  memoryKind: MemoryKind | 'all',
   scope: string | undefined,
   status: MemoryArchiveStatus,
   limit = MEMORY_PAGE_SIZE,
   cursor?: MemoryCursor,
+  query?: string,
 ): Promise<MemoryTimelineResult> =>
   call('memory_list', {
     memoryKind,
@@ -104,27 +110,26 @@ export const memoryList = (
     limit,
     cursorUpdatedAtMs: cursor?.updatedAtMs,
     cursorMemoryId: cursor?.memoryId,
+    ...(query?.trim() ? { query: query.trim() } : {}),
   });
 export const memoryStats = (scope?: string, status?: MemoryArchiveStatus): Promise<MemoryStatsResult> =>
   call('memory_stats', { scope, status });
 export const memoryScopes = (): Promise<MemoryScopesResult> => call('memory_scopes', {});
-export const memoryGet = (memoryId: string): Promise<{ record: MemoryTimelineResult['records'][number] }> =>
+export const memoryGet = (memoryId: string): Promise<MemoryDetail> =>
   call('memory_get', { memoryId });
 export const memoryWrite = (input: MemoryWriteInput): Promise<MemoryWriteReceipt> =>
   call('memory_write', { input });
+export const memoryUpdate = (memoryId: string, input: MemoryWriteInput): Promise<MemoryWriteReceipt> =>
+  call('memory_update', { memoryId, input });
 export const memoryWriteBatch = (records: MemoryWriteInput[]): Promise<MemoryWriteReceipt> =>
   call('memory_write', { input: { records } });
-export const memoryForget = (memoryId: string): Promise<MemoryWriteReceipt> =>
+export const memoryForget = (memoryId: string): Promise<MemoryActionResult> =>
   call('memory_forget', { memoryId });
-export const memoryArchive = (
-  memoryId: string,
-): Promise<{ status: string; memoryId: string; needsRepair: boolean }> =>
+export const memoryArchive = (memoryId: string): Promise<MemoryActionResult> =>
   call('memory_archive', { memoryId });
-export const memoryUnarchive = (
-  memoryId: string,
-): Promise<{ status: string; memoryId: string; needsRepair: boolean }> =>
+export const memoryUnarchive = (memoryId: string): Promise<MemoryActionResult> =>
   call('memory_unarchive', { memoryId });
-export const memoryRemove = (memoryId: string): Promise<MemoryWriteReceipt> =>
+export const memoryRemove = (memoryId: string): Promise<MemoryActionResult> =>
   call('memory_remove', { memoryId });
 
 // ------------------------------------------------------------ 用量统计

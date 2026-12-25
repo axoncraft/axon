@@ -84,7 +84,7 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 
 ## 9. 开发者入口
 
-界面设计规范属开发者文档，不属产品说明，单独维护在 [界面设计规范](./design/README.md)。
+界面设计规范与记忆系统设计属开发者文档，不属产品说明，单独维护在 [设计规范](./design/README.md)；记忆子系统入口见 [记忆系统设计](./design/memory-system-design.md)。
 
 ---
 

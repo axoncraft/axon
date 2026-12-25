@@ -8,8 +8,8 @@ use std::path::PathBuf;
 mod cron_session_views;
 
 use crate::cron_commands::{
-    MEMORY_CONSOLIDATION_CRON_JOB_ID, SESSION_CLEANUP_CRON_JOB_ID, execute_and_persist,
-    is_system_job, load_cron_adapter, local_cron_session_key, parse_wake,
+    SESSION_CLEANUP_CRON_JOB_ID, execute_and_persist, is_system_job, load_cron_adapter,
+    local_cron_session_key, parse_wake,
     repository::CronRepository,
     schedule::{parse_schedule, require_next_run},
     wake_text,
@@ -489,7 +489,6 @@ impl CronHttpAdapter {
             "configPath": self.config_path,
             "storePath": self.repository()?.path(),
             "systemJobIds": [
-                MEMORY_CONSOLIDATION_CRON_JOB_ID,
                 SESSION_CLEANUP_CRON_JOB_ID,
                 USAGE_ROLLUP_CRON_JOB_ID,
             ],

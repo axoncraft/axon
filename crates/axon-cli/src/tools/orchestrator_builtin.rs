@@ -4,10 +4,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use super::orchestrator_memory::string_list_field;
 use axon_agent_runtime::{
     AgentModelMessage, AgentRuntimeNoteKind, MEMORY_SEARCH_DEFAULT_LIMIT,
-    MEMORY_WRITE_TOOL_EVIDENCE_FIELD, MEMORY_WRITE_TOOL_KIND_FIELD, MEMORY_WRITE_TOOL_KINDS,
-    MEMORY_WRITE_TOOL_SUMMARY_FIELD, MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD, ProviderToolCall,
+    MEMORY_SEARCH_MAX_TOKENS_FIELD, MEMORY_WRITE_TOOL_BODY_FIELD, MEMORY_WRITE_TOOL_EVIDENCE_FIELD,
+    MEMORY_WRITE_TOOL_KIND_FIELD, MEMORY_WRITE_TOOL_KINDS, MEMORY_WRITE_TOOL_SUMMARY_FIELD,
+    MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD, MEMORY_WRITE_TOOL_TAGS_FIELD,
+    MEMORY_WRITE_TOOL_TITLE_FIELD, MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD, ProviderToolCall,
     SearchToolRuntime, SessionNotesRuntime, StepPace, UpdatePlanToolRuntime,
     agent_run_search_tool_input_from_provider_args, agent_run_search_tool_receipt,
 };
@@ -279,16 +282,36 @@ pub(super) fn execute_memory_search(
         Err(message) => return failed_tool_input_receipt(tool_call, message),
     };
 
-    match context.memory_write_runtime.search(AgentMemorySearchInput {
-        config_path,
-        cwd: &context.cwd,
-        query,
-        limit,
-        now_ms: now_ms(),
-        timeout: context.timeout,
-        is_root_agent: context.current_agent_path.is_root(),
-        time_range,
-    }) {
+    let max_tokens = match value.get(MEMORY_SEARCH_MAX_TOKENS_FIELD) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(raw) => match raw
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| *v >= 64)
+        {
+            Some(v) => Some(v),
+            None => {
+                return failed_tool_input_receipt(
+                    tool_call,
+                    "builtin.memory_search max_tokens 必须是 >= 64 的整数",
+                );
+            }
+        },
+    };
+
+    match context.memory_write_runtime.search_with_budget(
+        AgentMemorySearchInput {
+            config_path,
+            cwd: &context.cwd,
+            query,
+            limit,
+            now_ms: now_ms(),
+            timeout: context.timeout,
+            is_root_agent: context.current_agent_path.is_root(),
+            time_range,
+        },
+        max_tokens,
+    ) {
         Ok(summary) => completed_tool_receipt(tool_call, summary, None, false),
         Err(message) => failed_tool_receipt(tool_call, message),
     }
@@ -378,20 +401,50 @@ pub(super) fn execute_memory_write(
             Err(message) => return failed_tool_input_receipt(tool_call, message),
         };
 
-    match context.memory_write_runtime.trigger(AgentMemoryWriteInput {
-        config_path,
-        cwd: &context.cwd,
-        session_id: context.memory_session_key(),
-        cell_id: context.cell_id,
-        kind,
-        summary,
-        evidence,
-        supersedes_memory_ids: &supersedes_memory_ids,
-        now_ms: now_ms(),
-        is_root_agent: context.current_agent_path.is_root(),
-    }) {
+    let tags = string_list_field(value, MEMORY_WRITE_TOOL_TAGS_FIELD).unwrap_or_default();
+    let title = value
+        .get(MEMORY_WRITE_TOOL_TITLE_FIELD)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let trigger_cue = value
+        .get(MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let body = value
+        .get(MEMORY_WRITE_TOOL_BODY_FIELD)
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned);
+    let revise_in_place = value
+        .get("revise_in_place")
+        .or_else(|| value.get("reviseInPlace"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    match context.memory_write_runtime.trigger_with_options(
+        AgentMemoryWriteInput {
+            config_path,
+            cwd: &context.cwd,
+            session_id: context.memory_session_key(),
+            cell_id: context.cell_id,
+            kind,
+            summary,
+            evidence,
+            supersedes_memory_ids: &supersedes_memory_ids,
+            now_ms: now_ms(),
+            is_root_agent: context.current_agent_path.is_root(),
+        },
+        title,
+        trigger_cue,
+        tags,
+        body,
+        revise_in_place,
+    ) {
         Ok(report) => {
-            let memory_id = report.record.as_ref().map(|record| record.id.0);
+            let memory_id = report.memory_id.map(|id| id.0.to_string());
             let status = if report.record.is_some() {
                 if report.merged_existing {
                     "已合并既有 Memory"
@@ -401,35 +454,23 @@ pub(super) fn execute_memory_write(
             } else {
                 "Memory 未通过准入"
             };
-            let repair_status = if report.needs_repair {
-                "，派生投影需要后台修复"
-            } else {
-                ""
-            };
             completed_tool_receipt(
                 tool_call,
-                format!("{status}{repair_status}：{:?}", report.admission.reason),
+                format!("{status}：{}", report.admission_reason),
                 Some(serde_json::json!({
                     "kind": "memory_write",
                     "memoryId": memory_id,
+                    "uri": report.uri,
+                    "cardPath": report.card_path,
                     "mergedExisting": report.merged_existing,
                     "supersededMemoryIds": report
                         .superseded_memory_ids
                         .iter()
                         .map(|memory_id| memory_id.0)
                         .collect::<Vec<_>>(),
-                    "supersessionTextIndexPruned": report.supersession_text_index_pruned,
-                    "supersessionVectorProjectionPruned": report
-                        .supersession_vector_projection_pruned,
-                    "supersessionVectorIndexPruned": report.supersession_vector_index_pruned,
-                    "admissionAccepted": report.observation.accepted,
-                    "admissionReason": report.observation.reason,
-                    "sqliteWritten": report.sqlite_written,
-                    "textIndexWritten": report.text_index_written,
-                    "vectorIndexWritten": report.vector_index_written,
-                    "vectorProjectionWritten": report.vector_projection_written,
-                    "pipelineStateWritten": report.pipeline_state_written,
-                    "pipelineStatus": report.pipeline_status.as_str(),
+                    "embeddingStatus": report.embedding_status,
+                    "admissionAccepted": report.admission_accepted,
+                    "admissionReason": report.admission_reason,
                     "needsRepair": report.needs_repair,
                 })),
                 false,
@@ -439,7 +480,7 @@ pub(super) fn execute_memory_write(
     }
 }
 
-fn memory_id_array_field(
+pub(super) fn memory_id_array_field(
     value: &serde_json::Value,
     field: &'static str,
 ) -> Result<Vec<u64>, String> {

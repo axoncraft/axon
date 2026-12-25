@@ -1,13 +1,9 @@
-//! 记忆管理 Gateway 的作用域解析。
-//!
-//! 管理页写入必须落在与 Agent 完全相同的 scope 上：Personal 走 owner 派生的
-//! `personal:<owner>` namespace，Workspace 走「必填文件夹目录 → Workspace Registry
-//! namespace」的派生链。任何一侧偏移都会让页面读写到另一个桶，表现为“有记忆却看不到”。
+//! 记忆管理 Gateway 的作用域解析（统一使用新 v2 namespace 规则）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use axon_agent_runtime::{MemoryToolScope, memory_scope_refs, memory_scope_refs_with_namespace};
+use axon_agent_runtime::{MemoryToolScope, memory_scope_refs_with_namespace};
 use axon_domain::MemoryKind;
 use axon_session::WorkspaceStore;
 
@@ -19,10 +15,17 @@ pub(crate) enum MemoryScopeError {
     Internal(String),
 }
 
-/// Personal 五值类型只允许这两个。
+/// Personal 类型判定。
 #[must_use]
 pub(crate) const fn is_personal_kind(kind: MemoryKind) -> bool {
     matches!(kind, MemoryKind::Profile | MemoryKind::Preference)
+}
+
+/// 解析当前登录 owner ID 字符串（不触发 owner.json 写入之外的全局状态）。
+pub(crate) fn owner_id_for_root(axon_root: &Path) -> Result<String, MemoryScopeError> {
+    crate::runtime_principal_context::load_or_provision_owner_id(axon_root)
+        .map(|id| id.as_str().to_owned())
+        .map_err(MemoryScopeError::Internal)
 }
 
 /// 解析 Personal scope。
@@ -32,9 +35,9 @@ pub(crate) fn personal_scope(axon_root: &Path) -> Result<MemoryToolScope, Memory
     Ok(MemoryToolScope::Personal { owner_id: owner })
 }
 
-/// 由必填文件夹目录派生 Workspace scope。
-pub(crate) fn workspace_scope(
-    config_path: &Path,
+/// 解析工作目录对应的 Workspace scope（`axon_root` 用于识别 Axon Home 桶）。
+pub(crate) fn workspace_scope_for_root(
+    axon_root: &Path,
     workspace_path: &str,
 ) -> Result<MemoryToolScope, MemoryScopeError> {
     let trimmed = workspace_path.trim();
@@ -55,31 +58,16 @@ pub(crate) fn workspace_scope(
             cwd.display()
         )));
     }
-    // 与 Agent 写入链保持一致：Home 树内不注册普通 Workspace，改用 Axon 主目录的固定
-    // namespace；其余走注册表 namespace。
-    let namespace = match crate::runtime_tools::resolve_workspace_cwd(config_path, Some(&cwd))
-        .map_err(MemoryScopeError::Internal)?
-    {
-        Some(workspace_root) => crate::run_commands::run_workspace_identity::workspace_record(
-            &workspace_root,
-            axon_time::unix_now_ms(),
-        )
-        .ok()
-        .map(|workspace| workspace.memory_namespace),
-        None => Some(axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()),
-    };
+    let ws = axon_memory::memory_scope_refs_in_axon_root(&cwd, axon_root);
     Ok(MemoryToolScope::Workspace {
-        scope: namespace.map_or_else(
-            || memory_scope_refs(&cwd),
-            |namespace_ref| memory_scope_refs_with_namespace(&cwd, &namespace_ref),
-        ),
+        scope: memory_scope_refs_with_namespace(&cwd, &ws.namespace_ref),
     })
 }
 
 /// 由类型与可选文件夹目录派生写入 scope。
 pub(crate) fn scope_for_request(
     axon_root: &Path,
-    config_path: &Path,
+    _config_path: &Path,
     kind: MemoryKind,
     workspace_path: Option<&str>,
 ) -> Result<MemoryToolScope, MemoryScopeError> {
@@ -91,10 +79,10 @@ pub(crate) fn scope_for_request(
         }
         return personal_scope(axon_root);
     }
-    workspace_scope(config_path, workspace_path.unwrap_or_default())
+    workspace_scope_for_root(axon_root, workspace_path.unwrap_or_default())
 }
 
-/// 已注册 Workspace 的显示名索引：`memory_namespace` → 可读标签。
+/// 已注册 Workspace 的显示名索引：新 namespace -> 可读标签，并补充主目录桶。
 pub(crate) fn workspace_labels(axon_root: &Path) -> BTreeMap<String, String> {
     let mut labels = crate::workbench_http_adapter::runtime_store(axon_root)
         .list_workspaces()
@@ -102,16 +90,18 @@ pub(crate) fn workspace_labels(axon_root: &Path) -> BTreeMap<String, String> {
             store
                 .into_iter()
                 .map(|workspace| {
+                    let root = PathBuf::from(&workspace.workspace_root);
+                    let ws_ns = axon_memory::resolve_workspace_location(&root, axon_root)
+                        .map(|loc| loc.namespace_ref)
+                        .unwrap_or_else(|_| workspace.memory_namespace.clone());
                     (
-                        workspace.memory_namespace,
+                        ws_ns,
                         format!("{}（{}）", workspace.display_name, workspace.workspace_root),
                     )
                 })
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
-    // 主目录桶不在 Workspace 注册表里，但管理页必须能把它读成「Axon 主目录」，
-    // 而不是一串 namespace 哈希。
     labels.insert(
         axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned(),
         format!("Axon 主目录（{}）", axon_root.display()),

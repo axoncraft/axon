@@ -88,7 +88,7 @@ Native remote client for Android and iOS/iPadOS. Pair once with a QR code, then 
 <p align="center">
   <img src="docs/images/axon-mobile-adaptive.png" alt="Axon Mobile adaptive layouts" width="920">
   <br>
-  <sub>Adaptive phone and tablet layouts: synced confirmation cards, in-app mini island, and a 3D memory time wheel.</sub>
+  <sub>Adaptive phone and tablet layouts: synced confirmation cards, in-app mini island, and the memory board.</sub>
 </p>
 
 ### Dual-brain voice: speak while work runs in the background
@@ -97,7 +97,7 @@ Continuous voice conversation with 16 kHz bidirectional streaming ASR, cloud TTS
 
 ### Memory and persona: it learns without losing itself
 
-Memory is organized into five kinds across two scopes (personal and workspace). Every write requires both a conclusion and its evidence; replacement, archiving, soft forgetting, time decay, and index self-healing keep sessions isolated. Persona has a single source of truth in `SOUL.md`, shared by text and voice: the same identity, forms of address, and non-negotiable invariants. Mode, familiarity, and learned style evolve with use without rewriting your hand-authored persona. See [Memory Management](./docs/memory-management.md) and [Persona System](./docs/persona.md) (中文).
+Memory is organized into five kinds across two scopes (personal and workspace). Every write requires both a conclusion and its evidence, stored as human-readable Markdown files you can inspect directly or manage with Git. In-place revision, replacement, recoverable forget-to-trash, archiving, time decay, and automatic index rebuilds keep sessions isolated. Persona has a single source of truth in `SOUL.md`, shared by text and voice: the same identity, forms of address, and non-negotiable invariants. Mode, familiarity, and learned style evolve with use without rewriting your hand-authored persona. See [Memory Management](./docs/memory-management.md) and [Persona System](./docs/persona.md) (中文).
 
 ### Tools, MCP, and Skills: act on your systems
 

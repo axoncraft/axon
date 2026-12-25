@@ -4,6 +4,8 @@ import { exportMarkdownName } from '../../conversation/textExport';
 import { Markdown } from './Markdown';
 import { MessageActionButton, MessageFooter } from './MessageFooter';
 import * as ipc from '../../ipc';
+import { MemoryCitationBadge } from '../MemoryCitationBadge';
+import { extractMemoryCitationIds } from '../../conversation/memoryCitation';
 
 /*
  * 助手正文：通栏白板，无气泡。
@@ -20,6 +22,7 @@ import * as ipc from '../../ipc';
 
 export const AssistantBlock: React.FC<{
   text: string;
+  citationText?: string;
   streaming: boolean;
   /** 这一格第一次被看到的服务端记录时间；与用户气泡同款时间标记。 */
   atMs: number | null;
@@ -34,7 +37,8 @@ export const AssistantBlock: React.FC<{
   footer?: boolean;
   /** 移动端常显正文复制按钮，并隐藏桌面专属文件保存入口。 */
   mobile?: boolean;
-}> = ({ text, streaming, atMs, source: _source, footer = true, mobile = false }) => {
+}> = ({ text, citationText = '', streaming, atMs, source: _source, footer = true, mobile = false }) => {
+  const ids = React.useMemo(() => streaming ? [] : extractMemoryCitationIds(citationText), [streaming, citationText]);
   const [copied, setCopied] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState<string | null>(null);
@@ -95,7 +99,7 @@ export const AssistantBlock: React.FC<{
     <div data-copyable="" className="group w-full">
       {/* 流式期间的“还在生成”提示由 Markdown 内部新增块的块级淡入承担，正文不再画光标。 */}
       <Markdown source={text} streaming={streaming} />
-      {footer && !streaming && text.trim().length > 0 && (
+      {!streaming && ((footer && text.trim().length > 0) || ids.length > 0) && (
         <MessageFooter
           atMs={atMs}
           revealActions={mobile}
@@ -108,7 +112,7 @@ export const AssistantBlock: React.FC<{
               <span className="ml-1 text-meta text-danger">{failure}</span>
             ) : mobile && copied ? (
               <span className="ml-0.5 text-meta text-ok-ink confirm-pop">已复制</span>
-            ) : undefined
+            ) : ids.length > 0 ? <MemoryCitationBadge ids={ids} /> : undefined
           }
         >
           <MessageActionButton

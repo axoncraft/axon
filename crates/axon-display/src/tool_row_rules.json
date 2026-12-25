@@ -21,6 +21,7 @@
         "goal_start",
         "memory_search",
         "memory_write",
+        "memory_read",
         "list_agents",
         "list_mcp_resources",
         "history_list_windows",
@@ -31,6 +32,7 @@
     ],
     "targets": {
         "memory_search": { "fields": ["query"] },
+        "memory_read": { "fields": ["uris", "memory_ids"] },
         "invoke_skill": { "fields": ["skill_name"] },
         "delegate_to_fast": { "fields": ["task"] },
         "spawn_agent": { "fields": ["task"] },

@@ -25,7 +25,7 @@ const WORKSPACE_INSTRUCTIONS_FILE_NAME: &str = "AGENTS.md";
 /// 运行时 MCP 配置文件名。
 const MCP_CONFIG_FILE_NAME: &str = ".mcp.json";
 /// 用户级运行态下的 Memory 存储目录。
-const MEMORY_DATA_DIRS: [&str; 2] = ["data", "memory"];
+const MEMORY_DATA_DIR: &str = "memory";
 
 /// 计算启动快照指纹；任何读取失败都退化为稳定的“缺失”标记，不阻断 turn。
 pub(crate) fn startup_snapshot_fingerprint(config_path: &Path, cwd: &Path) -> String {
@@ -49,9 +49,7 @@ pub(crate) fn startup_snapshot_fingerprint(config_path: &Path, cwd: &Path) -> St
 }
 
 fn memory_data_dir(axon_root: &Path) -> PathBuf {
-    MEMORY_DATA_DIRS
-        .iter()
-        .fold(axon_root.to_path_buf(), |path, segment| path.join(segment))
+    axon_root.join(MEMORY_DATA_DIR)
 }
 
 fn skills_dir(axon_dir: &Path) -> PathBuf {
@@ -105,6 +103,11 @@ fn directory_fingerprint(root: &Path) -> String {
         for entry in read_dir.flatten() {
             if entries as usize >= FINGERPRINT_MAX_ENTRIES {
                 break;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == ".index" || name_str == ".trash" || name_str == ".lock" {
+                continue;
             }
             entries = entries.saturating_add(1);
             let path = entry.path();

@@ -4,16 +4,16 @@ use std::{
 };
 
 use axon_agent_runtime::{
-    MemoryHybridHit, MemoryRetrievalMode, MemorySqliteRecord,
     agent_model_memory_guidance_for_origin, agent_model_memory_guidance_projection,
 };
 use axon_config::AxonConfig;
 use axon_crypto::sha256_tagged_ref;
-use axon_memory_read::{
+use axon_memory::{
     MEMORY_GLOBAL_NAMESPACE_REF, MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_GENERATED,
-    MemoryHybridScope, MemoryTurnContext, MemoryTurnHit, PreparedMemoryQuery,
-    hybrid_query_memory_with_embedding, init_memory_orchestrator, injected_usage_events,
-    memory_query_embedding_with_images, recalled_usage_events, record_read_usage_async,
+    MemoryCardRecord, MemoryHybridHit, MemoryHybridScope, MemoryRetrievalMode, MemoryTurnContext,
+    MemoryTurnHit, PreparedMemoryQuery, hybrid_query_memory_with_embedding,
+    init_memory_orchestrator, injected_usage_events, memory_query_embedding_with_images,
+    recalled_usage_events, record_read_usage_async,
 };
 use axon_session::{WorkspaceSnapshot, WorkspaceSnapshotFieldState};
 use serde::Serialize;
@@ -97,6 +97,7 @@ pub(super) fn prepare_memory_recall_for_run(
     attached_files: &[PathBuf],
     command: &RunCommand,
     scope: RunMemoryScopeEvent,
+    disclosure: axon_domain::DisclosurePolicy,
     performance: Option<&dyn TurnPerformanceRecorder>,
 ) -> PreparedMemoryRecall {
     let recall_started = std::time::Instant::now();
@@ -134,24 +135,12 @@ pub(super) fn prepare_memory_recall_for_run(
     if let Some(performance) = performance {
         performance.record(TurnPerformanceStage::MemoryEmbeddingReady);
     }
-    // Global 与 Workspace 分路查询，复用单次 query_embedding 消除重复远端 HTTP 请求，底层 scope 过滤保持错配 fail-closed。
-    let global_query = hybrid_query_memory_with_embedding(
-        &orchestrator,
-        prompt,
-        &query_embedding,
-        MEMORY_HIT_LIMIT,
-        recall_now_ms,
-        Some(MemoryHybridScope {
-            user_ref: None,
-            namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
-        }),
-        None,
-    );
-    let workspace_query = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
+    // Personal（兼容别名 MEMORY_GLOBAL_NAMESPACE_REF）与当前 Workspace 分路查询，复用单次 query_embedding。
+    let global_query = if disclosure == axon_domain::DisclosurePolicy::Workspace {
         PreparedMemoryQuery {
             hits: Vec::new(),
-            embedding_status: global_query.embedding_status,
-            reason: None,
+            embedding_status: query_embedding.status,
+            reason: query_embedding.reason.clone(),
         }
     } else {
         hybrid_query_memory_with_embedding(
@@ -162,7 +151,32 @@ pub(super) fn prepare_memory_recall_for_run(
             recall_now_ms,
             Some(MemoryHybridScope {
                 user_ref: None,
-                namespace_ref: scope.namespace.clone(),
+                namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+            }),
+            None,
+        )
+    };
+    let workspace_ns = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
+        axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()
+    } else {
+        scope.namespace.clone()
+    };
+    let workspace_query = if disclosure == axon_domain::DisclosurePolicy::Global {
+        PreparedMemoryQuery {
+            hits: Vec::new(),
+            embedding_status: query_embedding.status,
+            reason: query_embedding.reason.clone(),
+        }
+    } else {
+        hybrid_query_memory_with_embedding(
+            &orchestrator,
+            prompt,
+            &query_embedding,
+            MEMORY_HIT_LIMIT,
+            recall_now_ms,
+            Some(MemoryHybridScope {
+                user_ref: None,
+                namespace_ref: workspace_ns,
             }),
             None,
         )
@@ -252,7 +266,7 @@ fn recall_event(
     status: &'static str,
     hits: &[MemoryHybridHit],
     scope: &RunMemoryScopeEvent,
-    persisted: &[MemorySqliteRecord],
+    persisted: &[MemoryCardRecord],
     embedding_status: &'static str,
     reason: Option<String>,
 ) -> RunMemoryRecallEvent {
@@ -314,7 +328,7 @@ fn merge_scoped_hits(
 fn recall_trace(
     hits: &[MemoryHybridHit],
     scope: &RunMemoryScopeEvent,
-    persisted: &[MemorySqliteRecord],
+    persisted: &[MemoryCardRecord],
 ) -> Vec<RunMemoryRecallTraceEvent> {
     let records = persisted_by_id(persisted);
     hits.iter()
@@ -341,14 +355,14 @@ fn recall_trace(
         .collect()
 }
 
-fn persisted_by_id(records: &[MemorySqliteRecord]) -> BTreeMap<u64, &MemorySqliteRecord> {
+fn persisted_by_id(records: &[MemoryCardRecord]) -> BTreeMap<u64, &MemoryCardRecord> {
     records
         .iter()
         .map(|record| (record.record.id.0, record))
         .collect()
 }
 
-fn scope_match(scope: &RunMemoryScopeEvent, record: &MemorySqliteRecord) -> &'static str {
+fn scope_match(scope: &RunMemoryScopeEvent, record: &MemoryCardRecord) -> &'static str {
     if record.user_ref.is_none()
         && record.namespace_ref.as_deref() == Some(MEMORY_GLOBAL_NAMESPACE_REF)
     {
@@ -431,9 +445,8 @@ pub(super) fn memory_scope(
     });
     let repo_ref = repo.map(|repo| sha256_tagged_ref("repo", repo.as_bytes()));
     RunMemoryScopeEvent {
-        // 快照已带本 turn 的注册记录，直接沿用写入侧的 namespace：
-        // 既与 `memory_scope_refs_with_namespace` 严格同源，也不再解析一次 Registry。
-        namespace: snapshot.workspace.memory_namespace.clone(),
+        namespace: super::run_workspace_identity::memory_namespace_for(config_path, cwd)
+            .unwrap_or_else(|| snapshot.workspace.memory_namespace.clone()),
         repo: repo_ref,
         branch: branch_ref,
     }
@@ -442,7 +455,7 @@ pub(super) fn memory_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axon_domain::{MemoryCandidateId, MemoryKind, MemoryRecord, MemoryState};
+    use axon_domain::MemoryKind;
 
     #[test]
     fn scoped_hit_merge_is_bounded_independently_from_context_window() {
@@ -495,10 +508,9 @@ mod tests {
 
         let scope = memory_scope(&config_path, &nested, Some(&snapshot));
         let branch_ref = sha256_tagged_ref("branch", branch.as_bytes());
-        let write_scope = axon_agent_runtime::memory_scope_refs_with_namespace(
-            &snapshot.requested_cwd,
-            snapshot.workspace.memory_namespace.as_str(),
-        );
+        let axon_root = axon_memory::resolve_memory_axon_root(&config_path).unwrap();
+        let write_scope =
+            axon_memory::memory_scope_refs_in_axon_root(&snapshot.requested_cwd, &axon_root);
 
         assert_eq!(
             scope.namespace, write_scope.namespace_ref,
@@ -538,34 +550,21 @@ mod tests {
     }
 
     fn test_hit(memory_id: u64) -> MemoryHybridHit {
+        let mut record = MemoryCardRecord::fixture(
+            memory_id,
+            Some(&format!("memory-ref:test-{memory_id}")),
+            axon_domain::MemorySourceOrigin::AgentKnowledge,
+            "",
+        );
+        record.memory_kind = MemoryKind::Knowledge;
+        record.namespace_ref = Some(MEMORY_GLOBAL_NAMESPACE_REF.to_owned());
+        record.confidence_basis_points = 9_000;
+        record.importance_basis_points = 8_000;
+        record.created_at_ms = memory_id;
+        record.updated_at_ms = memory_id;
+        record.last_active_at_ms = memory_id;
         MemoryHybridHit {
-            record: MemorySqliteRecord {
-                memory_kind: MemoryKind::Knowledge,
-                record: MemoryRecord {
-                    id: axon_domain::MemoryId(memory_id),
-                    candidate_id: MemoryCandidateId(memory_id),
-                    state: MemoryState::Strong,
-                    content_ref: Some(format!("memory-ref:test-{memory_id}")),
-                    source_trace: None,
-                    tombstone: None,
-                },
-                namespace_ref: Some(MEMORY_GLOBAL_NAMESPACE_REF.to_owned()),
-                repo_ref: None,
-                user_ref: None,
-                created_at_ms: memory_id,
-                updated_at_ms: memory_id,
-                last_active_at_ms: memory_id,
-                ttl_expires_at_ms: None,
-                confidence_basis_points: 9_000,
-                importance_basis_points: 8_000,
-                success_count: 0,
-                fail_count: 0,
-                vector_id: None,
-                archived_at_ms: None,
-                prompt_text_persisted: false,
-                raw_payload_persisted: false,
-                remote_write_allowed: false,
-            },
+            record,
             score_basis_points: 1,
             text_score: None,
             vector_distance: None,

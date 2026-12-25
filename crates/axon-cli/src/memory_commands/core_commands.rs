@@ -1,91 +1,113 @@
-use std::{collections::BTreeMap, fs, time::Duration};
+use axon_config::AxonConfig;
+use axon_memory::{MEMORY_DEFAULT_HALF_LIFE_DAYS, MemoryArchiveStatus, MemoryVisibility};
+use clap::Args;
+use serde_json::{Value, json};
 
-use axon_agent_runtime::{
-    MEMORY_CONSISTENCY_DEFAULT_PROBE_RECORDS, MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS,
-    MemoryPhysicalConsistencyCheckInput, MemoryPhysicalConsistencyCheckReport,
-    MemoryPhysicalConsistencyCheckRuntime, MemoryRetrievalMode, MemorySqliteRecord,
-    MemorySqliteRecordFilter,
-};
-use axon_config::ConfigLoader;
-use axon_domain::{MemoryKind, MemorySourceOrigin, MemoryState};
+use crate::{CliRunResult, management_commands::cli_error};
 
-use crate::memory_image_ref::memory_image_refs;
-use crate::{
-    CliRunResult, OutputFormat,
-    management_commands::{cli_config_error, cli_error},
-};
-use axon_memory::{
-    MemoryArtifactsWorkspace, MemoryPipelineJobKind, MemoryPipelineStateStore, MemoryUsageStore,
-    MemoryVisibility,
-};
-use axon_memory_read::{
-    hybrid_query_memory_with_images, init_memory_orchestrator, injected_usage_events,
-    record_read_usage,
-};
-
-use super::render::{
-    MemoryArtifactsStatsView, MemoryConsolidationStatsView, MemoryDoctorReport,
-    MemoryIndexHealthView, MemoryKindCountView, MemoryListReport, MemoryPipelineStatsView,
-    MemorySearchHitView, MemorySearchReport, MemoryStatsReport, render_doctor, render_list,
-    render_search, render_stats,
-};
-use super::view::record_view;
+use super::render::{render_search_text, render_value};
 use super::{
-    MEMORY_STATUS_READY, MemoryCliContext, MemoryDoctorCommand, MemoryKindFilter,
-    MemoryListCommand, MemorySearchCommand, MemoryTypeFilter, bounded_limit, display_path, now_ms,
+    MEMORY_STATUS_READY, MemoryCliContext, MemoryKindFilter, MemoryTypeFilter, OutputFormat,
+    bounded_limit, display_path, now_ms, records_json,
 };
+use axon_memory::TimelineQuery;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MemoryDoctorGovernanceAudit {
-    duplicate_cluster_count: usize,
-    duplicate_cluster_records: usize,
-    procedural_review_records: usize,
+/// `axon memory list` 参数。
+#[derive(Debug, Clone, Args, PartialEq, Eq)]
+pub struct MemoryListCommand {
+    /// 状态过滤（默认 active）。
+    #[arg(long, value_enum)]
+    pub kind: Option<MemoryKindFilter>,
+    /// 稳定记忆类型过滤。
+    #[arg(long = "memory-kind", value_enum)]
+    pub memory_kind: Option<MemoryTypeFilter>,
+    /// namespace 过滤。
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// 返回数量上限。
+    #[arg(long)]
+    pub limit: Option<usize>,
+}
+
+/// `axon memory doctor` 参数。
+#[derive(Debug, Clone, Args, PartialEq, Eq)]
+pub struct MemoryDoctorCommand {
+    /// 是否执行后台维护（清理超期 `.trash/`）。
+    #[arg(long)]
+    pub repair: bool,
+    /// 最大探测卡片数。
+    #[arg(long)]
+    pub max_probe_records: Option<usize>,
+}
+
+/// `axon memory search` 参数。
+#[derive(Debug, Clone, Args, PartialEq, Eq)]
+pub struct MemorySearchCommand {
+    /// 查询文本。
+    pub query: String,
+    /// 返回数量上限。
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// 可选记忆类型过滤（逗号分隔）。
+    #[arg(long = "memory-kind")]
+    pub memory_kind: Option<String>,
+    /// 可选 namespace 过滤。
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// 可选图片：https URL、data:image base64 或本地图片路径。
+    #[arg(long = "image", value_name = "URL_OR_PATH")]
+    pub images: Vec<String>,
 }
 
 pub(super) fn run_memory_stats(format: OutputFormat, context: &MemoryCliContext) -> CliRunResult {
-    let store = match context.orchestrator.sqlite_store() {
-        Ok(store) => store,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let summary = match store.summary() {
-        Ok(summary) => summary,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let schema_version = match store.schema_version() {
-        Ok(version) => version,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let memory_kind_counts = match store.memory_kind_counts(MemoryVisibility::All, None) {
-        Ok(counts) => counts
-            .into_iter()
-            .map(|count| MemoryKindCountView {
-                memory_kind: count.memory_kind.as_str(),
-                count: count.count,
+    let summary = context.orchestrator.aggregate_summary(
+        MemoryArchiveStatus::All,
+        None,
+        MemoryVisibility::All,
+    );
+    let kind_counts: Vec<Value> = [
+        axon_domain::MemoryKind::Profile,
+        axon_domain::MemoryKind::Preference,
+        axon_domain::MemoryKind::Experience,
+        axon_domain::MemoryKind::Knowledge,
+        axon_domain::MemoryKind::Procedure,
+    ]
+    .into_iter()
+    .map(|kind| {
+        let active = context
+            .orchestrator
+            .list_timeline_filtered(TimelineQuery {
+                kind: Some(kind),
+                status: MemoryArchiveStatus::Active,
+                namespace_ref: None,
+                visibility: MemoryVisibility::All,
+                cursor: None,
+                limit: 50_000,
+                query_text: None,
             })
-            .collect(),
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let report = MemoryStatsReport {
-        status: MEMORY_STATUS_READY,
-        config_path: display_path(&context.config_path),
-        axon_root: display_path(&context.axon_root),
-        memory_dir: display_path(&context.orchestrator.config().memory_dir),
-        retrieval_mode: retrieval_mode_code(context.orchestrator.retrieval_mode()),
-        index_health: memory_index_health(context),
-        schema_version,
-        total_records: summary.total_records,
-        active_records: summary.active_records,
-        archived_records: summary.archived_records,
-        vector_records: summary.vector_records,
-        memory_kind_counts,
-        prompt_text_persisted: summary.prompt_text_persisted,
-        raw_payload_persisted: summary.raw_payload_persisted,
-        remote_write_allowed: summary.remote_write_allowed,
-        consolidation: memory_consolidation_stats(),
-        artifacts: memory_artifacts_stats(context),
-        pipeline: memory_pipeline_stats(context),
-    };
-    render_stats(format, &report)
+            .len();
+        json!({ "memoryKind": kind.as_str(), "count": active })
+    })
+    .collect();
+    let scopes = context.orchestrator.scope_facets("local");
+    let diagnostics = context.orchestrator.all_diagnostics();
+    render_value(
+        format,
+        &json!({
+            "status": MEMORY_STATUS_READY,
+            "memoryDir": display_path(&context.orchestrator.config().memory_dir),
+            "retrievalMode": if context.orchestrator.embedding_enabled { "hybrid" } else { "text_fallback" },
+            "halfLifeDaysDefault": MEMORY_DEFAULT_HALF_LIFE_DAYS,
+            "totalRecords": summary.total,
+            "activeRecords": summary.active,
+            "archivedRecords": summary.archived,
+            "supersededRecords": summary.superseded,
+            "memoryKindCounts": kind_counts,
+            "scopeCount": scopes.len(),
+            "diagnosticsCount": diagnostics.len(),
+            "needsRepair": false,
+        }),
+    )
 }
 
 pub(super) fn run_memory_doctor(
@@ -93,69 +115,37 @@ pub(super) fn run_memory_doctor(
     context: &MemoryCliContext,
     command: &MemoryDoctorCommand,
 ) -> CliRunResult {
-    let now_ms = now_ms();
-    let store = match context.orchestrator.sqlite_store() {
-        Ok(store) => store,
-        Err(error) => return cli_error(format!("{error:?}")),
+    let diagnostics = context.orchestrator.all_diagnostics();
+    let (mut sidecars_checked, mut sidecars_broken) = context.orchestrator.verify_sidecars();
+    let (maintenance, repaired_sidecars) = if command.repair {
+        let cleaned = context.orchestrator.run_background_maintenance(now_ms()).0;
+        context.orchestrator.repair_all_indexes();
+        let (checked, broken) = context.orchestrator.verify_sidecars();
+        sidecars_checked = checked;
+        sidecars_broken = broken;
+        (cleaned, 0)
+    } else {
+        (0, 0)
     };
-    let summary = match store.summary() {
-        Ok(summary) => summary,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let check =
-        match MemoryPhysicalConsistencyCheckRuntime.check(&MemoryPhysicalConsistencyCheckInput {
-            orchestrator: &context.orchestrator,
-            now_ms,
-            max_probe_records: command
-                .max_probe_records
-                .unwrap_or(MEMORY_CONSISTENCY_DEFAULT_PROBE_RECORDS),
-        }) {
-            Ok(report) => report,
-            Err(error) => return cli_error(format!("{error:?}")),
-        };
-    let unreadable_projection_count = usize::from(check.text_index_unreadable)
-        + usize::from(check.vector_index_unreadable)
-        + usize::from(context.orchestrator.index_health().degraded);
-    let governance = memory_doctor_governance_audit(context);
-    let explicit_write_job_present = memory_explicit_write_job_present(context);
-    let usage_store_ready = memory_usage_store_ready(context);
-    let artifacts_ready = memory_artifacts_ready(context);
-    render_doctor(
+    render_value(
         format,
-        &MemoryDoctorReport {
-            status: if check.repair_recommended {
-                "memory_doctor_repair_required"
-            } else {
-                "memory_doctor_ready"
-            },
-            memory_dir: display_path(&context.orchestrator.config().memory_dir),
-            generated_at_ms: now_ms,
-            total_records: summary.total_records,
-            active_records: summary.active_records,
-            text_index_missing_records: check.text_index_missing_records,
-            vector_index_missing_records: check.vector_index_missing_records,
-            unreadable_projection_count,
-            repair_recommended: check.repair_recommended,
-            duplicate_cluster_count: governance.duplicate_cluster_count,
-            duplicate_cluster_records: governance.duplicate_cluster_records,
-            procedural_review_records: governance.procedural_review_records,
-            explicit_write_job_present,
-            usage_store_ready,
-            artifacts_ready,
-            ref_only: check.ref_only,
-            remote_write_allowed: check.remote_write_allowed,
-            operator_action: memory_doctor_action(&check),
-        },
+        &json!({
+            "status": if diagnostics.is_empty() && sidecars_broken == 0 { "memory_doctor_ready" } else { "memory_doctor_has_diagnostics" },
+            "memoryDir": display_path(&context.orchestrator.config().memory_dir),
+            "generatedAtMs": now_ms(),
+            "diagnosticsCount": diagnostics.len(),
+            "diagnostics": diagnostics.iter().map(|d| json!({
+                "relativePath": d.relative_path,
+                "message": d.message,
+            })).collect::<Vec<_>>(),
+            "trashCleaned": maintenance,
+            "checked": true,
+            "needsRepair": !command.repair && (sidecars_broken > 0 || !diagnostics.is_empty()),
+            "sidecarsChecked": sidecars_checked,
+            "sidecarsBroken": sidecars_broken,
+            "sidecarsRepaired": repaired_sidecars,
+        }),
     )
-}
-
-fn memory_index_health(context: &MemoryCliContext) -> MemoryIndexHealthView {
-    let health = context.orchestrator.index_health();
-    MemoryIndexHealthView {
-        text_index_available: health.text_index_available,
-        vector_index_available: health.vector_index_available,
-        degraded: health.degraded,
-    }
 }
 
 pub(super) fn run_memory_list(
@@ -167,263 +157,153 @@ pub(super) fn run_memory_list(
         Ok(limit) => limit,
         Err(error) => return cli_error(error),
     };
-    let store = match context.orchestrator.sqlite_store() {
-        Ok(store) => store,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let records_result = match command.memory_kind {
-        Some(memory_kind) => store.records_limited_by_kind_and_state(
-            memory_type_code(memory_kind),
-            command.kind.map(|kind| sqlite_record_filter(Some(kind))),
-            limit,
-        ),
-        None => store.records_limited(sqlite_record_filter(command.kind), limit),
-    };
-    let records = match records_result {
-        Ok(records) => records,
-        Err(error) => return cli_error(format!("{error:?}")),
-    };
-    let records = records.iter().map(record_view).collect();
-    let report = MemoryListReport {
-        status: MEMORY_STATUS_READY,
-        kind: command.kind.map(kind_filter_code),
-        memory_kind: command.memory_kind.map(memory_type_code_str),
+    let kind = command.memory_kind.map(MemoryTypeFilter::kind);
+    let status = command
+        .kind
+        .unwrap_or(MemoryKindFilter::Active)
+        .archive_status();
+    let records = context.orchestrator.list_timeline(
+        kind,
+        status,
+        command.namespace.as_deref(),
+        MemoryVisibility::All,
+        None,
         limit,
-        records,
-    };
-    render_list(format, &report)
+        None,
+    );
+    render_value(
+        format,
+        &json!({
+            "status": MEMORY_STATUS_READY,
+            "count": records.len(),
+            "records": records_json(&records),
+        }),
+    )
 }
 
 pub(super) fn run_memory_search(
     format: OutputFormat,
     context: &MemoryCliContext,
     command: &MemorySearchCommand,
+    config: &AxonConfig,
 ) -> CliRunResult {
-    if command.query.trim().is_empty() {
-        return cli_error("memory search 查询不能为空");
-    }
     let limit = match bounded_limit(command.limit) {
         Ok(limit) => limit,
         Err(error) => return cli_error(error),
     };
-    let image_refs = match memory_image_refs(&command.images) {
-        Ok(image_refs) => image_refs,
-        Err(error) => return cli_error(format!("memory search --image {error}")),
+    let kinds = command.memory_kind.as_deref().and_then(|raw| {
+        let parsed: Vec<axon_domain::MemoryKind> = raw
+            .split(',')
+            .filter_map(|part| axon_domain::MemoryKind::from_code(part.trim()))
+            .collect();
+        (!parsed.is_empty()).then_some(parsed)
+    });
+    let scopes = match command
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|ns| !ns.is_empty())
+    {
+        Some(ns) => vec![axon_memory::MemoryHybridScope {
+            user_ref: None,
+            namespace_ref: axon_memory::normalize_namespace_ref(ns),
+        }],
+        None => vec![axon_memory::MemoryHybridScope {
+            user_ref: None,
+            namespace_ref: axon_memory::MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+        }],
     };
-    let loaded = match ConfigLoader::load_from_path(&context.config_path) {
-        Ok(loaded) => loaded,
-        Err(error) => return cli_config_error(&error),
-    };
-    let orchestrator = match init_memory_orchestrator(&context.config_path, &loaded.config) {
-        Ok(orchestrator) => orchestrator,
-        Err(error) => return cli_error(error),
-    };
-    let recall_now_ms = now_ms();
-    let hits = hybrid_query_memory_with_images(
-        &loaded.config,
-        &orchestrator,
+    let image_refs: Vec<String> = command
+        .images
+        .iter()
+        .filter_map(|raw| crate::memory_image_ref::memory_image_ref(raw).ok())
+        .collect();
+    let (hits, embedding_status, embedding_reason) = context.orchestrator.search_scopes(
+        config,
         &command.query,
         &image_refs,
         limit,
-        recall_now_ms,
-        Duration::from_secs(10),
+        now_ms(),
+        std::time::Duration::from_secs(5),
+        &scopes,
+        kinds.clone(),
         None,
-        None,
-    )
-    .hits;
-    let _ = record_read_usage(&orchestrator, &injected_usage_events(&hits, recall_now_ms));
-    let report = MemorySearchReport {
-        status: MEMORY_STATUS_READY,
-        query: command.query.clone(),
-        limit,
-        hits: hits
-            .into_iter()
-            .map(|hit| MemorySearchHitView {
-                score_basis_points: hit.score_basis_points,
-                text_score: hit.text_score,
-                vector_distance: hit.vector_distance,
-                text_rank: hit.text_rank,
-                vector_rank: hit.vector_rank,
-                record: record_view(&hit.record),
+    );
+    if command.namespace.is_none() {
+        // 默认检索覆盖所有已打开 Personal 与 Workspace 库（不设 namespace 过滤）。
+        let mut all_hits = Vec::new();
+        for lib in context.orchestrator.all_libraries_including_registered() {
+            all_hits.extend(lib.search(
+                &axon_memory::MemoryHybridQuery {
+                    query_text: command.query.clone(),
+                    query_embedding: None,
+                    limit,
+                    now_ms: now_ms(),
+                    scope: None,
+                    kinds: kinds.clone(),
+                    time_range: None,
+                    max_tokens: None,
+                },
+                None,
+                context.orchestrator.vector_store(),
+            ));
+        }
+        all_hits.sort_by_key(|hit| std::cmp::Reverse(hit.score_basis_points));
+        all_hits.truncate(limit);
+        let items: Vec<Value> = all_hits
+            .iter()
+            .map(|hit| {
+                json!({
+                    "memoryId": hit.record.record.id.0.to_string(),
+                    "uri": hit.record.uri,
+                    "scope": hit.record.scope,
+                    "memoryKind": hit.record.memory_kind.as_str(),
+                    "scoreBasisPoints": hit.score_basis_points,
+                    "summary": hit.record.record.source_trace.as_ref().map(|t| t.summary.as_str()),
+                    "title": hit.record.title,
+                })
             })
-            .collect(),
-    };
-    render_search(format, &report)
-}
-
-fn memory_consolidation_stats() -> MemoryConsolidationStatsView {
-    MemoryConsolidationStatsView {
-        interval_ms: MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS,
-    }
-}
-
-fn memory_artifacts_stats(context: &MemoryCliContext) -> MemoryArtifactsStatsView {
-    let workspace = MemoryArtifactsWorkspace::new(context.orchestrator.config());
-    MemoryArtifactsStatsView {
-        raw_memories_present: workspace.raw_memories_path().is_file(),
-        turn_summary_count: count_dir_entries(workspace.turn_summaries_dir()),
-        extension_count: count_dir_entries(workspace.extensions_dir()),
-        phase2_diff_present: workspace.phase2_diff_path().is_file(),
-    }
-}
-
-fn memory_pipeline_stats(context: &MemoryCliContext) -> MemoryPipelineStatsView {
-    let Ok(store) = MemoryPipelineStateStore::open(context.orchestrator.config()) else {
-        return MemoryPipelineStatsView {
-            explicit_write: 0,
-            phase1: 0,
-            phase2: 0,
-            needs_repair: 0,
-            failed: 0,
+            .collect();
+        return match format {
+            OutputFormat::Json => render_value(
+                format,
+                &json!({
+                    "status": MEMORY_STATUS_READY,
+                    "query": command.query,
+                    "embeddingStatus": embedding_status,
+                    "embeddingReason": embedding_reason,
+                    "hits": items,
+                }),
+            ),
+            OutputFormat::Text => CliRunResult {
+                exit_code: 0,
+                stdout: render_search_text(&items),
+                stderr: String::new(),
+            },
         };
-    };
-    let explicit_write = store
-        .stats_for_kind(MemoryPipelineJobKind::ExplicitWrite)
-        .unwrap_or_default();
-    let phase1 = store
-        .stats_for_kind(MemoryPipelineJobKind::Phase1)
-        .unwrap_or_default();
-    let phase2 = store
-        .stats_for_kind(MemoryPipelineJobKind::Phase2)
-        .unwrap_or_default();
-    MemoryPipelineStatsView {
-        explicit_write: explicit_write.total,
-        phase1: phase1.total,
-        phase2: phase2.total,
-        needs_repair: explicit_write
-            .needs_repair
-            .saturating_add(phase1.needs_repair)
-            .saturating_add(phase2.needs_repair),
-        failed: explicit_write
-            .failed
-            .saturating_add(phase1.failed)
-            .saturating_add(phase2.failed),
     }
-}
-
-fn memory_explicit_write_job_present(context: &MemoryCliContext) -> bool {
-    MemoryPipelineStateStore::open(context.orchestrator.config())
-        .and_then(|store| store.has_kind(MemoryPipelineJobKind::ExplicitWrite))
-        .unwrap_or(false)
-}
-
-fn memory_usage_store_ready(context: &MemoryCliContext) -> bool {
-    MemoryUsageStore::open(context.orchestrator.config())
-        .and_then(|store| store.initialize_schema())
-        .is_ok()
-}
-
-fn memory_artifacts_ready(context: &MemoryCliContext) -> bool {
-    MemoryArtifactsWorkspace::new(context.orchestrator.config())
-        .ensure_layout()
-        .is_ok()
-}
-
-fn count_dir_entries(path: impl AsRef<std::path::Path>) -> usize {
-    fs::read_dir(path).map_or(0, |entries| entries.filter_map(Result::ok).count())
-}
-
-fn memory_doctor_governance_audit(context: &MemoryCliContext) -> MemoryDoctorGovernanceAudit {
-    let records = context
-        .orchestrator
-        .sqlite_store()
-        .and_then(|store| store.records())
-        .unwrap_or_default();
-    let mut clusters = BTreeMap::<String, usize>::new();
-    let mut procedural_review_records = 0;
-    for record in records.iter().filter(|record| {
-        record.archived_at_ms.is_none()
-            && matches!(record.record.state, MemoryState::Weak | MemoryState::Strong)
-    }) {
-        if let Some(key) = duplicate_cluster_key(record) {
-            *clusters.entry(key).or_default() += 1;
-        }
-        if record
-            .record
-            .source_trace
-            .as_ref()
-            .is_some_and(|trace| trace.origin == MemorySourceOrigin::AgentProcedure)
-            && record.importance_basis_points < 6_000
-        {
-            procedural_review_records += 1;
-        }
-    }
-    let duplicate_cluster_count = clusters.values().filter(|count| **count > 1).count();
-    let duplicate_cluster_records = clusters.values().filter(|count| **count > 1).copied().sum();
-    MemoryDoctorGovernanceAudit {
-        duplicate_cluster_count,
-        duplicate_cluster_records,
-        procedural_review_records,
-    }
-}
-
-fn duplicate_cluster_key(record: &MemorySqliteRecord) -> Option<String> {
-    let source = record.record.source_trace.as_ref()?;
-    let evidence = source
-        .evidence_ref
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| (!source.summary.trim().is_empty()).then_some(source.summary.as_str()))?;
-    Some(format!(
-        "{}:{}:{:?}:{evidence}",
-        record
-            .namespace_ref
-            .as_deref()
-            .unwrap_or("memory-scope:any"),
-        record.repo_ref.as_deref().unwrap_or("repo-scope:any"),
-        source.origin
-    ))
-}
-
-fn memory_doctor_action(check: &MemoryPhysicalConsistencyCheckReport) -> &'static str {
-    if check.repair_recommended {
-        "run_memory_consistency_repair"
-    } else {
-        "none"
-    }
-}
-
-const fn sqlite_record_filter(filter: Option<MemoryKindFilter>) -> MemorySqliteRecordFilter {
-    match filter {
-        None => MemorySqliteRecordFilter::All,
-        Some(MemoryKindFilter::Active) => MemorySqliteRecordFilter::Active,
-        Some(MemoryKindFilter::Archived) => MemorySqliteRecordFilter::Archived,
-        Some(MemoryKindFilter::Strong) => MemorySqliteRecordFilter::Strong,
-        Some(MemoryKindFilter::Weak) => MemorySqliteRecordFilter::Weak,
-        Some(MemoryKindFilter::Quarantined) => MemorySqliteRecordFilter::Quarantined,
-        Some(MemoryKindFilter::Tombstone) => MemorySqliteRecordFilter::Tombstone,
-    }
-}
-
-const fn retrieval_mode_code(mode: MemoryRetrievalMode) -> &'static str {
-    match mode {
-        MemoryRetrievalMode::Hybrid => "hybrid",
-        MemoryRetrievalMode::TextFallback => "text_fallback",
-        MemoryRetrievalMode::CoreFallback => "core_fallback",
-    }
-}
-
-const fn kind_filter_code(kind: MemoryKindFilter) -> &'static str {
-    match kind {
-        MemoryKindFilter::Active => "active",
-        MemoryKindFilter::Archived => "archived",
-        MemoryKindFilter::Strong => "strong",
-        MemoryKindFilter::Weak => "weak",
-        MemoryKindFilter::Quarantined => "quarantined",
-        MemoryKindFilter::Tombstone => "tombstone",
-    }
-}
-
-const fn memory_type_code(filter: MemoryTypeFilter) -> MemoryKind {
-    match filter {
-        MemoryTypeFilter::Profile => MemoryKind::Profile,
-        MemoryTypeFilter::Preference => MemoryKind::Preference,
-        MemoryTypeFilter::Experience => MemoryKind::Experience,
-        MemoryTypeFilter::Knowledge => MemoryKind::Knowledge,
-        MemoryTypeFilter::Procedure => MemoryKind::Procedure,
-    }
-}
-
-const fn memory_type_code_str(filter: MemoryTypeFilter) -> &'static str {
-    memory_type_code(filter).as_str()
+    let items: Vec<Value> = hits
+        .iter()
+        .map(|hit| {
+            json!({
+                "memoryId": hit.record.record.id.0.to_string(),
+                "uri": hit.record.uri,
+                "scope": hit.record.scope,
+                "memoryKind": hit.record.memory_kind.as_str(),
+                "scoreBasisPoints": hit.score_basis_points,
+                "summary": hit.record.record.source_trace.as_ref().map(|t| t.summary.as_str()),
+                "title": hit.record.title,
+            })
+        })
+        .collect();
+    render_value(
+        format,
+        &json!({
+            "status": MEMORY_STATUS_READY,
+            "query": command.query,
+            "embeddingStatus": embedding_status,
+            "embeddingReason": embedding_reason,
+            "hits": items,
+        }),
+    )
 }

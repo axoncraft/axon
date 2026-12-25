@@ -1,32 +1,42 @@
 //! 记忆管理 Gateway 的请求行解析与对外行视图。
 
-use axon_agent_runtime::MemorySqliteRecord;
-use axon_domain::MemoryState;
+use axon_memory::MemoryCardRecord;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// 单条写入请求。
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct MemoryWriteItem {
     /// 五值稳定类型。
     pub memory_kind: String,
     /// 记忆摘要。
     pub summary: String,
-    /// 证据引用。
+    /// 证据。
     pub evidence: String,
     /// 仓库记忆必填的文件夹目录；Personal 类型不得提供。
     #[serde(default)]
     pub workspace_path: Option<String>,
-    /// 在批量条目内声明的替代目标；id 是 u64，优先用十进制字符串传输。
+    /// 替代目标 id 列表（十进制字符串或数字）。
     #[serde(default, deserialize_with = "de_memory_ids")]
     pub supersedes_memory_ids: Vec<String>,
+    /// 可选短标题。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 可选触发场景线索。
+    #[serde(default)]
+    pub trigger_cue: Option<String>,
+    /// 可选标签列表。
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// 可选补充正文。
+    #[serde(default)]
+    pub body: Option<String>,
+    /// 默认 false：替代为新卡并 supersede 旧卡；true：原地修改同一 memoryId。
+    #[serde(default)]
+    pub revise_in_place: bool,
 }
 
-/// 接受十进制字符串或数字的 id 列表。
-///
-/// `memory_id` 是 u64，超出 JS 安全整数区间；界面必须以字符串传输，数字形态保留
-/// 给 CLI、curl 等能精确表示 u64 的调用方。
 fn de_memory_ids<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -44,7 +54,6 @@ where
         .collect()
 }
 
-/// 批量写入包装体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MemoryWriteBatch {
@@ -76,44 +85,58 @@ pub(crate) fn parse_write_body(body: &[u8]) -> Result<Vec<MemoryWriteItem>, Writ
     }
 }
 
-/// 构造对外记忆行视图；字段名与 CLI JSON 保持一致。
-///
-/// 只暴露用户可见事实：命名空间与仓库引用属于内部派生，不下发到界面层。
-pub(crate) fn memory_view(record: &MemorySqliteRecord) -> Value {
-    let source = record.record.source_trace.as_ref();
-    serde_json::json!({
-        // memory_id 是 u64，超出 JS 安全整数区间；一律以十进制字符串下发。
+/// 构造对外记忆行视图；字段名与前端 `MemoryRecord` TS 类型严格对齐。
+pub(crate) fn memory_view(record: &MemoryCardRecord, include_full: bool) -> Value {
+    let summary = record
+        .record
+        .source_trace
+        .as_ref()
+        .map(|source| source.summary.clone());
+    let evidence = if include_full {
+        record.evidence.clone()
+    } else {
+        record.evidence.chars().take(500).collect::<String>()
+    };
+    let mut view = serde_json::json!({
         "memoryId": record.record.id.0.to_string(),
         "memoryKind": record.memory_kind.as_str(),
-        "state": state_code(record.record.state),
-        "memorySummary": source.map(|item| item.summary.clone()),
+        "state": if record.superseded { "superseded" } else { "strong" },
+        "memorySummary": summary,
         "contentRef": record.record.content_ref,
+        "uri": record.uri,
+        "title": record.title,
+        "triggerCue": record.trigger_cue,
+        "tags": record.tags,
+        "evidence": evidence,
         "createdAtMs": record.created_at_ms,
         "updatedAtMs": record.updated_at_ms,
         "lastActiveAtMs": record.last_active_at_ms,
         "archivedAtMs": record.archived_at_ms,
         "confidenceBasisPoints": record.confidence_basis_points,
         "importanceBasisPoints": record.importance_basis_points,
-        "decayedScoreBasisPoints": axon_agent_runtime::decayed_score_basis_points(
-            record,
-            now_ms(),
-        ),
-        "halfLifeDays": axon_agent_runtime::MEMORY_DEFAULT_HALF_LIFE_DAYS,
-        "scope": if record.user_ref.is_some() { "personal" } else { "workspace" },
-    })
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
-fn state_code(state: MemoryState) -> &'static str {
-    match state {
-        MemoryState::Weak => "weak",
-        MemoryState::Strong => "strong",
-        MemoryState::Quarantined => "quarantined",
-        MemoryState::Tombstone => "tombstone",
+        "decayedScoreBasisPoints": record.decayed_score_basis_points,
+        "halfLifeDays": record.half_life_days,
+        "scope": record.scope,
+        "namespaceRef": record.namespace_ref,
+        "supersededBy": record.superseded_by_id.map(|id| id.to_string()),
+        "supersededByUri": record.superseded_by_uri,
+        "relativePath": record.relative_path,
+        "needsRepair": false,
+    });
+    if include_full && let Some(map) = view.as_object_mut() {
+        map.insert("body".to_owned(), Value::String(record.body.clone()));
     }
+    view
+}
+
+pub(crate) fn mini_card_json(card: &axon_memory::MemoryCard) -> Value {
+    json!({
+        "memoryId": card.card_id.to_string(),
+        "uri": card.uri,
+        "title": card.title,
+        "summary": card.summary,
+        "memoryKind": card.kind.as_str(),
+        "archived": card.archived,
+        "updatedAtMs": card.updated_at_ms,
+    })
 }

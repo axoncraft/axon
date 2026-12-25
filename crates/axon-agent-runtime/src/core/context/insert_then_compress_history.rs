@@ -304,15 +304,35 @@ pub(super) fn build_fresh_window_history_from_normalized(
     .collect::<Vec<_>>();
     messages.push(AgentModelMessage::runtime_note(
         AgentRuntimeNoteKind::RolloverDigest,
-        rollover_note_text(
+        rollover_note_text_with_active_plan(
             rollover_digest,
             last_assistant_reply(provider_messages),
             &recent_turns,
             &recent_locators,
+            provider_messages,
         ),
     ));
     if let Some(context) = captured_context {
         messages.extend(context.active_turn_tail.clone());
     }
     CompactedHistory { messages }
+}
+
+/// 换窗交接说明：在固定 note 正文后追加当前计划快照（存在时）。
+///
+/// 并入 RolloverDigest runtime note（而不是新增 InjectedContext 消息）：
+/// 既随 `compacted_history.history_json` 持久化、每轮原样回放，不会被 `active_turn_tail`
+/// 当作连续注入块卷走，也不新增消息条数或占用滚动断点预算。
+fn rollover_note_text_with_active_plan(
+    digest: Option<&str>,
+    last_reply: Option<&str>,
+    recent_turns: &[TurnSkeleton],
+    recent_locators: &[String],
+    provider_messages: &[AgentModelMessage],
+) -> String {
+    let mut text = rollover_note_text(digest, last_reply, recent_turns, recent_locators);
+    if let Some(plan) = crate::latest_active_plan(provider_messages) {
+        text.push_str(&crate::active_plan_note_text(&plan));
+    }
+    text
 }

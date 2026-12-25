@@ -29,6 +29,7 @@ pub(crate) enum ToolKind {
     ReadFile,
     Glob,
     MemorySearch,
+    MemoryRead,
     MemoryWrite,
     History,
     Notes,

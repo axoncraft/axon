@@ -1,0 +1,160 @@
+use std::path::PathBuf;
+
+use axon_domain::MemoryKind;
+use axon_memory::MemoryHybridScope;
+use clap::Args;
+use serde_json::json;
+
+use crate::{CliRunResult, OutputFormat, management_commands::cli_error};
+
+use super::render::render_value;
+use super::{MemoryCliContext, now_ms};
+
+/// `axon memory write` 参数（落盘 `.md` 卡片，立即可搜）。
+#[derive(Debug, Clone, Args, PartialEq, Eq)]
+pub struct MemoryWriteCommand {
+    /// 记忆类型：profile / preference / experience / knowledge / procedure。
+    #[arg(long)]
+    pub kind: String,
+    /// 一句话结论摘要。
+    #[arg(long)]
+    pub summary: String,
+    /// 支撑证据原文（必填，落盘到 `## 证据` 段）。
+    #[arg(long)]
+    pub evidence: String,
+    /// 可选短标题。
+    #[arg(long)]
+    pub title: Option<String>,
+    /// 可选触发场景线索。
+    #[arg(long)]
+    pub trigger_cue: Option<String>,
+    /// 标签（逗号分隔）。
+    #[arg(long)]
+    pub tags: Option<String>,
+    /// 可选补充正文。
+    #[arg(long)]
+    pub body: Option<String>,
+    /// 作用域命名空间（Personal 传 `personal:<owner>`，Workspace 传 `workspace:<hash>`，缺省按类型与 `--workspace-path` 推导）。
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// 工作区路径（写工作区经验/知识/流程卡时指定归属仓库目录）。
+    #[arg(long)]
+    pub workspace_path: Option<PathBuf>,
+    /// 要替代的旧卡 ID（逗号分隔，旧卡立即退出召回）。
+    #[arg(long)]
+    pub supersedes: Option<String>,
+    /// 设为 Palace 强锚点卡片。
+    #[arg(long)]
+    pub palace_anchor: bool,
+}
+
+pub(super) fn run_memory_write(
+    format: OutputFormat,
+    context: &MemoryCliContext,
+    command: &MemoryWriteCommand,
+) -> CliRunResult {
+    let Some(kind) = MemoryKind::from_code(command.kind.trim()) else {
+        return cli_error("kind 必须是 profile/preference/experience/knowledge/procedure 之一");
+    };
+    if command.summary.trim().is_empty() || command.evidence.trim().is_empty() {
+        return cli_error("summary 与 evidence 均不能为空");
+    }
+    let is_personal = axon_memory::is_personal_kind(kind);
+    let owner = crate::memory_http_scope::owner_id_for_root(&context.orchestrator.axon_root)
+        .unwrap_or_else(|_| "local".to_owned());
+    let workspace_ns = command
+        .workspace_path
+        .as_deref()
+        .and_then(|p| {
+            axon_memory::resolve_workspace_location(p, &context.orchestrator.axon_root).ok()
+        })
+        .map(|loc| loc.namespace_ref)
+        .unwrap_or_else(|| axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned());
+    let (namespace_ref, user_ref) = match command
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) if raw.starts_with("personal:") => {
+            let owner_part = raw.strip_prefix("personal:").unwrap_or(owner.as_str());
+            (
+                axon_memory::personal_memory_namespace(owner_part),
+                Some(owner_part.to_owned()),
+            )
+        }
+        Some(raw) if is_personal => (
+            axon_memory::personal_memory_namespace(raw),
+            Some(raw.to_owned()),
+        ),
+        Some(raw) => (axon_memory::normalize_namespace_ref(raw), None),
+        None if is_personal => (
+            axon_memory::personal_memory_namespace(&owner),
+            Some(owner.clone()),
+        ),
+        None => (workspace_ns, None),
+    };
+    let tags = command
+        .tags
+        .as_deref()
+        .map(|s| {
+            s.split([',', '，', ' '])
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let supersedes_ids = command
+        .supersedes
+        .as_deref()
+        .map(|s| {
+            s.split(',')
+                .filter_map(|part| part.trim().parse::<u64>().ok())
+                .filter(|id| *id > 0)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let draft = axon_memory::CardWriteDraft {
+        kind,
+        summary: command.summary.trim().to_owned(),
+        evidence: command.evidence.trim().to_owned(),
+        title: command.title.clone(),
+        trigger_cue: command.trigger_cue.clone(),
+        tags,
+        body: command.body.clone(),
+        supersedes_ids,
+        confidence_bp: 8_500,
+        importance_bp: 8_000,
+        source_session: None,
+        palace_anchor: command.palace_anchor,
+        depends_on: Vec::new(),
+    };
+    let cwd = command.workspace_path.as_deref();
+    match context.orchestrator.write_card_for_scope(
+        kind,
+        &MemoryHybridScope {
+            user_ref,
+            namespace_ref,
+        },
+        draft,
+        now_ms(),
+        cwd,
+        cwd,
+    ) {
+        Ok(outcome) => render_value(
+            format,
+            &json!({
+                "status": "memory_written",
+                "memoryId": outcome.card.card_id.to_string(),
+                "uri": outcome.card.uri,
+                "cardPath": outcome.card.relative_path,
+                "libraryRoot": outcome.card.library_root,
+                "mergedExisting": outcome.merged_existing,
+                "supersededIds": outcome.superseded_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+                "embeddingStatus": outcome.embedding_status.as_str(),
+            }),
+        ),
+        Err(error) => cli_error(error.to_string()),
+    }
+}

@@ -22,6 +22,7 @@ import { MobileConversationView, type MobileConversationMeta } from './MobileCon
 import type { MobileNavSection } from './MobileNavDrawer';
 import { MobileSettingsView } from './MobileSettingsView';
 import { MobileGoalDetailSheet } from './MobileGoalDetailSheet';
+import { MobileMemoryDetailSheet, MobileMemoryScopes } from './MobileMemoryDetailSheet';
 
 export interface MobileWorkspaceSectionHostProps {
   section: MobileNavSection;
@@ -39,6 +40,7 @@ export interface MobileWorkspaceSectionHostProps {
   configRevision: number;
   metricsOpenRef: React.MutableRefObject<(() => void) | null>;
   goalsRefreshRef: React.MutableRefObject<(() => void) | null>;
+  memoryRefreshRef: React.RefObject<(() => void) | null>;
   goalsOpen: boolean;
   onCloseGoals: () => void;
   subagentsOpen: boolean;
@@ -88,6 +90,7 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
   configRevision,
   metricsOpenRef,
   goalsRefreshRef,
+  memoryRefreshRef,
   goalsOpen,
   onCloseGoals,
   subagentsOpen,
@@ -122,6 +125,9 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [hostWidth, setHostWidth] = useState(0);
+  const registerMemoryRefresh = useCallback((refresh: (() => void) | null) => {
+    memoryRefreshRef.current = refresh;
+  }, [memoryRefreshRef]);
   const [automationDetailOpen, setAutomationDetailOpen] = useState(false);
   const [automationCloseTrigger, setAutomationCloseTrigger] = useState(0);
   const registerGoalsRefresh = useCallback(
@@ -272,7 +278,16 @@ export const MobileWorkspaceSectionHost: React.FC<MobileWorkspaceSectionHostProp
       )}
       {isConnected && section === 'memory' && (
         <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
-          <MemoryPage connected={isConnected} mobile={windowClass === 'compact'} />
+          <MemoryPage
+            connected={isConnected}
+            mobile={windowClass !== 'expanded'}
+            embedded
+            defaultWorkspacePath={activeWorkspace?.path}
+            onRegisterRefresh={registerMemoryRefresh}
+            renderDetail={(props) => <MobileMemoryDetailSheet {...props} />}
+            renderScopes={(props) => <MobileMemoryScopes {...props} />}
+            registerBack={registerBackHandler}
+          />
         </div>
       )}
       {isConnected && section === 'usage' && (

@@ -181,6 +181,7 @@ Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gat
 | --- | --- | --- | --- |
 | `memory.embedding.enabled` | 布尔值 | `true`、`false` | `false` |
 | `memory.embedding.model` | 字符串 | `supports_embedding = true` 模型的 `name` 或 `id`；启用时不能为空 | `""` |
+| `memory.embedding.dimension` | 正整数 | 显式指定向量维度（如 `384`、`1024`）；设为 `0` 或省略时自动取模型目录的 `embedding_dimension` | `0` |
 | `skills.disabled` | 字符串数组 | 任意 Skill name | `[]` |
 
 ### 地理位置上下文
@@ -568,9 +569,9 @@ relay_urls = "wss://relay.example.com/relay/v1/ws"
 
 ## Memory
 
-Memory 的持久化位置、检索参数与内部批次由运行时管理，不暴露线程扫描数、固定候选数、最大 diff 字节数、治理扫描容量或作业总 timeout 等伪配置。自动召回数量由当前模型的 `context_window` 与统一 Context Budget 决定；CLI 的 `--limit` 只表示用户显式请求的展示或操作范围，不受 Axon 内建最大值限制。
+Memory 以 Markdown 文件为唯一权威来源：个人记忆位于 `$HOME/.axon/memory/cards/` 下；普通仓库的工作区记忆位于仓库主工作区根的 `.axon/memory/cards/` 下（同仓库不同分支/子目录共享）；在 `$HOME/.axon` 内写入的工作区记忆归入 `$HOME/.axon/workspace-memory/cards/`。加速索引位于各记忆目录的 `.index/` 下。检索参数与内部批次由运行时管理，不暴露线程扫描数、固定候选数、治理扫描容量或作业总 timeout 等伪配置。自动召回范围是「个人记忆 + 当前工作区记忆」（子代理与群聊等非私密场景不会带出个人记忆），召回数量由当前模型的 `context_window` 与统一 Context Budget 决定；CLI 的 `--limit` 只表示用户显式请求的展示或操作范围。
 
-Retention policy 不会自动生成 TTL。需要按绝对时间过期的记录必须在写入时显式提供 `ttl_expires_at_ms`；默认治理继续保留 30 天半衰期的低活跃衰减归档。
+长期记忆默认不按 TTL 自动过期。时间衰减按类型区分半衰期：画像与偏好约 365 天、知识与流程约 180 天、经验约 60 天；`consolidate` 维护会把极低活性卡片归档（可从「已归档」列表恢复），而 `forget` 会把指定卡片移入 `.trash/` 回收目录（30 天内可人工恢复）。旧版 `data/memory/memory.db`、`tantivy/` 与 `hnsw.idx` 不再被读取，也不会被自动删除，确认迁移完成后请手工清理。
 
 ## 配置验证
 

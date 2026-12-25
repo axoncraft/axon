@@ -33,12 +33,13 @@ pub fn goal_get(goal_id: String) -> Result<Value, String> {
 /// 网关不可达或响应非法时返回中文原因。
 #[tauri::command(async)]
 pub fn memory_list(
-    memory_kind: String,
+    memory_kind: Option<String>,
     scope: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
     cursor_updated_at_ms: Option<u64>,
     cursor_memory_id: Option<String>,
+    query: Option<String>,
 ) -> Result<Value, String> {
     android_tls::wait_ready();
     axon_client_core::automation::memory_list(
@@ -48,7 +49,19 @@ pub fn memory_list(
         limit,
         cursor_updated_at_ms,
         cursor_memory_id,
+        query,
     )
+}
+
+/// 原地修订或以新卡替代目标记忆。
+///
+/// # Errors
+///
+/// 网关不可达或写入失败时返回中文原因。
+#[tauri::command(async)]
+pub fn memory_update(memory_id: String, input: Value) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_update(memory_id, input)
 }
 
 /// 读取远端记忆统计。

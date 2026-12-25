@@ -115,6 +115,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
 }) => {
   const metricsOpenRef = useRef<(() => void) | null>(null);
   const goalsRefreshRef = useRef<(() => void) | null>(null);
+  const memoryRefreshRef = useRef<(() => void) | null>(null);
   const drawerDragHandleRef = useRef<MobileDrawerDragHandle | null>(null);
   const shortViewport = viewportState?.shortViewport === true;
   const health = snapshot?.health;
@@ -330,6 +331,8 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             onRetryWorkspaces();
             if (isConnected && section === 'goals') {
               goalsRefreshRef.current?.();
+            } else if (isConnected && section === 'memory') {
+              memoryRefreshRef.current?.();
             }
           }}
           onReloadSession={() => sessionReloadRef.current?.()}
@@ -406,6 +409,7 @@ export const MobileWorkspaceLayout: React.FC<MobileWorkspaceLayoutProps> = ({
             configRevision={configRevision}
             metricsOpenRef={metricsOpenRef}
             goalsRefreshRef={goalsRefreshRef}
+            memoryRefreshRef={memoryRefreshRef}
             goalsOpen={goalsOpen}
             onCloseGoals={() => onSetGoalsOpen(false)}
             subagentsOpen={subagentsOpen}

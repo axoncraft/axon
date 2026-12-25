@@ -2,7 +2,7 @@
 
 use std::{path::Path, time::Instant};
 
-use axon_memory_ops::{MemoryConsistencyCommand, MemoryOpsOutputFormat};
+use serde_json::json;
 
 use super::SessionCleanupReport;
 
@@ -25,21 +25,22 @@ pub(super) fn run_session_cleanup(
 fn run_memory_consistency(config_path: &Path, dry_run: bool) -> Result<serde_json::Value, String> {
     let loaded = axon_config::ConfigLoader::load_from_path(config_path)
         .map_err(|error| format!("加载配置失败：{error:?}"))?;
-    let ops_context = axon_memory_ops::open_memory_ops_context(config_path, &loaded.config)
-        .map_err(|error| format!("初始化 Memory ops context 失败：{error}"))?;
-    let command = MemoryConsistencyCommand {
-        max_probe_records: None,
-        repair: !dry_run,
-        max_repair_records: None,
+    let hub = axon_memory::init_memory_orchestrator(config_path, &loaded.config)
+        .map_err(|error| format!("初始化 MemoryHub 失败：{error}"))?;
+    let diagnostics = hub.all_diagnostics();
+    let trash_cleaned = if dry_run {
+        0
+    } else {
+        hub.run_background_maintenance(axon_time::unix_now_ms()).0
     };
-    let result = axon_memory_ops::run_memory_consistency(
-        MemoryOpsOutputFormat::Json,
-        &ops_context,
-        &command,
-    );
-    if result.exit_code != 0 {
-        return Err(result.stderr);
-    }
-    serde_json::from_str(&result.stdout)
-        .or_else(|_| Ok(serde_json::json!({"output": result.stdout})))
+    Ok(json!({
+        "checked": true,
+        "dryRun": dry_run,
+        "diagnosticsCount": diagnostics.len(),
+        "diagnostics": diagnostics.iter().take(50).map(|d| json!({
+            "relativePath": d.relative_path,
+            "message": d.message,
+        })).collect::<Vec<_>>(),
+        "trashCleaned": trash_cleaned,
+    }))
 }

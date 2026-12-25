@@ -1,374 +1,143 @@
-//! Memory 睡眠期巩固与冲突治理。
+//! Memory 后台维护与显式巩固入口（替代原 SQLite 定时巩固流水线）。
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use axon_domain::{AxonError, AxonResult, MemoryId, MemoryState};
-
-use crate::{
-    MemoryOrchestrator, MemorySqliteRecord,
-    memory_consolidation_policy::{
-        archive_conflicting_records, archive_low_activity_records, conflict_key, conflict_record,
-        has_conflicting_content, is_active_recallable, is_expired_record,
-        validate_consolidation_input,
-    },
+use axon_domain::{AxonError, AxonResult};
+use axon_memory::{
+    MemoryArchiveStatus, MemoryHub, MemoryOrchestrator, MemoryVisibility, is_active_recallable,
+    should_archive,
 };
 
-const MEMORY_ARCHIVE_STATUS_ACTIVE: &str = "active";
-const MEMORY_ARCHIVE_STATUS_ARCHIVED: &str = "archived";
-
-/// 重复记忆合并的 tombstone 原因。
-pub const MEMORY_CONSOLIDATION_REASON_DUPLICATE_MERGED: &str = "重复记忆已被更高置信记录合并";
-/// 冲突旧事实归档原因。
-pub const MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED: &str = "同源事实已被更新证据覆盖";
-/// 巩固报告安全原因。
-pub const MEMORY_CONSOLIDATION_REASON_REF_ONLY: &str =
-    "memory consolidation persisted ref-only governance";
-/// TTL 清理解释码。
-pub const MEMORY_CONSOLIDATION_EXPLANATION_TTL_CLEANUP: &str = "ttl_cleanup";
-/// 低活性归档解释码。
-pub const MEMORY_CONSOLIDATION_EXPLANATION_LOW_ACTIVITY_ARCHIVE: &str = "low_activity_archive";
-/// 重复合并解释码。
-pub const MEMORY_CONSOLIDATION_EXPLANATION_DUPLICATE_MERGE: &str = "duplicate_merge";
-/// 冲突旧事实归档解释码。
-pub const MEMORY_CONSOLIDATION_EXPLANATION_CONFLICT_ARCHIVE: &str = "conflict_archive";
-/// 不可召回投影清理解释码。
-pub const MEMORY_CONSOLIDATION_EXPLANATION_PROJECTION_CLEANUP: &str = "projection_cleanup";
-/// 默认巩固间隔，单位毫秒。
+/// 进程内后台维护默认周期（1 小时）。
 pub const MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS: u64 = 3_600_000;
-/// Memory 巩固输入。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 维护原因：卡片已归档。
+pub const MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED: &str = "conflictArchived";
+
+/// 巩固输入。
+#[derive(Debug, Clone, Copy)]
 pub struct MemoryConsolidationInput<'a> {
-    /// Memory 编排器。
+    /// Memory 中枢。
     pub orchestrator: &'a MemoryOrchestrator,
-    /// 当前时间。
+    /// 当前时间毫秒。
     pub now_ms: u64,
 }
 
-/// Memory 巩固报告。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryConsolidationReport {
-    /// TTL 物理清理数量。
-    pub ttl_cleaned: usize,
-    /// 低活性归档数量。
-    pub low_activity_archived: usize,
-    /// 重复记忆 tombstone 数量。
-    pub duplicate_tombstones: usize,
-    /// 冲突旧事实归档数量。
-    pub conflict_archived: usize,
-    /// 已兜底清理投影的不可召回记录数量。
-    pub projection_pruned_records: usize,
-    /// 巩固后活跃记录数量。
-    pub active_records: usize,
-    /// 是否仍保持 ref-only 安全边界。
-    pub ref_only: bool,
-    /// 是否阻断远控写入。
-    pub remote_write_allowed: bool,
-    /// 报告原因。
-    pub reason: &'static str,
-    /// 面向 reviewer 的 ref-only 巩固解释。
-    pub explanations: Vec<MemoryConsolidationExplanation>,
-}
-
-/// Memory 巩固解释条目。
+/// 单类维护动作解释。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryConsolidationExplanation {
-    /// 治理动作码。
+    /// 动作名称。
     pub action: &'static str,
-    /// 受影响记录数。
+    /// 影响卡片数。
     pub affected_records: usize,
-    /// 人类可读解释。
+    /// 说明。
     pub summary: &'static str,
 }
 
-/// Memory 冲突查询输入。
+/// 巩固报告。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryConflictListInput<'a> {
-    /// Memory 编排器。
-    pub orchestrator: &'a MemoryOrchestrator,
-    /// 返回冲突组上限。
-    pub limit: usize,
-}
-
-/// Memory 冲突组。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryConflictGroup {
-    /// 来源范围与证据 key。
-    pub conflict_key: String,
-    /// 组内记录。
-    pub records: Vec<MemoryConflictRecord>,
-}
-
-/// Memory 冲突记录。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryConflictRecord {
-    /// 记忆 ID。
-    pub memory_id: u64,
-    /// 内容引用。
-    pub content_ref: Option<String>,
-    /// namespace scope 引用。
-    pub namespace_ref: Option<String>,
-    /// repo scope 引用。
-    pub repo_ref: Option<String>,
-    /// user scope 引用。
-    pub user_ref: Option<String>,
-    /// 是否已归档。
-    pub archived: bool,
-    /// 治理状态。
-    pub state: MemoryState,
-    /// 是否为冲突归档记录。
-    pub recoverable_conflict: bool,
-    /// 更新时间。
-    pub updated_at_ms: u64,
-    /// 置信度。
-    pub confidence_basis_points: u16,
-    /// 重要度。
-    pub importance_basis_points: u16,
-}
-
-impl MemoryConflictRecord {
-    /// 返回稳定生命周期状态码。
-    #[must_use]
-    pub const fn lifecycle_status(&self) -> &'static str {
-        if self.archived {
-            MEMORY_ARCHIVE_STATUS_ARCHIVED
-        } else {
-            MEMORY_ARCHIVE_STATUS_ACTIVE
-        }
-    }
-}
-
-/// Memory 冲突查询报告。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryConflictListReport {
-    /// 冲突组数量。
-    pub conflict_group_count: usize,
-    /// 冲突组。
-    pub groups: Vec<MemoryConflictGroup>,
-    /// 是否仍保持 ref-only。
+pub struct MemoryConsolidationReport {
+    /// 过期回收站清理数。
+    pub ttl_cleaned: usize,
+    /// 低活性归档数。
+    pub low_activity_archived: usize,
+    /// 兼容字段：恒为 0（重复写在源头自动合并）。
+    pub duplicate_tombstones: usize,
+    /// 兼容字段：恒为 0（冲突由显式 supersedes 替代处理）。
+    pub conflict_archived: usize,
+    /// 兼容字段：恒为 0（无外部派生投影表）。
+    pub projection_pruned_records: usize,
+    /// 维护后活跃卡片数。
+    pub active_records: usize,
+    /// 是否不持久化 prompt 原文。
     pub ref_only: bool,
     /// 是否允许远控写入。
     pub remote_write_allowed: bool,
+    /// 结果原因。
+    pub reason: &'static str,
+    /// 动作说明列表。
+    pub explanations: Vec<MemoryConsolidationExplanation>,
 }
 
-/// Memory 睡眠期巩固 runtime。
+/// 后台维护执行器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MemoryConsolidationRuntime;
 
 impl MemoryConsolidationRuntime {
-    /// 执行 TTL 清理、低活性归档、重复合并与冲突旧事实归档。
+    /// 执行 `.trash/` 超期清理与极低活性卡片归档。
     pub fn consolidate(
         &self,
         input: &MemoryConsolidationInput<'_>,
     ) -> AxonResult<MemoryConsolidationReport> {
-        validate_consolidation_input(input)?;
-
-        let sqlite_store = input.orchestrator.sqlite_store()?;
-        let before_records = sqlite_store.records()?;
-        let before_ids = before_records
-            .iter()
-            .map(|record| record.record.id)
-            .collect::<Vec<_>>();
-        let before_ttl = before_records.len();
-        let records = before_records
-            .clone()
-            .into_iter()
-            .filter(|record| !is_expired_record(record, input.now_ms))
-            .collect::<Vec<_>>();
-        let ttl_cleaned = before_ttl.saturating_sub(records.len());
-        let (records, low_activity_archived) = archive_low_activity_records(records, input.now_ms);
-        // 重复合并已下沉到写入侧：content_ref 幂等由 memory-write 拦截，此处计数恒为 0。
-        let duplicate_tombstones = 0usize;
-        let (records, conflict_archived) = archive_conflicting_records(records, input.now_ms);
-
-        persist_consolidated_records(&sqlite_store, &records, &before_ids)?;
-        let projection_pruned_records =
-            prune_non_recallable_projections(input.orchestrator, &before_records, &records)?;
-
-        let active_records = records
-            .iter()
-            .filter(|record| record.archived_at_ms.is_none())
-            .count();
-        let ref_only = records
-            .iter()
-            .all(|record| !record.prompt_text_persisted && !record.raw_payload_persisted);
-        let remote_write_allowed = records.iter().any(|record| record.remote_write_allowed);
-        Ok(MemoryConsolidationReport {
-            ttl_cleaned,
-            low_activity_archived,
-            duplicate_tombstones,
-            conflict_archived,
-            projection_pruned_records,
-            active_records,
-            ref_only,
-            remote_write_allowed,
-            reason: MEMORY_CONSOLIDATION_REASON_REF_ONLY,
-            explanations: consolidation_explanations(
-                ttl_cleaned,
-                low_activity_archived,
-                duplicate_tombstones,
-                conflict_archived,
-                projection_pruned_records,
-            ),
-        })
+        if input.now_ms == 0 {
+            return Err(AxonError::invalid_input("维护时间戳必须大于 0"));
+        }
+        run_maintenance_pass(input.orchestrator, input.now_ms, false)
     }
 
-    /// 只读列出同来源范围内的冲突事实组。
-    pub fn list_conflicts(
+    /// 只预览不落盘。
+    pub fn preview(
         &self,
-        input: &MemoryConflictListInput<'_>,
-    ) -> AxonResult<MemoryConflictListReport> {
-        if input.limit == 0 {
-            return Err(AxonError::runtime_failure("Memory 冲突查询输入无效"));
+        input: &MemoryConsolidationInput<'_>,
+    ) -> AxonResult<MemoryConsolidationReport> {
+        if input.now_ms == 0 {
+            return Err(AxonError::invalid_input("维护时间戳必须大于 0"));
         }
-        let records = input.orchestrator.sqlite_store()?.records()?;
-        let mut groups = BTreeMap::<String, Vec<&MemorySqliteRecord>>::new();
-        for record in records.iter().filter(|record| {
-            is_active_recallable(record)
-                || record.record.tombstone.as_ref().is_some_and(|item| {
-                    item.reason == MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED
-                })
-        }) {
-            let Some(key) = conflict_key(record) else {
-                continue;
-            };
-            groups.entry(key).or_default().push(record);
-        }
-        let mut groups = groups
-            .into_iter()
-            .filter(|(_, records)| has_conflicting_content(records))
-            .map(|(conflict_key, records)| MemoryConflictGroup {
-                conflict_key,
-                records: records.into_iter().map(conflict_record).collect(),
-            })
-            .collect::<Vec<_>>();
-        groups.sort_by_key(|group| {
-            std::cmp::Reverse(
-                group
-                    .records
-                    .iter()
-                    .map(|record| record.updated_at_ms)
-                    .max()
-                    .unwrap_or_default(),
-            )
-        });
-        groups.truncate(input.limit);
-        Ok(MemoryConflictListReport {
-            conflict_group_count: groups.len(),
-            groups,
-            ref_only: records
-                .iter()
-                .all(|record| !record.prompt_text_persisted && !record.raw_payload_persisted),
-            remote_write_allowed: records.iter().any(|record| record.remote_write_allowed),
-        })
+        run_maintenance_pass(input.orchestrator, input.now_ms, true)
     }
 }
 
-fn consolidation_explanations(
-    ttl_cleaned: usize,
-    low_activity_archived: usize,
-    duplicate_tombstones: usize,
-    conflict_archived: usize,
-    projection_pruned_records: usize,
-) -> Vec<MemoryConsolidationExplanation> {
+fn run_maintenance_pass(
+    hub: &MemoryHub,
+    now_ms: u64,
+    dry_run: bool,
+) -> AxonResult<MemoryConsolidationReport> {
+    let active_cards = hub.list_timeline(
+        None,
+        MemoryArchiveStatus::Active,
+        None,
+        MemoryVisibility::All,
+        None,
+        50_000,
+        None,
+    );
+    let mut low_activity_archived = 0usize;
+    for record in &active_cards {
+        if is_active_recallable(record) && should_archive(record, now_ms) {
+            if !dry_run {
+                hub.archive_card(record.record.id.0, now_ms)?;
+            }
+            low_activity_archived = low_activity_archived.saturating_add(1);
+        }
+    }
+    let trash_cleaned = if dry_run {
+        0
+    } else {
+        hub.run_background_maintenance(now_ms).0
+    };
+    let summary = hub.aggregate_summary(MemoryArchiveStatus::Active, None, MemoryVisibility::All);
     let mut explanations = Vec::new();
-    push_explanation(
-        &mut explanations,
-        ttl_cleaned,
-        MEMORY_CONSOLIDATION_EXPLANATION_TTL_CLEANUP,
-        "清理已过期记忆，避免超过 TTL 的事实继续参与召回",
-    );
-    push_explanation(
-        &mut explanations,
-        low_activity_archived,
-        MEMORY_CONSOLIDATION_EXPLANATION_LOW_ACTIVITY_ARCHIVE,
-        "归档低活性记忆，降低长期未使用事实的召回干扰",
-    );
-    push_explanation(
-        &mut explanations,
-        duplicate_tombstones,
-        MEMORY_CONSOLIDATION_EXPLANATION_DUPLICATE_MERGE,
-        "合并重复内容引用，保留置信度和活跃度更高的记忆",
-    );
-    push_explanation(
-        &mut explanations,
-        conflict_archived,
-        MEMORY_CONSOLIDATION_EXPLANATION_CONFLICT_ARCHIVE,
-        "归档同证据链旧事实，保留更新或更高置信记录",
-    );
-    push_explanation(
-        &mut explanations,
-        projection_pruned_records,
-        MEMORY_CONSOLIDATION_EXPLANATION_PROJECTION_CLEANUP,
-        "清理不可召回记录的文本与向量投影，兜底修复写入后的投影漂移",
-    );
-    explanations
-}
-
-fn push_explanation(
-    explanations: &mut Vec<MemoryConsolidationExplanation>,
-    affected_records: usize,
-    action: &'static str,
-    summary: &'static str,
-) {
-    if affected_records > 0 {
+    if low_activity_archived > 0 {
         explanations.push(MemoryConsolidationExplanation {
-            action,
-            affected_records,
-            summary,
+            action: "archive_low_activity",
+            affected_records: low_activity_archived,
+            summary: "极低活性卡片已退出召回，文件保留可恢复",
         });
     }
-}
-
-fn prune_non_recallable_projections(
-    orchestrator: &MemoryOrchestrator,
-    before_records: &[MemorySqliteRecord],
-    retained_records: &[MemorySqliteRecord],
-) -> AxonResult<usize> {
-    let active_ids = retained_records
-        .iter()
-        .filter(|record| is_active_recallable(record))
-        .map(|record| record.record.id)
-        .collect::<BTreeSet<_>>();
-    let records = before_records
-        .iter()
-        .filter(|record| !active_ids.contains(&record.record.id))
-        .collect::<Vec<_>>();
-    if records.is_empty() {
-        return Ok(0);
+    if trash_cleaned > 0 {
+        explanations.push(MemoryConsolidationExplanation {
+            action: "clean_trash",
+            affected_records: trash_cleaned,
+            summary: "清理超过 30 天的遗忘卡片备份",
+        });
     }
-    let memory_ids = records
-        .iter()
-        .map(|record| record.record.id)
-        .collect::<Vec<MemoryId>>();
-    let vector_ids = records
-        .iter()
-        .filter_map(|record| record.vector_id)
-        .collect::<Vec<_>>();
-    orchestrator.text_index()?.delete_documents(&memory_ids)?;
-    orchestrator
-        .vector_projection_store()?
-        .delete_projections_by_memory_ids(&memory_ids)?;
-    if let Some(vector_index) = orchestrator.vector_index()? {
-        vector_index.remove_vectors(&vector_ids)?;
-    }
-    Ok(memory_ids.len())
-}
-
-fn persist_consolidated_records(
-    store: &crate::MemorySqliteStore,
-    records: &[MemorySqliteRecord],
-    before_ids: &[axon_domain::MemoryId],
-) -> AxonResult<()> {
-    let retained_ids = records
-        .iter()
-        .map(|record| record.record.id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let expired_ids = before_ids
-        .iter()
-        .copied()
-        .filter(|memory_id| !retained_ids.contains(memory_id))
-        .collect::<Vec<_>>();
-    store.update_governance_records(records)?;
-    store.delete_records(&expired_ids)?;
-    Ok(())
+    Ok(MemoryConsolidationReport {
+        ttl_cleaned: trash_cleaned,
+        low_activity_archived,
+        duplicate_tombstones: 0,
+        conflict_archived: 0,
+        projection_pruned_records: 0,
+        active_records: summary.active,
+        ref_only: true,
+        remote_write_allowed: false,
+        reason: "memory background maintenance completed",
+        explanations,
+    })
 }

@@ -94,6 +94,40 @@ test('主轮并发配置项具备简洁中文标签与说明', () => {
   assert.equal(configDetail(spec), '多会话同时运行');
 });
 
+test('记忆分区只展示向量开关与模型且文案简短准确，维度键可写但不在 UI 展示', () => {
+  const memorySection = SETTINGS_SECTIONS.find((section) => section.id === 'memory');
+  assert.ok(memorySection);
+  assert.equal(memorySection.label, '记忆');
+  assert.ok(memorySection.description.length <= 10);
+  assert.equal(HIDDEN_SETTINGS_KEYS.has('memory.embedding.dimension'), true);
+  const mockSpecs = [
+    'memory.embedding.enabled',
+    'memory.embedding.model',
+    'memory.embedding.dimension',
+    'skills.disabled',
+  ].map((key) => ({
+    key,
+    kind: key.endsWith('.enabled') ? 'bool' : 'string',
+    editable: true,
+    description: key,
+    setup_module: '',
+    default_value: '',
+    options: [],
+    depends_on: [],
+  }));
+  const visible = filterSectionConfigSpecs(mockSpecs, memorySection);
+  assert.deepEqual(visible.map((item) => item.key), [
+    'memory.embedding.enabled',
+    'memory.embedding.model',
+  ]);
+  assert.equal(hasConfigCopy('memory.embedding.dimension'), false);
+  for (const item of visible) {
+    assert.equal(hasConfigCopy(item.key), true, `${item.key} 应具备中文文案`);
+    assert.ok(configLabel(item).length <= 6);
+    assert.ok(configDetail(item).length <= 10);
+  }
+});
+
 test('设置下拉枚举项映射为中文展示，未命中时回落原值', () => {
   assert.equal(configOptionLabel('agent.reasoning_effort', 'none'), '不开启');
   assert.equal(configOptionLabel('agent.reasoning_effort', 'medium'), '适中');

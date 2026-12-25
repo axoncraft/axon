@@ -24,6 +24,8 @@ pub(crate) fn test_stream_outcome(body: impl AsRef<str>) -> ProviderStreamingTra
     }
 }
 
+#[path = "core/context/active_plan.rs"]
+mod active_plan;
 #[path = "agent/agent_apply_history.rs"]
 mod agent_apply_history;
 #[path = "agent/agent_chat_history.rs"]
@@ -103,6 +105,9 @@ mod agent_runtime_note;
 mod environment_context;
 #[cfg(test)]
 pub(crate) use agent_run_runtime::OUTCOME_VISIBLE_OUTPUT;
+#[cfg(test)]
+#[path = "core/context/active_plan_rollover_tests.rs"]
+mod active_plan_rollover_tests;
 #[path = "agent/agent_run_tool_args.rs"]
 mod agent_run_tool_args;
 #[path = "agent/agent_run_tool_result_wire.rs"]
@@ -147,6 +152,8 @@ mod builtin_goal_tools;
 mod builtin_history_tools;
 #[path = "core/tools/builtin_job_tools.rs"]
 mod builtin_job_tools;
+#[path = "core/tools/builtin_memory_read_tool.rs"]
+mod builtin_memory_read_tool;
 #[path = "core/tools/builtin_memory_search_tool.rs"]
 mod builtin_memory_search_tool;
 #[path = "core/tools/builtin_memory_write_tool.rs"]
@@ -336,40 +343,27 @@ mod memory_code_symbol;
 mod memory_code_symbol_support;
 #[path = "memory/memory_code_symbol_types.rs"]
 mod memory_code_symbol_types;
-#[path = "memory/memory_consistency.rs"]
-pub mod memory_consistency;
 #[path = "memory/memory_consolidation.rs"]
 mod memory_consolidation;
-#[path = "memory/memory_consolidation_policy.rs"]
-mod memory_consolidation_policy;
-pub use memory_consolidation_policy::{MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points};
-#[cfg(test)]
-#[path = "memory/memory_consolidation_tests.rs"]
-mod memory_consolidation_tests;
+pub use axon_memory::{MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points};
 #[path = "memory/memory_core_exports.rs"]
 mod memory_core_exports;
 #[path = "memory/memory_embedding_provider.rs"]
 mod memory_embedding_provider;
-#[cfg(test)]
-#[path = "memory/memory_embedding_provider_tests.rs"]
-mod memory_embedding_provider_tests;
 #[path = "memory/memory_experience.rs"]
 mod memory_experience;
 #[path = "memory/memory_governance.rs"]
 mod memory_governance;
-#[cfg(test)]
-#[path = "memory/memory_projection_reconcile_tests.rs"]
-mod memory_projection_reconcile_tests;
 #[path = "memory/memory_quality.rs"]
 mod memory_quality;
 #[path = "memory/memory_receipt.rs"]
 mod memory_receipt;
-#[path = "memory/memory_recovery.rs"]
-pub mod memory_recovery;
 #[path = "memory/memory_runtime.rs"]
 mod memory_runtime;
 #[path = "memory/memory_tool_dispatcher.rs"]
 mod memory_tool_dispatcher;
+#[path = "memory/memory_tool_write.rs"]
+mod memory_tool_write;
 #[path = "memory/memory_write_trigger.rs"]
 mod memory_write_trigger;
 #[path = "core/routing/model_router.rs"]

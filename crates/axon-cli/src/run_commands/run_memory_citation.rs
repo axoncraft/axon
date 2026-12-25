@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use axon_config::AxonConfig;
-use axon_memory_read::{
+use axon_memory::{
     MemoryTurnContext, init_memory_orchestrator, memory_turn_cited_usage_events, record_read_usage,
 };
 
@@ -38,17 +38,17 @@ pub(super) fn record_cited_memory_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axon_memory_read::memory_turn_citation_report;
+    use axon_memory::memory_turn_citation_report;
 
     #[test]
     fn citation_usage_filters_unrecalled_memory_ids() {
         let context = MemoryTurnContext {
             surface: "test".to_owned(),
-            recalled_hits: vec![axon_memory_read::MemoryTurnHit {
+            recalled_hits: vec![axon_memory::MemoryTurnHit {
                 memory_id: 7,
                 content_ref: "memory-ref:used".to_owned(),
             }],
-            injected_hits: vec![axon_memory_read::MemoryTurnHit {
+            injected_hits: vec![axon_memory::MemoryTurnHit {
                 memory_id: 7,
                 content_ref: "memory-ref:used".to_owned(),
             }],

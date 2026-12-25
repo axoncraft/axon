@@ -155,6 +155,7 @@ pub(super) fn build_run_model_payload(
             input.attached_files,
             input.command,
             memory_scope_event.clone(),
+            input.memory_disclosure_policy,
             input.performance,
         );
         record_stage(input.performance, TurnPerformanceStage::MemoryReady);

@@ -22,7 +22,7 @@ axon config get remote.gateway.http_bind
 | 配置或认证异常 | `axon config validate`、`axon auth status` |
 | MCP 或 Skill 不可用 | `axon mcp list`、`axon skills --summary` |
 | 文件语义查询异常 | `axon lsp servers`、`axon doctor --check lsp` |
-| Memory 结果异常 | `axon memory stats`、`axon memory doctor`、`axon memory search <query>` |
+| Memory 结果异常或怀疑索引损坏 | `axon memory stats`、`axon memory doctor`、`axon memory search <query>`；确认 `.index` 损坏可运行 `axon memory doctor --repair`（只重建加速索引，不改 `.md` 卡片）；仍异常再检查对应库 `cards/` 下 `.md` 是否被外部删改或写坏 YAML |
 | 人设不生效或人格状态异常 | `axon persona validate`、`axon persona status`、`axon doctor --check persona`；人设格式无效时该轮不装配人格，回合照常继续 |
 | 会话读取或恢复异常 | `axon debug session show <session-id>`、`axon debug session read <session-id>`、`axon debug session doctor` |
 | Daemon、Cron 或网关异常 | `axon daemon status`、`axon daemon health`、`axon cron list`、`axon config get remote.gateway.http_bind` |

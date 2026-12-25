@@ -132,12 +132,20 @@ pub(super) fn build_cli_run_model_payload(
     let pane_id = PaneId(0);
     let (total_limit, reserved_for_tools) = model_context_snapshot_budgets(input.context_window)
         .map_err(|error| format!("模型上下文窗口无效：{error:?}"))?;
+    let audience_kind = if input.memory_disclosure_policy == DisclosurePolicy::PrivateOnly {
+        AudienceKind::Private
+    } else {
+        AudienceKind::Group
+    };
+    let audience = AudienceContext::new(audience_kind, input.memory_disclosure_policy);
+    let visible_hits =
+        axon_agent_runtime::filter_memory_hits_for_audience(input.memory_hits, &audience);
     let runtime_constraints = cli_runtime_constraints(
         skill_selection.name.as_deref(),
         input.startup.home_root.as_str(),
         input.startup.workspace_root.as_deref(),
         &input.startup.workspace_instructions,
-        input.memory_hits,
+        &visible_hits,
         input.max_subagent_threads,
         input.max_subagent_active_turns,
     );
@@ -229,12 +237,9 @@ pub(super) fn build_cli_run_model_payload(
                 reserved_for_tools,
             },
             memory_recall_input: Some(AgentMemoryRecallInput {
-                hits: input.memory_hits.to_vec(),
+                hits: visible_hits,
                 code_symbol_hits: Vec::new(),
-                audience: AudienceContext::new(
-                    AudienceKind::Private,
-                    input.memory_disclosure_policy,
-                ),
+                audience,
             }),
             ledger_context: input.ledger_context.cloned(),
             stable_prefix: input.stable_prefix.clone(),

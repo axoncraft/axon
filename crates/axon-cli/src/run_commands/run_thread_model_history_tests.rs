@@ -375,7 +375,7 @@ fn compacted_history_strips_leading_stable_prefix_to_prevent_post_rollover_dupli
     assert_eq!(parsed[1].content, "继续任务");
 }
 
-fn text_turn(sequence: u64, question: &str, answer: &str) -> Turn {
+pub(super) fn text_turn(sequence: u64, question: &str, answer: &str) -> Turn {
     Turn {
         turn_id: format!("turn-{sequence}"),
         sequence,
@@ -404,7 +404,10 @@ fn text_turn(sequence: u64, question: &str, answer: &str) -> Turn {
     }
 }
 
-fn thread_detail(turns: Vec<Turn>, compaction: Option<ThreadCompaction>) -> ThreadDetail {
+pub(super) fn thread_detail(
+    turns: Vec<Turn>,
+    compaction: Option<ThreadCompaction>,
+) -> ThreadDetail {
     ThreadDetail {
         thread: axon_session::Thread {
             thread_id: "thread-prefix".to_owned(),
@@ -432,7 +435,7 @@ fn thread_detail(turns: Vec<Turn>, compaction: Option<ThreadCompaction>) -> Thre
     }
 }
 
-fn model_history_values(detail: &ThreadDetail) -> Vec<serde_json::Value> {
+pub(super) fn model_history_values(detail: &ThreadDetail) -> Vec<serde_json::Value> {
     serde_json::from_str(&thread_model_history_json(detail).expect("历史应可装配"))
         .expect("历史应为 JSON 数组")
 }

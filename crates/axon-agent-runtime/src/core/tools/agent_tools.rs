@@ -14,6 +14,7 @@ use crate::builtin_glob_tool::glob_tool_definition;
 use crate::builtin_goal_tools::goal_tool_definitions;
 use crate::builtin_history_tools::history_tool_definitions;
 use crate::builtin_job_tools::{job_kill_tool_definition, job_output_tool_definition};
+use crate::builtin_memory_read_tool::memory_read_tool_definition;
 use crate::builtin_memory_search_tool::memory_search_tool_definition;
 use crate::builtin_memory_write_tool::memory_write_tool_definition;
 use crate::builtin_notes_tools::notes_tool_definitions;
@@ -48,6 +49,7 @@ impl AgentToolRegistryRuntime {
         let mut tools = vec![
             search_tool_definition(),
             memory_search_tool_definition(),
+            memory_read_tool_definition(),
             crate::builtin_turn_trace_tool::turn_trace_tool_definition(),
             memory_write_tool_definition(),
             shell_command_tool_definition(),
@@ -93,11 +95,12 @@ impl AgentToolRegistryRuntime {
 }
 
 /// 只读、可与其他只读调用同批发出的工具（PAR-1 第 2 节）。
-const PARALLEL_CALL_TOOLS: [&str; 20] = [
+const PARALLEL_CALL_TOOLS: [&str; 21] = [
     "read_file",
     "glob",
     "search",
     "memory_search",
+    "memory_read",
     "list_agents",
     "job_output",
     "list_mcp_resources",

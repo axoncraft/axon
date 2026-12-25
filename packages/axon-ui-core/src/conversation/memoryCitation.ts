@@ -11,6 +11,24 @@ export const MEMORY_CITATION_START_TAG = '<oai-mem-citation>';
 /** Memory citation 结束标签。 */
 export const MEMORY_CITATION_END_TAG = '</oai-mem-citation>';
 
+/** 只读取已经闭合的引用块，不把大编号转成浮点数。 */
+export function extractMemoryCitationIds(text: string): string[] {
+  const ids = new Set<string>();
+  let offset = 0;
+  while (offset < text.length) {
+    const start = text.indexOf(MEMORY_CITATION_START_TAG, offset);
+    if (start < 0) break;
+    const from = start + MEMORY_CITATION_START_TAG.length;
+    const end = text.indexOf(MEMORY_CITATION_END_TAG, from);
+    if (end < 0) break;
+    for (const match of text.slice(from, end).matchAll(/\bmemory:([1-9]\d*)(?=[|<,;\s]|$)/g)) {
+      ids.add(match[1]);
+    }
+    offset = end + MEMORY_CITATION_END_TAG.length;
+  }
+  return [...ids];
+}
+
 /**
  * 生成面向用户的文本投影，隐藏内部 Memory citation 标记。
  *

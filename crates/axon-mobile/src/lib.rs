@@ -284,6 +284,7 @@ pub fn run() {
             cron_remove,
             memory_get,
             memory_write,
+            commands::readonly::memory_update,
             memory_forget,
             memory_archive,
             memory_unarchive,

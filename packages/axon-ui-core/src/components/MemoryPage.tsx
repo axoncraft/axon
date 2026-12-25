@@ -1,515 +1,267 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircleIcon, ArchiveIcon, BrainIcon, EditIcon, PlusIcon, TrashIcon } from '../icons';
-import { ArchiveRestoreIcon } from './memoryIcons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircleIcon, CheckIcon, PlusIcon, RefreshIcon } from '../icons';
 import * as ipc from '../ipc';
 import type {
-  MemoryArchiveStatus,
-  MemoryCursor,
-  MemoryKind,
-  MemoryRecord,
-  MemoryScopeOption,
-  MemoryStatsResult,
-} from '../types';
-import { MEMORY_KINDS } from './memoryDraft';
+  MemoryCursor, MemoryDetail, MemoryRecord, MemoryScopeOption, MemoryStatsResult, MemoryWriteReceipt,
+} from '../memoryTypes';
 import { MemoryEditor } from './MemoryEditor';
-import { MemoryWheel } from './MemoryWheel';
-import { Button, IconButton, SegmentedControl } from './ui/controls';
-import { Dialog, Select } from './ui/overlays';
+import { MemoryCardList } from './memory/MemoryCardList';
+import { MemoryToolbar, type MemoryScopeRenderProps } from './memory/MemoryToolbar';
+import type { MemoryDetailRenderProps } from './memory/MemoryDetailContent';
+import { MemoryConfirmation, MemoryDetailDialog, type Confirmation } from './memory/MemoryDetailDialog';
+import {
+  actionNotices, countKinds, memoryError, writeNotice,
+  type KindFilter, type MemoryAction, type RegisterBack, type StatusFilter,
+} from './memory/memoryModel';
+import { Button, IconButton } from './ui/controls';
 import { PageShell } from './ui/shell';
-import { Banner, EmptyState, LoadingState, Panel, StateDot, Text } from './ui/surfaces';
+import { Banner, EmptyState } from './ui/surfaces';
 
-const PAGE_SIZE = 50;
-const ALL_SCOPES = 'all';
+export type { MemoryDetailRenderProps, MemoryScopeRenderProps };
 
-/** 归档状态筛选：默认只看活跃，已归档必须显式进入。 */
-const STATUS_OPTIONS: Array<{ value: MemoryArchiveStatus; label: string }> = [
-  { value: 'active', label: '活跃' },
-  { value: 'archived', label: '已归档' },
-  { value: 'all', label: '全部' },
-];
-
-interface MemoryPageProps {
-  connected: boolean;
-  /** 移动端布局：筛选拆成两行、类型条可横向滚动，窄屏不再挤压。 */
+export interface MemoryPageProps {
+  connected?: boolean;
+  layout?: 'auto' | 'desktop' | 'mobile';
   mobile?: boolean;
+  embedded?: boolean;
+  defaultWorkspacePath?: string;
+  onRegisterRefresh?: (refresh: (() => void) | null) => void;
+  renderDetail?: (props: MemoryDetailRenderProps) => React.ReactNode;
+  renderScopes?: (props: MemoryScopeRenderProps) => React.ReactNode;
+  initialMemoryId?: string | null;
+  onConsumeInitialMemoryId?: () => void;
+  registerBack?: RegisterBack;
 }
 
-/** 统计条的一格：标签 12/16，数值 18/26，内部只用 0.5px 分隔。 */
-const StatCell: React.FC<{ label: string; value?: number; first: boolean }> = ({
-  label,
-  value,
-  first,
-}) => (
-  <div className={`px-4 py-3 ${first ? '' : 'hairline-l border-border-hairline'}`}>
-    <Text tone="secondary" size="xs" className="block">
-      {label}
-    </Text>
-    {value === undefined ? (
-      <Text tone="tertiary" size="xs" className="mt-0.5 block">
-        读取中
-      </Text>
-    ) : (
-      <span className="mt-0.5 block text-heading-3 font-medium tabular-nums">{value}</span>
-    )}
-  </div>
-);
+const actions = {
+  archive: ipc.memoryArchive, unarchive: ipc.memoryUnarchive,
+  forget: ipc.memoryForget, remove: ipc.memoryRemove,
+};
 
-export const MemoryPage: React.FC<MemoryPageProps> = ({ connected, mobile = false }) => {
-  const [kind, setKind] = useState<MemoryKind>('profile');
-  const [status, setStatus] = useState<MemoryArchiveStatus>('active');
-  const [scope, setScope] = useState<string>(ALL_SCOPES);
+export const MemoryPage: React.FC<MemoryPageProps> = ({
+  connected = true, mobile = false, layout = 'auto', embedded = false, defaultWorkspacePath,
+  onRegisterRefresh, renderDetail, renderScopes, initialMemoryId, onConsumeInitialMemoryId, registerBack,
+}) => {
+  const compact = layout === 'auto' ? mobile : layout === 'mobile';
+  const [kind, setKind] = useState<KindFilter>('all');
+  const [status, setStatus] = useState<StatusFilter>('active');
+  const [scope, setScope] = useState('all');
+  const [text, setText] = useState('');
+  const [query, setQuery] = useState('');
   const [scopes, setScopes] = useState<MemoryScopeOption[]>([]);
-  const [records, setRecords] = useState<MemoryRecord[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [stats, setStats] = useState<MemoryStatsResult | null>(null);
-  const [nextCursor, setNextCursor] = useState<MemoryCursor | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [statsError, setStatsError] = useState('');
+  const [scopeError, setScopeError] = useState('');
+  const [rows, setRows] = useState<MemoryRecord[]>([]);
+  const [cursor, setCursor] = useState<MemoryCursor | null>(null);
+  const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [errorDetails, setErrorDetails] = useState<string[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [needsRepair, setNeedsRepair] = useState(false);
-  const [legacyTables, setLegacyTables] = useState<string[]>([]);
-  const [editorFor, setEditorFor] = useState<{ record: MemoryRecord | null } | null>(null);
-  const [pending, setPending] = useState<MemoryRecord | null>(null);
-  const [actionId, setActionId] = useState<string | null>(null);
-  const kindRef = useRef<MemoryKind>(kind);
-  const scopeRef = useRef<string>(scope);
-  const statusRef = useRef<MemoryArchiveStatus>(status);
-  kindRef.current = kind;
-  scopeRef.current = scope;
-  statusRef.current = status;
+  const [listError, setListError] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((n) => n + 1), []);
+  const listRequest = useRef(0);
+  const [trail, setTrail] = useState<string[]>([]);
+  const [detail, setDetail] = useState<MemoryDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailVersion, setDetailVersion] = useState(0);
+  const [editing, setEditing] = useState<MemoryRecord | null | undefined>();
+  const [editId, setEditId] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirmation | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const memoryId = trail.at(-1);
 
-  const loadScopes = useCallback(async () => {
-    try {
-      const result = await ipc.memoryScopes();
-      setScopes(result.scopes);
-    } catch (failure) {
-      setError('读取记忆作用域失败');
-      setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
+  useEffect(() => {
+    onRegisterRefresh?.(reload);
+    return () => onRegisterRefresh?.(null);
+  }, [reload, onRegisterRefresh]);
+
+  useEffect(() => {
+    if (!text.trim()) {
+      setQuery('');
+      return;
     }
-  }, []);
-
-  const loadStats = useCallback(async (activeScope: string, activeStatus: MemoryArchiveStatus) => {
-    try {
-      const result = await ipc.memoryStats(activeScope, activeStatus);
-      setStats(result);
-      setLegacyTables(result.legacyRecordTables);
-      setNeedsRepair(result.needsRepair);
-    } catch (failure) {
-      setError('读取记忆统计失败');
-      setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
-    }
-  }, []);
-
-  const loadFirstPage = useCallback(
-    async (activeScope: string, activeKind: MemoryKind, activeStatus: MemoryArchiveStatus) => {
-      setLoading(true);
-      setError(null);
-      setErrorDetails([]);
-      try {
-        const result = await ipc.memoryList(
-          activeKind,
-          activeScope === ALL_SCOPES ? undefined : activeScope,
-          activeStatus,
-          PAGE_SIZE,
-        );
-        setRecords(result.records);
-        setActiveIndex(0);
-        setNextCursor(result.nextCursor ?? null);
-        setNeedsRepair((current) => current || result.needsRepair);
-      } catch (failure) {
-        setError('读取记忆时间轴失败');
-        setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
-
-  /** 时间轮推进到接近末尾时追加下一页；同一游标只请求一次。 */
-  const requestMore = useCallback(async () => {
-    const cursor = nextCursor;
-    if (cursor === null || loadingMore) return;
-    setLoadingMore(true);
-    setNextCursor(null);
-    try {
-      const result = await ipc.memoryList(
-        kindRef.current,
-        scopeRef.current === ALL_SCOPES ? undefined : scopeRef.current,
-        statusRef.current,
-        PAGE_SIZE,
-        cursor,
-      );
-      setRecords((current) => {
-        const seen = new Set(current.map((item) => item.memoryId));
-        return [...current, ...result.records.filter((item) => !seen.has(item.memoryId))];
-      });
-      setNextCursor(result.nextCursor ?? null);
-    } catch (failure) {
-      setError('加载更早的记忆失败');
-      setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [loadingMore, nextCursor]);
+    const timer = window.setTimeout(() => setQuery(text.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [text]);
 
   useEffect(() => {
     if (!connected) return;
-    void loadScopes();
-  }, [connected, loadScopes]);
-
-  useEffect(() => {
-    if (!connected) return;
-    void loadFirstPage(scope, kind, status);
-    void loadStats(scope, status);
-  }, [connected, scope, kind, status, loadFirstPage, loadStats]);
-
-  const scopeOptions = useMemo(
-    () => [
-      { value: ALL_SCOPES, label: '全部可见记忆' },
-      { value: 'personal', label: '个人记忆' },
-      ...scopes
-        .filter((item) => item.scopeKind === 'workspace')
-        .map((item) => ({ value: item.scope, label: `${item.label}（${item.recordCount}）` })),
-    ],
-    [scopes],
-  );
-
-  const kindOptions = useMemo(
-    () =>
-      MEMORY_KINDS.map((item) => ({
-        value: item.value,
-        label:
-          stats === null
-            ? item.label
-            : `${item.label} ${stats.memoryKindCounts.find((entry) => entry.memoryKind === item.value)?.count ?? 0}`,
-      })),
-    [stats],
-  );
-
-  const applyReceipt = (result: { needsRepair: boolean }, message: string) => {
-    setNotice(result.needsRepair ? `${message}；有派生索引待修复` : message);
-    setNeedsRepair((current) => current || result.needsRepair);
-  };
-
-  const confirmPending = async () => {
-    if (pending === null) return;
-    const record = pending;
-    setActionId(record.memoryId);
-    setError(null);
-    setErrorDetails([]);
-    try {
-      const receipt = await ipc.memoryRemove(record.memoryId);
-      setRecords((current) => current.filter((item) => item.memoryId !== record.memoryId));
-      setActiveIndex((current) => Math.max(0, current - 1));
-      applyReceipt(receipt, '已删除这条记忆');
-      await Promise.all([loadStats(scope, status), loadScopes()]);
-    } catch (failure) {
-      setError('删除记忆失败');
-      setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
-    } finally {
-      setActionId(null);
-      setPending(null);
-    }
-  };
-
-  /** 归档与取消归档只切换归档位，正文不重写；完成后按当前筛选重读列表。 */
-  const toggleArchive = async (record: MemoryRecord) => {
-    const archived = record.archivedAtMs !== null && record.archivedAtMs !== undefined;
-    setActionId(record.memoryId);
-    setError(null);
-    setErrorDetails([]);
-    try {
-      const receipt = archived
-        ? await ipc.memoryUnarchive(record.memoryId)
-        : await ipc.memoryArchive(record.memoryId);
-      applyReceipt(receipt, archived ? '已取消归档，重新参与检索' : '已归档，移出召回与活跃列表');
-      await Promise.all([
-        loadFirstPage(scope, kind, status),
-        loadStats(scope, status),
-        loadScopes(),
-      ]);
-    } catch (failure) {
-      setError(archived ? '取消归档失败' : '归档失败');
-      setErrorDetails([failure instanceof Error ? failure.message : '未知错误']);
-    } finally {
-      setActionId(null);
-    }
-  };
-
-  if (!connected) {
-    return (
-      <PageShell title="记忆管理">
-        <EmptyState
-          icon={<BrainIcon size={24} />}
-          title="未连接到 Axon 后台服务"
-          description="记忆由后台服务提供；服务恢复后本页会自动重新载入，无需重新打开窗口。"
-        />
-      </PageShell>
+    let current = true;
+    setScopeError('');
+    void ipc.memoryScopes().then(
+      (result) => { if (current) setScopes(result.scopes); },
+      (error) => { if (current) setScopeError(`读取位置失败：${memoryError(error)}`); },
     );
-  }
+    return () => { current = false; };
+  }, [connected, version]);
 
-  const pendingSummary = pending?.memorySummary ?? '';
-  return (
+  useEffect(() => {
+    if (!connected) return;
+    let current = true;
+    setStats(null);
+    setStatsError('');
+    void ipc.memoryStats(scope, status).then(
+      (result) => { if (current) setStats(result); },
+      (error) => { if (current) setStatsError(`读取统计失败：${memoryError(error)}`); },
+    );
+    return () => { current = false; };
+  }, [connected, scope, status, version]);
+
+  const load = useCallback(async (after?: MemoryCursor) => {
+    const token = ++listRequest.current;
+    setListError(null);
+    setLoading(!after);
+    setLoadingMore(Boolean(after));
+    if (!after) {
+      setRows([]);
+      setCursor(null);
+    }
+    try {
+      const page = await ipc.memoryList(kind, scope, status, query ? 100 : 50, after, query);
+      if (token !== listRequest.current) return;
+      setRows((previous) => {
+        if (!after) return page.records;
+        const byId = new Map(previous.map((r) => [r.memoryId, r]));
+        for (const r of page.records) byId.set(r.memoryId, r);
+        return Array.from(byId.values());
+      });
+      const next = page.nextCursor;
+      const stuck = next && after && after.updatedAtMs === next.updatedAtMs && after.memoryId === next.memoryId;
+      setCursor(query || stuck ? null : next ?? null);
+    } catch (error) {
+      if (token === listRequest.current) setListError(memoryError(error));
+    } finally {
+      if (token === listRequest.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [kind, scope, status, query]);
+
+  useEffect(() => {
+    if (connected) void load();
+    return () => { listRequest.current += 1; };
+  }, [connected, load, version]);
+
+  useEffect(() => {
+    if (!initialMemoryId || !connected) return;
+    setTrail([initialMemoryId]);
+    onConsumeInitialMemoryId?.();
+  }, [connected, initialMemoryId, onConsumeInitialMemoryId]);
+
+  useEffect(() => {
+    if (!connected || !memoryId) return;
+    let current = true;
+    setDetail(null);
+    setDetailError(null);
+    void ipc.memoryGet(memoryId).then((value) => {
+      if (!current) return;
+      if (value.record.memoryId !== memoryId) throw new Error('返回的记忆编号与请求不匹配');
+      const full = { ...value, record: { ...value.record, body: value.body ?? value.record.body } };
+      setDetail(full);
+      if (editId === memoryId) setEditing(full.record);
+    }).catch((error) => { if (current) setDetailError(memoryError(error)); });
+    return () => { current = false; };
+  }, [connected, memoryId, editId, detailVersion]);
+
+  const closeDetail = () => {
+    setTrail([]);
+    setEditId(null);
+    setDetail(null);
+    setActionError(null);
+  };
+  const open = (record: MemoryRecord, edit = false) => {
+    setActionError(null);
+    setDetailError(null);
+    setEditId(edit ? record.memoryId : null);
+    setTrail([record.memoryId]);
+  };
+  const execute = async (record: MemoryRecord, action: MemoryAction) => {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await actions[action](record.memoryId);
+      setConfirm(null);
+      closeDetail();
+      setNotice(actionNotices[action]);
+      reload();
+    } catch (error) {
+      setActionError(memoryError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const requestAction = (record: MemoryRecord, action: MemoryAction) => {
+    setActionError(null);
+    if (action === 'forget' || action === 'remove') setConfirm({ record, action });
+    else void execute(record, action);
+  };
+  const saved = (receipt: MemoryWriteReceipt) => {
+    setEditing(undefined);
+    closeDetail();
+    setNotice(writeNotice(receipt));
+    reload();
+  };
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // 搜索只返回当前类型的前 100 条，不能据此反推其他类型的总量。
+  const counts = stats ? countKinds(stats.memoryKindCounts) : {};
+  const matched = query && !loading && !listError ? rows.length : undefined;
+  const current = detail?.record.memoryId === memoryId ? detail : null;
+  const detailProps: MemoryDetailRenderProps | null = memoryId ? {
+    memoryId, detail: current, scopes, busy, error: detailError || actionError,
+    onRetry: () => { setActionError(null); setDetailVersion((n) => n + 1); },
+    onNavigate: (id) => {
+      if (busy) return;
+      setActionError(null);
+      setTrail((ids) => [...ids, id]);
+    },
+    onBack: trail.length > 1 ? () => {
+      if (busy) return;
+      setActionError(null);
+      setTrail((ids) => ids.slice(0, -1));
+    } : undefined,
+    onClose: () => { if (!busy) closeDetail(); },
+    onEdit: setEditing, onAction: requestAction,
+  } : null;
+  const create = () => setEditing(null);
+  const content = connected ? (
     <>
-      <PageShell
-        title="记忆管理"
-        description="时间轮按更新时间倒序排列记忆；滚轮或上下方向键切换条目。"
-        actions={
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => setEditorFor({ record: null })}
-          >
-            <PlusIcon size={14} />
-            新增记忆
-          </Button>
-        }
-        fill
-      >
-        <div className="flex flex-1 min-h-0 flex-col gap-4">
-          {error !== null && (
-            <Banner
-              tone="danger"
-              icon={<AlertCircleIcon size={14} />}
-              title={error}
-              details={errorDetails}
-              action={
-                /*
-                 * 读取失败必须给回同一页的重试：这一页的数据全部来自两次请求
-                 * （列表与统计），失败后只留一句红字的话，用户只能靠切筛选碰运气。
-                 */
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    void loadFirstPage(scope, kind, status);
-                    void loadStats(scope, status);
-                  }}
-                >
-                  重试
-                </Button>
-              }
-            />
-          )}
-          {notice !== null && (
-            <Banner
-              tone="success"
-              icon={<BrainIcon size={14} />}
-              title={notice}
-              action={
-                <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
-                  知道了
-                </Button>
-              }
-            />
-          )}
-          {needsRepair && (
-            <Panel className="flex items-start gap-2 px-4 py-3">
-              <StateDot state="warning" className="mt-1" />
-              <div className="min-w-0 space-y-1">
-                <Text size="sm" strong>
-                  部分派生索引待修复
-                </Text>
-                <Text tone="secondary" size="xs" className="block">
-                  记忆已写入，但文本索引或向量投影尚未对齐；执行 axon memory doctor 可查看明细。
-                </Text>
-              </div>
-            </Panel>
-          )}
-          {legacyTables.length > 0 && (
-            <Panel className="flex items-start gap-2 px-4 py-3">
-              <StateDot state="warning" className="mt-1" />
-              <div className="min-w-0 space-y-1">
-                <Text size="sm" strong>
-                  检测到升级时归档的旧记忆表：{legacyTables.join('、')}
-                </Text>
-                <Text tone="secondary" size="xs" className="block">
-                  旧库没有可信的记忆类型字段，因此原表被整体归档保留，没有删除任何一行。
-                  恢复方式：用记忆库工具打开记忆库文件，把归档表中的行按当前类型规则重新写入记忆表。
-                </Text>
-              </div>
-            </Panel>
-          )}
-
-          <Panel className="grid grid-cols-3">
-            <StatCell first label="总记录" value={stats?.totalRecords} />
-            <StatCell first={false} label="活跃" value={stats?.activeRecords} />
-            <StatCell first={false} label="已归档" value={stats?.archivedRecords} />
-          </Panel>
-
-          <div className={mobile ? 'space-y-2' : 'flex flex-wrap items-center justify-between gap-3'}>
-            <div className={mobile ? '-mx-1 overflow-x-auto px-1 py-2 -my-2 scroll-visible' : ''}>
-              <SegmentedControl
-                label="记忆类型"
-                options={kindOptions}
-                value={kind}
-                onChange={setKind}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              {!mobile && (
-                <Text tone="caption" size="xs" className="shrink-0 tabular-nums">
-                  {records.length > 0
-                    ? `${activeIndex + 1} / ${records.length}${nextCursor !== null ? '+' : ''}`
-                    : ''}
-                </Text>
-              )}
-              <SegmentedControl
-                label="归档状态"
-                options={STATUS_OPTIONS}
-                value={status}
-                onChange={setStatus}
-              />
-              <div className={mobile ? 'min-w-0 flex-1' : 'w-64'}>
-                <Select
-                  label="记忆作用域"
-                  value={scope}
-                  options={scopeOptions}
-                  onChange={setScope}
-                />
-              </div>
-            </div>
-          </div>
-
-          <section aria-live="polite" className="flex flex-1 min-h-0 flex-col">
-            {loading && records.length === 0 ? (
-              <LoadingState label="正在读取记忆" />
-            ) : records.length === 0 && error === null ? (
-              <Panel>
-                <EmptyState
-                  icon={<BrainIcon size={24} />}
-                  title={
-                    status === 'archived'
-                      ? '没有已归档的记忆'
-                      : scope === ALL_SCOPES
-                        ? '这一类记忆还是空的'
-                        : '这个作用域下没有记忆'
-                  }
-                  description={
-                    status === 'archived'
-                      ? '归档会把记忆移出召回与活跃列表，正文仍然保留；在这里可以取消归档或永久删除。'
-                      : scope === ALL_SCOPES
-                        ? '新增一条，或者切换到其他类型看看。'
-                        : '切换到全部可见记忆，可以看到其他作用域的真实记录。'
-                  }
-                  action={
-                    status === 'archived' ? undefined : scope === ALL_SCOPES ? (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => setEditorFor({ record: null })}
-                      >
-                        <PlusIcon size={14} />
-                        新增记忆
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setScope(ALL_SCOPES)}
-                      >
-                        查看全部记忆
-                      </Button>
-                    )
-                  }
-                />
-              </Panel>
-            ) : (
-              <MemoryWheel
-                records={records}
-                activeIndex={activeIndex}
-                onActiveIndexChange={setActiveIndex}
-                onPrefetch={() => void requestMore()}
-                loadingMore={loadingMore}
-                renderActions={(record) => {
-                  const archived = record.archivedAtMs !== null && record.archivedAtMs !== undefined;
-                  const forgotten = record.state === 'tombstone';
-                  const busy = actionId === record.memoryId;
-                  return (
-                    <>
-                      <IconButton
-                        label={forgotten ? '已遗忘的记忆不能修改' : '修改记忆'}
-                        disabled={forgotten || busy}
-                        onClick={() => setEditorFor({ record })}
-                      >
-                        <EditIcon size={14} />
-                      </IconButton>
-                      {forgotten ? null : (
-                        <IconButton
-                          label={archived ? '取消归档' : '归档记忆'}
-                          disabled={busy}
-                          onClick={() => void toggleArchive(record)}
-                        >
-                          {archived ? (
-                            <ArchiveRestoreIcon size={14} />
-                          ) : (
-                            <ArchiveIcon size={14} />
-                          )}
-                        </IconButton>
-                      )}
-                      <IconButton
-                        label="永久删除记忆"
-                        disabled={busy}
-                        onClick={() => setPending(record)}
-                      >
-                        <TrashIcon size={14} />
-                      </IconButton>
-                    </>
-                  );
-                }}
-              />
-            )}
-          </section>
-        </div>
-      </PageShell>
-
-      {editorFor !== null && (
-        <MemoryEditor
-          record={editorFor.record}
-          defaultKind={kind}
-          onClose={() => setEditorFor(null)}
-          onSaved={(repair, count) => {
-            setEditorFor(null);
-            setNotice(
-              repair
-                ? `已写入 ${count} 条记忆；有派生索引待修复`
-                : `已写入 ${count} 条记忆`,
-            );
-            setNeedsRepair((current) => current || repair);
-            void loadFirstPage(scope, kind, status);
-            void loadStats(scope, status);
-            void loadScopes();
-          }}
-        />
-      )}
-
-      <Dialog
-        open={pending !== null}
-        onClose={() => {
-          if (actionId === null) setPending(null);
-        }}
-        title="永久删除这条记忆？"
-        hint={pendingSummary.length > 0 ? pendingSummary : undefined}
-        primary={{
-          label: '确认删除',
-          busyLabel: '删除中',
-          busy: actionId !== null,
-          icon: <TrashIcon size={14} />,
-          onClick: () => void confirmPending(),
-        }}
-        secondary={{
-          label: '取消',
-          disabled: actionId !== null,
-          onClick: () => setPending(null),
-        }}
-      >
-        <Text size="sm" tone="secondary" className="block leading-relaxed">
-          删除后无法恢复，也不会留下遗忘标记。只想让它不再参与检索时，用旁边的归档即可。
-        </Text>
-      </Dialog>
+      <MemoryToolbar mobile={compact} kind={kind} onKind={setKind} status={status} onStatus={setStatus}
+        query={text} onQuery={setText} counts={counts} matched={matched} scope={scope} scopes={scopes}
+        onScope={setScope} renderScopes={renderScopes} onCreate={embedded ? create : undefined} />
+      {notice && <div role="status" className="mb-2">
+        <Banner tone="success" icon={<CheckIcon size={16} />} title={notice} />
+      </div>}
+      <MemoryCardList key={JSON.stringify([kind, status, scope, query])} records={rows} mobile={compact}
+        error={listError || statsError || scopeError || (!memoryId && !confirm ? actionError : null)}
+        loading={loading} loadingMore={loadingMore} searching={Boolean(query)} scopes={scopes} busy={busy}
+        onDetail={(record) => open(record)} onEdit={(record) => open(record, true)} onAction={requestAction}
+        onRetry={() => { setActionError(null); reload(); }}
+        onMore={cursor ? () => void load(cursor) : undefined} />
+      {editing !== undefined ? (
+        <MemoryEditor record={editing} defaultKind={kind === 'all' ? (scope.startsWith('workspace') ? 'knowledge' : 'profile') : kind}
+          defaultWorkspacePath={defaultWorkspacePath} mobile={compact || embedded} registerBack={registerBack}
+          onClose={() => { setEditing(undefined); if (editId) closeDetail(); }} onSaved={saved} />
+      ) : confirm ? (
+        <MemoryConfirmation {...confirm} busy={busy} error={actionError} registerBack={registerBack}
+          onClose={() => { setConfirm(null); setActionError(null); }}
+          onConfirm={() => void execute(confirm.record, confirm.action)} />
+      ) : detailProps && (renderDetail ? renderDetail(detailProps) : <MemoryDetailDialog {...detailProps} />)}
     </>
+  ) : <EmptyState icon={<AlertCircleIcon size={24} />} title="尚未连接，暂时无法读取记忆" />;
+  if (embedded) return <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-clip px-3 pt-2">{content}</div>;
+  return (
+    <PageShell title="记忆管理" fill wide actions={<>
+      <IconButton label="刷新" onClick={reload} disabled={!connected || loading}><RefreshIcon size={14} /></IconButton>
+      <Button variant="primary" size="sm" onClick={create} disabled={!connected}><PlusIcon size={14} />新增记忆</Button>
+    </>}>{content}</PageShell>
   );
 };

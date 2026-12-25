@@ -54,6 +54,7 @@ pub(crate) fn memory_image_ref(input: &str) -> Result<String, String> {
 }
 
 /// 归一化一组图片引用，保持输入顺序。
+#[cfg(test)]
 pub(crate) fn memory_image_refs(inputs: &[String]) -> Result<Vec<String>, String> {
     inputs.iter().map(|input| memory_image_ref(input)).collect()
 }

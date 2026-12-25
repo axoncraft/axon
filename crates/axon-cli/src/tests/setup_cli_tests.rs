@@ -114,8 +114,8 @@ fn setup_quick_preserves_existing_provider_model_and_overwrites_explicit_secret(
         supports_vision: false,
         supports_embedding: false,
         embedding_dimension: 0,
-    requires_reasoning_content_on_assistant_messages: false,
-    thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
+        requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "alias".to_owned();
     config.agent.fast_model = "alias".to_owned();
@@ -255,6 +255,10 @@ fn config_keys_json_exposes_setup_choices_for_linked_fields() {
         find_key(specs, "remote.tunnel.enabled")["setup_module"],
         "remote"
     );
+    assert_eq!(
+        find_key(specs, "memory.embedding.dimension")["setup_module"],
+        ""
+    );
     let tunnel_enabled = find_key(specs, "remote.tunnel.enabled");
     assert_eq!(
         tunnel_enabled["options"],
@@ -268,7 +272,6 @@ fn config_keys_json_exposes_setup_choices_for_linked_fields() {
     for key in [
         "remote.allow_stdin",
         "vision.max_images_per_turn",
-        "memory.embedding.dimension",
         "attachment.max_file_bytes",
         "attachment.max_inline_preview_bytes",
         "attachment.allowed_mime_types",
@@ -410,8 +413,8 @@ fn setup_reset_provider_removes_provider_and_models() {
         supports_vision: true,
         supports_embedding: false,
         embedding_dimension: 0,
-    requires_reasoning_content_on_assistant_messages: false,
-    thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
+        requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "target-m".to_owned();
     config.agent.fast_model = "target-m".to_owned();
@@ -462,7 +465,12 @@ fn setup_json_error_output_contains_file_states() {
     assert_eq!(result.exit_code, 2);
     let err_json: Value = serde_json::from_str(&result.stdout).unwrap();
     assert_eq!(err_json["outcome"], "error");
-    assert!(err_json["message"].as_str().unwrap().contains("configValues 包含已被结构化 Setup 字段表示的 key"));
+    assert!(
+        err_json["message"]
+            .as_str()
+            .unwrap()
+            .contains("configValues 包含已被结构化 Setup 字段表示的 key")
+    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -496,10 +504,7 @@ fn setup_gateway_token_is_displayed_once_and_remains_idempotent() {
     ]);
     assert_eq!(second.exit_code, 0, "{}", second.stderr);
     assert!(!second.stdout.contains(&token));
-    assert_eq!(
-        fs::read_to_string(root.join(".env")).unwrap(),
-        env_text
-    );
+    assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), env_text);
     let _ = fs::remove_dir_all(root);
 }
 

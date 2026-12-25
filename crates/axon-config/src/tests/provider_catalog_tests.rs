@@ -253,16 +253,38 @@ fn memory_embedding_resolves_provider_from_model_catalog() {
     let _ = std::fs::remove_file(&path);
     ConfigLoader::save_to_path(&path, &config).unwrap();
     let loaded = ConfigLoader::load_from_path(&path).unwrap();
-    assert_eq!(loaded.config.memory.embedding.dimension, 1_536);
+    // 归一化把显式 3_072 覆盖值持久化并加载生效（新契约：>0 的显式 dimension 优先于 catalog 推导）。
+    assert_eq!(loaded.config.memory.embedding.dimension, 3_072);
     let saved = std::fs::read_to_string(&path).unwrap();
-    let memory_embedding_section = saved
-        .split("[memory.embedding]")
+    assert!(memory_embedding_section_contains(
+        &saved,
+        "dimension = 3072"
+    ));
+    assert!(saved.contains("[memory.embedding]"));
+    assert!(!memory_embedding_section_contains(&saved, "provider ="));
+    // 显式设为 0 表示回退按模型目录自动推导（text-embedding-3-small -> 1536），且 0 值不写入 TOML。
+    let mut derived_cfg = loaded.config.clone();
+    derived_cfg.memory.embedding.dimension = 0;
+    ConfigLoader::save_to_path(&path, &derived_cfg).unwrap();
+    let derived_loaded = ConfigLoader::load_from_path(&path).unwrap();
+    assert_eq!(derived_loaded.config.memory.embedding.dimension, 1_536);
+    assert!(!memory_embedding_section_contains(
+        &read_section_source(&path),
+        "dimension ="
+    ));
+    let _ = std::fs::remove_file(&path);
+}
+
+fn memory_embedding_section_contains(text: &str, needle: &str) -> bool {
+    text.split("[memory.embedding]")
         .nth(1)
         .and_then(|tail| tail.split("\n[").next())
-        .unwrap_or_default();
-    assert!(!memory_embedding_section.contains("dimension ="));
-    assert!(!memory_embedding_section.contains("provider ="));
-    let _ = std::fs::remove_file(path);
+        .unwrap_or_default()
+        .contains(needle)
+}
+
+fn read_section_source(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 #[test]

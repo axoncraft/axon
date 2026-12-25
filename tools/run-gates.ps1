@@ -88,8 +88,10 @@ function Get-ChangedCrates {
     @(git status --porcelain --untracked-files=all 2>$null) |
         Where-Object { $_ -match '\.(rs|toml)$' } |
         ForEach-Object { $_.Substring(3).Trim() } |
+        ForEach-Object { if ($_ -match ' -> ') { ($_ -split ' -> ')[-1] } else { $_ } } |
         ForEach-Object { if ($_ -match '^(?:crates|apps)/([^/]+)/') { $Matches[1] } } |
         Where-Object { $_ } |
+        Where-Object { (Test-Path -LiteralPath (Join-Path $RepoRoot "crates/$_/Cargo.toml")) -or (Test-Path -LiteralPath (Join-Path $RepoRoot "apps/$_/Cargo.toml")) } |
         Sort-Object -Unique
 }
 

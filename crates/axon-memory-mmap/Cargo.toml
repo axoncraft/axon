@@ -1,0 +1,25 @@
+[package]
+name = "axon-memory-mmap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+memmap2 = "0.9.12"
+bytemuck = { version = "1.25.2", features = ["derive", "min_const_generics"] }
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[lints]
+# 本 crate 是只读内存映射的唯一宿主：memmap2 的 Mmap::map 属于 unsafe fn，
+# 无法在全仓 unsafe_code = "forbid" 下从调用方安全封装中直接调用。
+# 这里显式放开 unsafe_code，并用单测约束 unsafe 只允许出现在 src/mmap_region.rs。
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "allow"
+
+[dev-dependencies]
+tempfile = "3"

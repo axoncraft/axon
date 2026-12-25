@@ -16,8 +16,7 @@ use crate::{
 };
 
 use super::{
-    MEMORY_CONSOLIDATION_CRON_JOB_ID, MEMORY_CONSOLIDATION_CRON_NAME,
-    MEMORY_CONSOLIDATION_CRON_SCRIPT, SESSION_CLEANUP_CRON_JOB_ID, SESSION_CLEANUP_CRON_NAME,
+    MEMORY_CONSOLIDATION_CRON_JOB_ID, SESSION_CLEANUP_CRON_JOB_ID, SESSION_CLEANUP_CRON_NAME,
     SESSION_CLEANUP_CRON_SCRIPT, SESSION_CLEANUP_INTERVAL_MS,
     args::{
         CronAction, CronCommand, CronCreateCommand, CronListCommand, CronRunCommand,
@@ -116,17 +115,15 @@ pub(crate) fn run_cron(
     }
 }
 
-pub(crate) fn ensure_memory_consolidation_cron(axon_root: &Path) -> Result<String, String> {
-    ensure_system_cron(
-        axon_root,
-        SystemCronSpec {
-            job_id: MEMORY_CONSOLIDATION_CRON_JOB_ID,
-            name: MEMORY_CONSOLIDATION_CRON_NAME,
-            script: MEMORY_CONSOLIDATION_CRON_SCRIPT,
-            interval_ms: axon_agent_runtime::MEMORY_CONSOLIDATION_DEFAULT_INTERVAL_MS,
-            error_label: "Memory consolidation",
-        },
-    )
+pub(crate) fn remove_legacy_memory_consolidation_cron(axon_root: &Path) -> Result<(), String> {
+    let repository = CronRepository::open(axon_root)?;
+    let Some(job) = repository.find_job_any_status(MEMORY_CONSOLIDATION_CRON_JOB_ID)? else {
+        return Ok(());
+    };
+    if job.status != CronJobStatus::Removed {
+        repository.save_job(&job.with_status(CronJobStatus::Removed, now_ms()))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_usage_rollup_cron(axon_root: &Path) -> Result<String, String> {
@@ -582,41 +579,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_consolidation_cron_is_created_idempotently_and_reactivated() {
+    fn legacy_memory_consolidation_cron_is_marked_removed() {
         let root = axon_test_support::test_temp_dir();
-        assert_eq!(
-            ensure_memory_consolidation_cron(root.path()).expect("系统 Cron 应可创建"),
-            "created"
-        );
+        remove_legacy_memory_consolidation_cron(root.path()).expect("无残留时应直接成功");
         let repository = CronRepository::open(root.path()).expect("Cron 仓库应可打开");
-        let created = repository
-            .jobs(true)
-            .expect("系统 Cron 应可读取")
-            .into_iter()
-            .find(|job| job.job_id == MEMORY_CONSOLIDATION_CRON_JOB_ID)
-            .expect("系统 Cron 应存在");
-        assert_eq!(created.wake, None, "系统 Cron 不得声明唤醒目标");
-        assert!(created.no_agent);
-        assert_eq!(
-            ensure_memory_consolidation_cron(root.path()).expect("重复启动应幂等"),
-            "unchanged"
+        assert!(
+            repository
+                .find_job_any_status(MEMORY_CONSOLIDATION_CRON_JOB_ID)
+                .expect("查询系统 Cron")
+                .is_none()
         );
 
-        repository
-            .save_job(&created.with_status(CronJobStatus::Paused, now_ms()))
-            .expect("暂停状态应可写入");
-        assert_eq!(
-            ensure_memory_consolidation_cron(root.path()).expect("启动应恢复系统 Cron"),
-            "updated"
-        );
-        let reactivated = repository
-            .jobs(true)
-            .expect("系统 Cron 应可读取")
-            .into_iter()
-            .find(|job| job.job_id == MEMORY_CONSOLIDATION_CRON_JOB_ID)
-            .expect("系统 Cron 应存在");
-        assert_eq!(reactivated.status, CronJobStatus::Active);
-        assert!(reactivated.revision > created.revision);
+        let now = now_ms();
+        let legacy = CronJob::new(
+            CronJobInput {
+                job_id: MEMORY_CONSOLIDATION_CRON_JOB_ID.to_owned(),
+                name: "Memory consolidation".to_owned(),
+                schedule: "interval:3600000ms".to_owned(),
+                prompt: String::new(),
+                skills: Vec::new(),
+                wake: None,
+                workdir: None,
+                no_agent: true,
+                script: Some("axon.internal.memory-consolidation".to_owned()),
+            },
+            now,
+            Some(now + 3_600_000),
+        )
+        .expect("构造旧版记忆巩固任务");
+        repository.save_job(&legacy).expect("写入旧任务");
+        remove_legacy_memory_consolidation_cron(root.path()).expect("清理旧任务");
+        let after = repository
+            .find_job_any_status(MEMORY_CONSOLIDATION_CRON_JOB_ID)
+            .expect("查询旧任务")
+            .expect("旧任务记录仍存在但状态为 Removed");
+        assert_eq!(after.status, CronJobStatus::Removed);
+        remove_legacy_memory_consolidation_cron(root.path()).expect("重复清理应幂等");
     }
 
     #[test]

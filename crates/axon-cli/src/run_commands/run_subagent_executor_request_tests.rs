@@ -412,7 +412,11 @@ fn internal_reflection_child_stays_stateless_narrow_tools_and_low_effort() {
     payload_tools.sort_unstable();
     assert_eq!(
         payload_tools,
-        vec!["builtin.memory_search", "builtin.turn_trace"]
+        vec![
+            "builtin.memory_read",
+            "builtin.memory_search",
+            "builtin.turn_trace"
+        ]
     );
     let mut exec_tools = child_request
         .execution_tools
@@ -426,6 +430,7 @@ fn internal_reflection_child_stays_stateless_narrow_tools_and_low_effort() {
     assert_eq!(
         exec_tools,
         vec![
+            "builtin.memory_read".to_owned(),
             "builtin.memory_search".to_owned(),
             "builtin.turn_trace".to_owned()
         ]

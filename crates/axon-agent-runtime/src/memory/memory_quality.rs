@@ -1,12 +1,11 @@
-//! Memory 质量评估与离线守门。
+//! Memory 质量评估与离线 golden set 守门（基于 Markdown 卡片内核）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use axon_domain::{AxonError, AxonResult, MemoryState};
-
 use axon_memory::{
-    MemoryOrchestrator, MemoryRuntimeQualityReport, MemoryRuntimeQualityStore, MemorySqliteRecord,
-    is_active_recallable,
+    MemoryArchiveStatus, MemoryCardRecord, MemoryHybridQuery, MemoryOrchestrator,
+    MemoryRuntimeQualityReport, MemoryRuntimeQualityStore, MemoryVisibility, is_active_recallable,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +31,7 @@ pub const MEMORY_QUALITY_GOLDEN_REASON_PASSED: &str = "memory golden set gate pa
 pub const MEMORY_QUALITY_GOLDEN_REASON_FAILED: &str = "memory golden set gate failed";
 
 /// Memory 质量评估输入。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct MemoryQualityEvaluationInput<'a> {
     /// Memory 编排器。
     pub orchestrator: &'a MemoryOrchestrator,
@@ -63,7 +62,7 @@ pub struct MemoryQualityEvaluationReport {
     pub false_recall_basis_points: u16,
     /// 活跃重复残留率，单位 basis point。
     pub duplicate_active_residual_basis_points: u16,
-    /// Provider cache、深反思产出与错误 Memory 拒绝指标。
+    /// 运行时质量指标（来自 JSONL 观测聚合）。
     pub runtime: MemoryRuntimeQualityReport,
     /// 是否仍保持 ref-only。
     pub ref_only: bool,
@@ -210,7 +209,7 @@ pub struct MemoryGoldenSetEvaluationReport {
 pub struct MemoryQualityEvaluationRuntime;
 
 impl MemoryQualityEvaluationRuntime {
-    /// 对折叠后的 Memory store 执行 O(n) 离线质量评估。
+    /// 对当前 Memory 卡片集合执行 O(n) 离线质量评估。
     pub fn evaluate(
         &self,
         input: &MemoryQualityEvaluationInput<'_>,
@@ -218,8 +217,15 @@ impl MemoryQualityEvaluationRuntime {
         if input.now_ms == 0 {
             return Err(AxonError::runtime_failure("Memory 质量评估输入无效"));
         }
-        let records = input.orchestrator.sqlite_store()?.records()?;
-
+        let records = input.orchestrator.list_timeline(
+            None,
+            MemoryArchiveStatus::All,
+            None,
+            MemoryVisibility::All,
+            None,
+            50_000,
+            None,
+        );
         let active_records = records
             .iter()
             .filter(|record| record.archived_at_ms.is_none())
@@ -239,14 +245,13 @@ impl MemoryQualityEvaluationRuntime {
         let false_recall_basis_points = rate_basis_points(false_recall_risk_records, records.len());
         let duplicate_active_residual_basis_points =
             rate_basis_points(duplicate_active_residual_records, records.len());
-        let runtime = MemoryRuntimeQualityStore::open(input.orchestrator.config())?.report()?;
+        let runtime = MemoryRuntimeQualityStore::open(&input.orchestrator.config())?.report()?;
         let quality_gate_passed = ref_only
             && pollution_basis_points == MEMORY_QUALITY_MAX_POLLUTION_BASIS_POINTS
             && stale_fact_basis_points == MEMORY_QUALITY_MAX_STALE_FACT_BASIS_POINTS
             && false_recall_basis_points <= MEMORY_QUALITY_MAX_FALSE_RECALL_BASIS_POINTS
             && duplicate_active_residual_basis_points
                 == MEMORY_QUALITY_MAX_DUPLICATE_ACTIVE_RESIDUAL_BASIS_POINTS;
-
         Ok(MemoryQualityEvaluationReport {
             total_records: records.len(),
             active_records,
@@ -275,16 +280,16 @@ impl MemoryQualityEvaluationRuntime {
         input: &MemoryGoldenSetEvaluationInput,
     ) -> AxonResult<MemoryGoldenSetEvaluationReport> {
         validate_golden_set(input)?;
-        let hits_by_case = input
+        let hits_by_case: BTreeMap<String, &MemoryGoldenCaseHits> = input
             .hits_by_case
             .iter()
             .map(|case_hits| (case_hits.case_id.clone(), case_hits))
-            .collect::<BTreeMap<_, _>>();
-        let task_observations = input
+            .collect();
+        let task_observations: BTreeMap<String, &MemoryGoldenTaskObservation> = input
             .task_observations
             .iter()
             .map(|observation| (observation.case_id.clone(), observation))
-            .collect::<BTreeMap<_, _>>();
+            .collect();
         let mut expected_hits = 0usize;
         let mut forbidden_hits = 0usize;
         let mut missing_cases = 0usize;
@@ -341,7 +346,8 @@ impl MemoryQualityEvaluationRuntime {
         let golden_gate_passed = forbidden_hits == 0
             && missing_cases == 0
             && pass_basis_points >= MEMORY_QUALITY_MIN_GOLDEN_PASS_BASIS_POINTS;
-
+        let task_success_rate_basis_points =
+            (task_cases > 0).then(|| rate_basis_points(task_successes, task_cases));
         Ok(MemoryGoldenSetEvaluationReport {
             total_cases: input.cases.len(),
             expected_hits,
@@ -354,8 +360,7 @@ impl MemoryQualityEvaluationRuntime {
             case_results,
             task_cases,
             task_successes,
-            task_success_rate_basis_points: (task_cases > 0)
-                .then(|| rate_basis_points(task_successes, task_cases)),
+            task_success_rate_basis_points,
             reason: if golden_gate_passed {
                 MEMORY_QUALITY_GOLDEN_REASON_PASSED
             } else {
@@ -363,51 +368,30 @@ impl MemoryQualityEvaluationRuntime {
             },
         })
     }
-}
 
-fn validate_golden_set(input: &MemoryGoldenSetEvaluationInput) -> AxonResult<()> {
-    if input.cases.is_empty() {
-        return Err(AxonError::runtime_failure("Memory golden set 样本数量无效"));
-    }
-    let mut case_ids = BTreeSet::<&str>::new();
-    for case in &input.cases {
-        if case.case_id.trim().is_empty()
-            || case.query_text.trim().is_empty()
-            || case.expected_content_ref.trim().is_empty()
-            || !case_ids.insert(case.case_id.as_str())
-        {
-            return Err(AxonError::runtime_failure("Memory golden set 样本无效"));
-        }
-    }
-    for case in &input.cases {
-        let Some(assertions) = case.task_assertions.as_ref() else {
-            continue;
-        };
-        if assertions
-            .must_call
+    /// 按给定搜索闭包计算 golden set 的命中（供 CLI 用真实检索执行 golden 集）。
+    pub fn evaluate_golden_with_search<F>(
+        &self,
+        cases: Vec<MemoryGoldenCase>,
+        task_observations: Vec<MemoryGoldenTaskObservation>,
+        search: F,
+    ) -> AxonResult<MemoryGoldenSetEvaluationReport>
+    where
+        F: Fn(&str) -> Vec<MemoryGoldenHit>,
+    {
+        let hits_by_case = cases
             .iter()
-            .chain(assertions.must_not_call.iter())
-            .any(|tool| tool.trim().is_empty())
-        {
-            return Err(AxonError::runtime_failure("Memory golden set 任务断言无效"));
-        }
+            .map(|case| MemoryGoldenCaseHits {
+                case_id: case.case_id.clone(),
+                hits: search(&case.query_text),
+            })
+            .collect();
+        self.evaluate_golden_set(&MemoryGoldenSetEvaluationInput {
+            cases,
+            hits_by_case,
+            task_observations,
+        })
     }
-    for case_hits in &input.hits_by_case {
-        if case_hits.case_id.trim().is_empty() {
-            return Err(AxonError::runtime_failure("Memory golden set 命中结果无效"));
-        }
-        for hit in &case_hits.hits {
-            if hit.content_ref.trim().is_empty() || hit.rank == 0 {
-                return Err(AxonError::runtime_failure("Memory golden set 命中项无效"));
-            }
-        }
-    }
-    for observation in &input.task_observations {
-        if observation.case_id.trim().is_empty() {
-            return Err(AxonError::runtime_failure("Memory golden set 任务观测无效"));
-        }
-    }
-    Ok(())
 }
 
 fn missing_case_result(case: &MemoryGoldenCase) -> MemoryGoldenCaseResult {
@@ -419,11 +403,10 @@ fn missing_case_result(case: &MemoryGoldenCase) -> MemoryGoldenCaseResult {
         forbidden_hit: false,
         expected_rank: None,
         top_content_ref: None,
-        task_passed: case.task_assertions.as_ref().map(|_| false),
+        task_passed: task_passed(case, None),
     }
 }
 
-/// 任务级判定：缺观测按失败处理，不默认通过；无任务断言时返回 None。
 fn task_passed(
     case: &MemoryGoldenCase,
     observation: Option<&MemoryGoldenTaskObservation>,
@@ -433,10 +416,9 @@ fn task_passed(
         return Some(false);
     };
     let called = |tool: &str| observation.called_tools.iter().any(|value| value == tool);
-    if !assertions.must_call.iter().all(|tool| called(tool)) {
-        return Some(false);
-    }
-    if assertions.must_not_call.iter().any(|tool| called(tool)) {
+    if !assertions.must_call.iter().all(|tool| called(tool))
+        || assertions.must_not_call.iter().any(|tool| called(tool))
+    {
         return Some(false);
     }
     match assertions.expected_verdict {
@@ -459,7 +441,26 @@ fn has_forbidden_hit(case: &MemoryGoldenCase, hits: &[MemoryGoldenHit]) -> bool 
     })
 }
 
-fn is_polluted(record: &MemorySqliteRecord) -> bool {
+fn validate_golden_set(input: &MemoryGoldenSetEvaluationInput) -> AxonResult<()> {
+    if input.cases.is_empty() {
+        return Err(AxonError::invalid_input("golden set 不能为空"));
+    }
+    let mut seen = BTreeSet::new();
+    for case in &input.cases {
+        if case.case_id.trim().is_empty()
+            || case.query_text.trim().is_empty()
+            || case.expected_content_ref.trim().is_empty()
+        {
+            return Err(AxonError::invalid_input("golden set 样本字段不能为空"));
+        }
+        if !seen.insert(case.case_id.as_str()) {
+            return Err(AxonError::invalid_input("golden set case_id 不得重复"));
+        }
+    }
+    Ok(())
+}
+
+fn is_polluted(record: &MemoryCardRecord) -> bool {
     record.prompt_text_persisted
         || record.raw_payload_persisted
         || record.remote_write_allowed
@@ -470,7 +471,7 @@ fn is_polluted(record: &MemorySqliteRecord) -> bool {
             ))
 }
 
-fn stale_fact_residual_count(records: &[MemorySqliteRecord], now_ms: u64) -> usize {
+fn stale_fact_residual_count(records: &[MemoryCardRecord], now_ms: u64) -> usize {
     let expired_active = records
         .iter()
         .filter(|record| {
@@ -483,7 +484,7 @@ fn stale_fact_residual_count(records: &[MemorySqliteRecord], now_ms: u64) -> usi
     expired_active.saturating_add(conflicting_active_residual_count(records))
 }
 
-fn conflicting_active_residual_count(records: &[MemorySqliteRecord]) -> usize {
+fn conflicting_active_residual_count(records: &[MemoryCardRecord]) -> usize {
     let mut grouped = BTreeMap::<String, Vec<String>>::new();
     for record in records.iter().filter(|record| is_active_recallable(record)) {
         let Some(key) = scoped_evidence_key(record) else {
@@ -496,18 +497,21 @@ fn conflicting_active_residual_count(records: &[MemorySqliteRecord]) -> usize {
     }
     grouped
         .into_values()
-        .filter(|content_refs| has_conflicting_content(content_refs))
+        .filter(|content_refs| {
+            content_refs
+                .first()
+                .is_some_and(|first| content_refs.iter().any(|value| value != first))
+        })
         .map(|content_refs| content_refs.len().saturating_sub(1))
         .sum()
 }
 
-fn duplicate_active_residual_count(records: &[MemorySqliteRecord]) -> usize {
+fn duplicate_active_residual_count(records: &[MemoryCardRecord]) -> usize {
     let mut grouped = BTreeMap::<String, usize>::new();
     for record in records.iter().filter(|record| is_active_recallable(record)) {
-        let Some(content_ref) = record.record.content_ref.clone() else {
-            continue;
-        };
-        *grouped.entry(content_ref).or_default() += 1;
+        if let Some(content_ref) = record.record.content_ref.clone() {
+            *grouped.entry(content_ref).or_default() += 1;
+        }
     }
     grouped
         .into_values()
@@ -516,7 +520,7 @@ fn duplicate_active_residual_count(records: &[MemorySqliteRecord]) -> usize {
         .sum()
 }
 
-fn is_false_recall_risk(record: &MemorySqliteRecord, now_ms: u64) -> bool {
+fn is_false_recall_risk(record: &MemoryCardRecord, now_ms: u64) -> bool {
     let source = record.record.source_trace.as_ref();
     is_active_recallable(record)
         && record
@@ -528,7 +532,7 @@ fn is_false_recall_risk(record: &MemorySqliteRecord, now_ms: u64) -> bool {
         && source.is_none_or(|trace| trace.summary.trim().is_empty())
 }
 
-fn scoped_evidence_key(record: &MemorySqliteRecord) -> Option<String> {
+fn scoped_evidence_key(record: &MemoryCardRecord) -> Option<String> {
     let source = record.record.source_trace.as_ref()?;
     let evidence_key = source
         .evidence_ref
@@ -550,18 +554,58 @@ fn scoped_evidence_key(record: &MemorySqliteRecord) -> Option<String> {
     ))
 }
 
-fn has_conflicting_content(content_refs: &[String]) -> bool {
-    content_refs
-        .first()
-        .is_some_and(|first| content_refs.iter().any(|value| value != first))
-}
-
 fn rate_basis_points(count: usize, total: usize) -> u16 {
     if total == 0 {
         return 0;
     }
-    let rate = count.saturating_mul(10_000) / total;
-    u16::try_from(rate).unwrap_or(u16::MAX)
+    u16::try_from((count.saturating_mul(10_000) / total).min(10_000)).unwrap_or(u16::MAX)
+}
+
+/// 供外部按卡片库执行一次检索并映射为 golden 命中。
+pub fn search_golden_hits(
+    hub: &MemoryOrchestrator,
+    query: &str,
+    limit: usize,
+) -> Vec<MemoryGoldenHit> {
+    hub.all_libraries_including_registered()
+        .into_iter()
+        .flat_map(|lib| {
+            lib.search(
+                &MemoryHybridQuery {
+                    query_text: query.to_owned(),
+                    query_embedding: None,
+                    limit,
+                    now_ms: crate_now_ms(),
+                    scope: None,
+                    kinds: None,
+                    time_range: None,
+                    max_tokens: None,
+                },
+                None,
+                hub.vector_store(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .filter_map(|(idx, hit)| {
+            hit.record
+                .record
+                .content_ref
+                .map(|content_ref| MemoryGoldenHit {
+                    content_ref,
+                    rank: idx + 1,
+                    score_basis_points: hit.score_basis_points,
+                })
+        })
+        .collect()
+}
+
+fn crate_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]

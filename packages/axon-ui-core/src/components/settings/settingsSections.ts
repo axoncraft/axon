@@ -96,10 +96,10 @@ export const SETTINGS_SECTIONS: SettingsSectionSpec[] = [
   {
     id: 'memory',
     label: '记忆',
-    description: '记忆检索与向量模型',
+    description: '向量召回与模型',
     footer: '改动即时保存',
     icon: BrainIcon,
-    prefixes: ['memory.', 'skills.'],
+    prefixes: ['memory.'],
   },
   {
     id: 'mcp',
@@ -170,6 +170,7 @@ export const PREFIX_SETTINGS_SECTIONS = new Set<SettingsSection>([
 /** 暂不在图形设置页展示的配置键（底层 config.toml 与服务端逻辑仍保留）。 */
 export const HIDDEN_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   'remote.push.relay_url',
+  'memory.embedding.dimension',
 ]);
 
 /** 按分区前缀筛选可见配置项，并过滤已隐藏键（桌面端与移动端共用）。 */

@@ -198,6 +198,7 @@ export interface DialogProps {
   title: string;
   /** 宽度档位，默认中号。 */
   size?: DialogSize;
+  placement?: ModalProps['placement'];
   /** 右下角主操作。 */
   primary?: DialogAction;
   /** 主操作左侧的次操作，默认描边样式。 */
@@ -219,6 +220,7 @@ export const Dialog: React.FC<DialogProps> = ({
   onClose,
   title,
   size = 'md',
+  placement,
   primary,
   secondary,
   hint,
@@ -226,7 +228,7 @@ export const Dialog: React.FC<DialogProps> = ({
 }) => {
   const hasFooter = primary !== undefined || secondary !== undefined || hint !== undefined;
   return (
-    <Modal open={open} onClose={onClose} title={title} panelClassName={DIALOG_SIZE[size]}>
+    <Modal open={open} onClose={onClose} title={title} placement={placement} panelClassName={DIALOG_SIZE[size]}>
       <div className="w-full min-h-0 flex flex-col">
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">{children}</div>
         {hasFooter && (
