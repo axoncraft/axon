@@ -197,15 +197,6 @@ impl JsonlThreadEventStore {
         records: &[ThreadEventRecord],
     ) -> Result<(), String> {
         let logical = Self::thread_logical_path(root, thread_id);
-        let lines = records
-            .iter()
-            .map(|record| {
-                if record.thread_id != thread_id {
-                    return Err("thread 事件重写包含其他 thread 的记录".to_owned());
-                }
-                Self::encode_record_line(root, record)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         SHARD_STORE
             .rewrite_with(logical, |current_lines| {
                 let current = Self::parse_lines(root, &Self::join_lines(current_lines))
@@ -219,7 +210,19 @@ impl JsonlThreadEventStore {
                         ),
                     ));
                 }
-                Ok(((), lines.clone()))
+                // 先校验序号再编码：编码会把超阈值正文直接写进按序号命名的正文文件，
+                // 若在校验前做，被冲突拒绝的重写会覆盖旧记录仍在引用的正文。
+                let lines = records
+                    .iter()
+                    .map(|record| {
+                        if record.thread_id != thread_id {
+                            return Err("thread 事件重写包含其他 thread 的记录".to_owned());
+                        }
+                        Self::encode_record_line(root, record)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(std::io::Error::other)?;
+                Ok(((), lines))
             })
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {

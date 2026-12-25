@@ -416,6 +416,39 @@ fn management_rewrite_externalizes_and_keeps_referenced_bodies() {
     );
 }
 
+/// 序号冲突被拒的重写不得先覆盖旧正文：被拒绝后旧历史必须仍可读。
+#[test]
+fn rewrite_conflict_keeps_existing_bodies_readable() {
+    let root = temp_root("rewrite-conflict-bodies");
+    let store = JsonlThreadEventStore;
+    let thread_id = "thread-rewrite-conflict-bodies";
+    let mut first = thread_started(thread_id, 0);
+    first.event = ThreadEvent::ThreadNamed {
+        name: Some("旧".repeat(INLINE_LIMIT * 2)),
+    };
+    store.append(&root, &first).expect("首条事件应可写入");
+    let before = store.read_thread(&root, thread_id).expect("写前应可读");
+
+    // 窗口重写会把轮次重新编号：第 0 条换成了另一份超阈值正文。
+    let mut replacement = thread_started(thread_id, 0);
+    replacement.event = ThreadEvent::ThreadNamed {
+        name: Some("新".repeat(INLINE_LIMIT * 2)),
+    };
+
+    let error = store
+        .rewrite_thread_with_records(&root, thread_id, 9, &[replacement])
+        .expect_err("序号对不上必须拒绝重写");
+    assert!(error.contains("thread 事件重写冲突"), "{error}");
+    assert_eq!(
+        store
+            .read_thread(&root, thread_id)
+            .expect("冲突后旧正文必须仍可读"),
+        before,
+        "被拒绝的重写不得覆盖旧正文"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 正文文件的相对路径与编码入口的命名保持一致。
 fn body_relative_path(thread_id: &str, sequence: u64) -> String {
     format!(
