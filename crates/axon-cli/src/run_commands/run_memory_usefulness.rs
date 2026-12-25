@@ -87,8 +87,12 @@ fn memory_usefulness_event(
         .filter(|receipt| receipt.filesystem_write_performed)
         .count();
     let unused_hit_count = recall.hit_count.saturating_sub(adopted_hit_count);
-    let downrank_recommended_hit_refs =
-        downrank_recommended_hit_refs(recall, cited_hit_count, failed_tool_count, run_completed);
+    let downrank_recommended_hit_refs = downrank_recommended_hit_refs(
+        recall,
+        &adopted.adopted_hit_refs,
+        failed_tool_count,
+        run_completed,
+    );
     RunMemoryUsefulnessEvent {
         hit_count: recall.hit_count,
         cited_hit_count,
@@ -125,21 +129,25 @@ fn memory_usefulness_event(
 
 fn downrank_recommended_hit_refs(
     recall: &RunMemoryRecallEvent,
-    cited_hit_count: usize,
+    adopted_hit_refs: &[String],
     failed_tool_count: usize,
     run_completed: bool,
 ) -> Vec<String> {
-    let negative = !run_completed || failed_tool_count > 0 || cited_hit_count == 0;
-    if negative {
-        recall
-            .trace
-            .iter()
-            .filter(|hit| !hit.tool_guidance_applied || cited_hit_count == 0)
-            .map(|hit| hit.content_ref.clone())
-            .collect()
-    } else {
-        Vec::new()
-    }
+    let failed = !run_completed || failed_tool_count > 0;
+    recall
+        .trace
+        .iter()
+        .filter(|hit| {
+            if adopted_hit_refs.iter().any(|r| r == &hit.content_ref) {
+                return false;
+            }
+            if hit.scope_match == "scope_mismatch" {
+                return true;
+            }
+            failed && hit.scope_match != "global" && hit.tool_guidance_applied
+        })
+        .map(|hit| hit.content_ref.clone())
+        .collect()
 }
 
 fn needs_review_hit_refs(recall: &RunMemoryRecallEvent) -> Vec<String> {
@@ -231,4 +239,86 @@ fn basis_points(numerator: usize, denominator: usize) -> u16 {
     }
     let value = (numerator.saturating_mul(10_000) / denominator).min(10_000);
     u16::try_from(value).unwrap_or(10_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_commands::run_memory_recall::{RunMemoryRecallTraceEvent, RunMemoryScopeEvent};
+
+    fn sample_recall(traces: Vec<RunMemoryRecallTraceEvent>) -> RunMemoryRecallEvent {
+        RunMemoryRecallEvent {
+            status: "hybrid",
+            hit_count: traces.len(),
+            hit_memory_ids: Vec::new(),
+            hit_ref_pairs: Vec::new(),
+            memory_turn_hits: Vec::new(),
+            hit_refs: traces.iter().map(|t| t.content_ref.clone()).collect(),
+            scope: RunMemoryScopeEvent {
+                namespace: "workspace:test".to_owned(),
+                repo: None,
+                branch: None,
+            },
+            trace: traces,
+            debugging_experience_hit_count: 0,
+            procedural_review_hit_count: 0,
+            embedding_status: "generated",
+            reason: None,
+            tool_guidance: Vec::new(),
+            remote_payload_allowed: false,
+            prompt_text_persisted: false,
+            raw_payload_persisted: false,
+        }
+    }
+
+    #[test]
+    fn clean_turn_without_citations_does_not_downrank_memories() {
+        let recall = sample_recall(vec![
+            RunMemoryRecallTraceEvent {
+                content_ref: "mem://p/pref-1".to_owned(),
+                score_basis_points: 9_000,
+                scope_match: "global",
+                prompt_injected: true,
+                tool_guidance_applied: false,
+            },
+            RunMemoryRecallTraceEvent {
+                content_ref: "mem://w/ws/know-1".to_owned(),
+                score_basis_points: 8_500,
+                scope_match: "same_workspace",
+                prompt_injected: true,
+                tool_guidance_applied: false,
+            },
+        ]);
+        let got = downrank_recommended_hit_refs(&recall, &[], 0, true);
+        assert!(got.is_empty(), "干净完成轮次未显式引用不应降权任何记忆");
+    }
+
+    #[test]
+    fn failed_turn_spares_global_and_bystander_memories() {
+        let recall = sample_recall(vec![
+            RunMemoryRecallTraceEvent {
+                content_ref: "mem://p/pref-1".to_owned(),
+                score_basis_points: 9_000,
+                scope_match: "global",
+                prompt_injected: true,
+                tool_guidance_applied: true,
+            },
+            RunMemoryRecallTraceEvent {
+                content_ref: "mem://w/ws/know-1".to_owned(),
+                score_basis_points: 8_500,
+                scope_match: "same_workspace",
+                prompt_injected: true,
+                tool_guidance_applied: false,
+            },
+            RunMemoryRecallTraceEvent {
+                content_ref: "mem://w/ws/exp-1".to_owned(),
+                score_basis_points: 8_000,
+                scope_match: "same_workspace",
+                prompt_injected: true,
+                tool_guidance_applied: true,
+            },
+        ]);
+        let got = downrank_recommended_hit_refs(&recall, &[], 1, true);
+        assert_eq!(got, vec!["mem://w/ws/exp-1".to_owned()]);
+    }
 }

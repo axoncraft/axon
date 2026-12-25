@@ -113,12 +113,17 @@ fn archives_consecutive_low_value_records() {
         .expect("自治反馈应成功");
     assert_eq!(output.report.archived_records, 1);
     assert_eq!(output.records[0].archived_at_ms, Some(2_000));
-    assert_eq!(output.records[0].record.state, MemoryState::Active);
+    assert_eq!(output.records[0].record.state, MemoryState::Archived);
 }
 
 #[test]
 fn forgets_strong_negative_low_value_records_with_tombstone() {
-    let mut low = record(1, "mem:stale", None);
+    let mut low = record(
+        1,
+        "mem:stale",
+        Some(MemorySourceOrigin::DebuggingExperience),
+    );
+    low.memory_kind = MemoryKind::Experience;
     low.confidence_basis_points = 1_200;
     low.importance_basis_points = 1_200;
     let first = MemoryAutonomyFeedbackRuntime
@@ -133,7 +138,6 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
         })
         .expect("自治反馈应成功");
     assert_eq!(first.report.forgotten_records, 0, "单次失败不应直接遗忘");
-    assert_ne!(first.records[0].record.state, MemoryState::Archived);
     assert_eq!(first.records[0].fail_count, 1);
 
     let mut forgotten = first.report.forgotten_records;
@@ -141,7 +145,7 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
     let mut forgotten_ids = first.forgotten_memory_ids.clone();
     let mut pending = first.records;
     let mut last = None;
-    for step in 0..2_u64 {
+    for step in 0..6_u64 {
         let next = MemoryAutonomyFeedbackRuntime
             .apply(MemoryAutonomyFeedbackInput {
                 records: pending,
@@ -176,6 +180,52 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
             "未走遗忘路径时必须以归档退出召回"
         );
     }
+}
+
+#[test]
+fn protects_profile_preference_anchor_and_knowledge_from_auto_forget() {
+    let mut profile = record(1, "mem:profile", Some(MemorySourceOrigin::AgentUserContext));
+    profile.memory_kind = MemoryKind::Profile;
+    let mut pref = record(2, "mem:pref", Some(MemorySourceOrigin::AgentUserContext));
+    pref.memory_kind = MemoryKind::Preference;
+    let mut anchor = record(
+        3,
+        "mem:anchor",
+        Some(MemorySourceOrigin::DebuggingExperience),
+    );
+    anchor.memory_kind = MemoryKind::Experience;
+    anchor.palace_anchor = true;
+    let mut know = record(4, "mem:know", Some(MemorySourceOrigin::AgentKnowledge));
+    know.memory_kind = MemoryKind::Knowledge;
+    know.confidence_basis_points = 1_200;
+    know.importance_basis_points = 1_200;
+
+    let mut pending = vec![profile, pref, anchor, know];
+    let mut forgotten_total = 0;
+    for step in 0..8_u64 {
+        let next = MemoryAutonomyFeedbackRuntime
+            .apply(MemoryAutonomyFeedbackInput {
+                records: pending,
+                adopted_hit_refs: Vec::new(),
+                downrank_hit_refs: vec![
+                    "mem:profile".to_owned(),
+                    "mem:pref".to_owned(),
+                    "mem:anchor".to_owned(),
+                    "mem:know".to_owned(),
+                ],
+                scope_mismatch_hit_refs: Vec::new(),
+                failed_tool_count: 1,
+                run_completed: false,
+                now_ms: 2_000 + step,
+            })
+            .expect("自治反馈应成功");
+        forgotten_total += next.report.forgotten_records;
+        pending = next.records;
+    }
+    assert_eq!(forgotten_total, 0);
+    assert!(pending[0].archived_at_ms.is_none());
+    assert!(pending[1].archived_at_ms.is_none());
+    assert!(pending[2].archived_at_ms.is_none());
 }
 
 #[test]

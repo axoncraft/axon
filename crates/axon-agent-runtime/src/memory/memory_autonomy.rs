@@ -140,7 +140,7 @@ impl MemoryAutonomyFeedbackRuntime {
             // 正向强化看「记忆被采纳、轮次完成、且失败没有归到这条记忆头上」：
             // 无关工具的失败不能冻结整轮强化，但命令/调试类经验自身失败要归责。
             let blamed = record_blamed_by(record, failed_tool_count);
-            if adopted && !downranked && run_completed && !blamed {
+            if adopted && !scope_mismatch && run_completed && !blamed {
                 boost_record(record, now_ms);
                 report.boosted_records = report.boosted_records.saturating_add(1);
                 if is_procedural(record) {
@@ -149,7 +149,7 @@ impl MemoryAutonomyFeedbackRuntime {
                 }
                 continue;
             }
-            if downranked {
+            if downranked && !is_protected_from_autonomy(record) {
                 let strong = strong_negative(run_completed, failed_tool_count);
                 let reason = correction_reason(record, scope_mismatch, failed_tool_count);
                 downrank_record(record, now_ms);
@@ -222,7 +222,15 @@ const SAMPLE_IMPORTANCE_FLOOR_BP: u16 = 2_000;
 /// 目标区间跨度，两个维度共用。
 const SAMPLE_TARGET_SPAN: f64 = 7_000.0;
 /// 遗忘所需的失败领先余量：失败数超出成功数这么多才判「已占绝对多数」。
-const SAMPLE_FORGET_FAILURE_MARGIN: u32 = 3;
+const SAMPLE_FORGET_FAILURE_MARGIN: u32 = 5;
+
+fn is_protected_from_autonomy(record: &MemoryCardRecord) -> bool {
+    record.palace_anchor
+        || matches!(
+            record.memory_kind,
+            axon_domain::MemoryKind::Profile | axon_domain::MemoryKind::Preference
+        )
+}
 
 fn boost_record(record: &mut MemoryCardRecord, now_ms: u64) {
     record.success_count = record.success_count.saturating_add(1);
@@ -284,18 +292,20 @@ fn blend_toward(current: u16, target: f64, alpha: f64, floor: u16) -> u16 {
 }
 
 fn should_forget(record: &MemoryCardRecord, strong: bool) -> bool {
-    if !strong || record.archived_at_ms.is_some() {
+    if !strong
+        || record.archived_at_ms.is_some()
+        || is_protected_from_autonomy(record)
+        || !is_command_like(record)
+    {
         return false;
     }
-    // 分数已被样本量平滑，单次失败不再一次打穿遗忘阈值；
-    // 补一条「失败已占绝对多数」的判据，保证连续坏记忆仍然会退出召回。
     let failures_dominate = record.fail_count
         >= record
             .success_count
             .saturating_add(SAMPLE_FORGET_FAILURE_MARGIN);
-    failures_dominate
-        || governance_score_basis_points(record)
-            < MEMORY_AUTONOMY_FORGET_SCORE_THRESHOLD_BASIS_POINTS
+    let score = governance_score_basis_points(record);
+    (failures_dominate && score < 4_500)
+        || score < MEMORY_AUTONOMY_FORGET_SCORE_THRESHOLD_BASIS_POINTS
 }
 
 /// 降级后是否立即归档：与定时治理共用 `axon_memory::should_archive` 的衰减口径。

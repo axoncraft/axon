@@ -335,6 +335,9 @@ impl MemoryHub {
         root: PathBuf,
         is_personal: bool,
     ) -> AxonResult<Arc<LibraryRuntime>> {
+        let effective_personal = is_personal
+            || crate::scope::normalize_path_key(&root)
+                == crate::scope::normalize_path_key(&personal_library_root(&self.axon_root));
         if let Ok(guard) = self.registry.read()
             && let Some(lib) = guard.libs.get(&root)
         {
@@ -344,7 +347,7 @@ impl MemoryHub {
             .registry
             .write()
             .map_err(|_| AxonError::memory_persistence("library registry lock poisoned"))?;
-        let lib = guard.get_or_open(root, is_personal)?;
+        let lib = guard.get_or_open(root, effective_personal)?;
         lib.attach_vector_store(Arc::clone(&self.vectors));
         lib.set_model_fingerprint(&self.model_fingerprint);
         Ok(lib)

@@ -11,7 +11,7 @@ use crate::library::LibraryRuntime;
 use crate::library_refresh::file_stamp_of;
 use crate::scope::{
     AXON_HOME_MEMORY_NAMESPACE, AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME, WorkspaceMemoryLocation,
-    resolve_workspace_location,
+    normalize_path_key, personal_library_root, resolve_workspace_location,
 };
 use crate::storage::fs_atomic::{FileWriteLock, atomic_write_bytes};
 
@@ -44,13 +44,19 @@ impl MemoryHub {
         self.all_non_personal_libraries()
     }
 
+    fn collides_with_personal_library(&self, candidate: &std::path::Path) -> bool {
+        normalize_path_key(candidate) == normalize_path_key(&personal_library_root(&self.axon_root))
+    }
+
     /// 显式注册由调用方控制面提供的已注册工作区根目录（仅对存在 `cards/` 的库挂载并登记）。
     pub fn register_workspace_roots(&self, roots: &[PathBuf]) {
         for ws_root in roots {
             let Ok(location) = resolve_workspace_location(ws_root, &self.axon_root) else {
                 continue;
             };
-            if location.is_axon_home_bucket {
+            if location.is_axon_home_bucket
+                || self.collides_with_personal_library(&location.library_root)
+            {
                 continue;
             }
             if location.library_root.join("cards").is_dir() {
@@ -92,6 +98,9 @@ impl MemoryHub {
         }
         for entry in read_catalog_entries(&self.axon_root) {
             let lib_root = PathBuf::from(&entry.library_root);
+            if self.collides_with_personal_library(&lib_root) {
+                continue;
+            }
             if lib_root.join("cards").is_dir() {
                 let _ = self.get_or_open_lib(lib_root, false);
             }
@@ -100,7 +109,7 @@ impl MemoryHub {
 
     /// 持久化登记一个 Workspace 卡片库位置，供后续进程（含未共享内存缓存的 CLI/daemon）发现。
     pub(crate) fn persist_workspace_catalog_entry(&self, loc: &WorkspaceMemoryLocation) {
-        if loc.is_axon_home_bucket {
+        if loc.is_axon_home_bucket || self.collides_with_personal_library(&loc.library_root) {
             return;
         }
         let index_dir = self.axon_root.join(".index");

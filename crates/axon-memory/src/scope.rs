@@ -107,6 +107,7 @@ pub fn resolve_workspace_location(
 ) -> AxonResult<WorkspaceMemoryLocation> {
     let canonical_cwd = canonical_dir(cwd)?;
     let canonical_axon_root = canonical_path_lossy(axon_root);
+    let personal_root = canonical_path_lossy(&personal_library_root(&canonical_axon_root));
     let loc = if canonical_cwd.starts_with(&canonical_axon_root) {
         WorkspaceMemoryLocation {
             library_root: canonical_axon_root.join(AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME),
@@ -118,12 +119,21 @@ pub fn resolve_workspace_location(
         let main_root =
             git_common_worktree_root(&canonical_cwd).unwrap_or_else(|| canonical_cwd.clone());
         let library_root = main_root.join(".axon").join(WORKSPACE_LIBRARY_DIR_NAME);
-        let namespace_ref = workspace_namespace_for_root(&main_root);
-        WorkspaceMemoryLocation {
-            library_root,
-            namespace_ref,
-            workspace_root: Some(main_root),
-            is_axon_home_bucket: false,
+        if normalize_path_key(&library_root) == normalize_path_key(&personal_root) {
+            WorkspaceMemoryLocation {
+                library_root: canonical_axon_root.join(AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME),
+                namespace_ref: AXON_HOME_MEMORY_NAMESPACE.to_owned(),
+                workspace_root: None,
+                is_axon_home_bucket: true,
+            }
+        } else {
+            let namespace_ref = workspace_namespace_for_root(&main_root);
+            WorkspaceMemoryLocation {
+                library_root,
+                namespace_ref,
+                workspace_root: Some(main_root),
+                is_axon_home_bucket: false,
+            }
         }
     };
     remember_workspace_location(&loc);
@@ -198,8 +208,28 @@ pub fn normalize_namespace_ref(raw: &str) -> String {
     }
 }
 
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(text) = path.to_str() {
+        if let Some(stripped) = text
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| text.strip_prefix("//?/UNC/"))
+        {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = text
+            .strip_prefix(r"\\?\")
+            .or_else(|| text.strip_prefix("//?/"))
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn canonical_dir(path: &Path) -> AxonResult<PathBuf> {
-    path.canonicalize()
+    let cleaned = strip_verbatim_prefix(path);
+    cleaned
+        .canonicalize()
         .map(canonical_path_clean)
         .map_err(|error| {
             AxonError::invalid_input(format!("工作目录不可访问 {}: {error}", path.display()))
@@ -207,25 +237,18 @@ fn canonical_dir(path: &Path) -> AxonResult<PathBuf> {
 }
 
 fn canonical_path_lossy(path: &Path) -> PathBuf {
-    path.canonicalize()
+    let cleaned = strip_verbatim_prefix(path);
+    cleaned
+        .canonicalize()
         .map(canonical_path_clean)
-        .unwrap_or_else(|_| path.to_path_buf())
+        .unwrap_or(cleaned)
 }
 
 fn canonical_path_clean(path: PathBuf) -> PathBuf {
-    // Windows canonicalize 会带 `\\?\` 前缀，统一剥掉便于跨组件路径比较。
-    if let Some(text) = path.to_str() {
-        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path
+    strip_verbatim_prefix(&path)
 }
 
-fn normalize_path_key(path: &Path) -> String {
+pub(crate) fn normalize_path_key(path: &Path) -> String {
     let text = canonical_path_clean(canonical_path_lossy(path))
         .to_string_lossy()
         .replace('\\', "/");
@@ -378,6 +401,22 @@ mod tests {
         assert!(loc.is_axon_home_bucket);
         assert_eq!(loc.namespace_ref, AXON_HOME_MEMORY_NAMESPACE);
         assert!(loc.library_root.ends_with("workspace-memory"));
+    }
+
+    #[test]
+    fn user_home_dir_does_not_collide_with_personal_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let home_dir = dir.path();
+        let axon_root = home_dir.join(".axon");
+        std::fs::create_dir_all(&axon_root).unwrap();
+        let loc = resolve_workspace_location(home_dir, &axon_root).unwrap();
+        assert!(loc.is_axon_home_bucket);
+        assert_eq!(loc.namespace_ref, AXON_HOME_MEMORY_NAMESPACE);
+        assert!(loc.library_root.ends_with("workspace-memory"));
+        assert_ne!(
+            normalize_path_key(&loc.library_root),
+            normalize_path_key(&personal_library_root(&axon_root))
+        );
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {

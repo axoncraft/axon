@@ -126,11 +126,7 @@ fn run_feedback(
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
         let forgotten = output.forgotten_memory_ids.contains(&card_id);
-        if forgotten {
-            orchestrator
-                .forget_card(card_id, current_ms)
-                .map_err(|_| GovernanceSkip::Persist)?;
-        } else if before.archived_at_ms.is_none() && after.archived_at_ms.is_some() {
+        if forgotten || (before.archived_at_ms.is_none() && after.archived_at_ms.is_some()) {
             lib.set_archived(card_id, true, current_ms)
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
