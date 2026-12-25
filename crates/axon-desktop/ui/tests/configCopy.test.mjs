@@ -94,16 +94,14 @@ test('主轮并发配置项具备简洁中文标签与说明', () => {
   assert.equal(configDetail(spec), '多会话同时运行');
 });
 
-test('记忆分区只展示向量开关与模型且文案简短准确，维度键可写但不在 UI 展示', () => {
+test('记忆分区只展示向量开关与模型且文案简短准确', () => {
   const memorySection = SETTINGS_SECTIONS.find((section) => section.id === 'memory');
   assert.ok(memorySection);
   assert.equal(memorySection.label, '记忆');
   assert.ok(memorySection.description.length <= 10);
-  assert.equal(HIDDEN_SETTINGS_KEYS.has('memory.embedding.dimension'), true);
   const mockSpecs = [
     'memory.embedding.enabled',
     'memory.embedding.model',
-    'memory.embedding.dimension',
     'skills.disabled',
   ].map((key) => ({
     key,

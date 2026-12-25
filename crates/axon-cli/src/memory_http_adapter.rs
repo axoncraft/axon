@@ -55,13 +55,7 @@ impl MemoryHttpAdapter {
     pub(super) fn hub(&self) -> Result<Arc<MemoryHub>, MemoryHttpError> {
         let loaded = ConfigLoader::load_from_path(&self.config_path)
             .map_err(|error| MemoryHttpError::internal(format!("加载 Axon 配置失败：{error}")))?;
-        let dimension = if loaded.config.memory.embedding.enabled
-            && loaded.config.memory.embedding.dimension > 0
-        {
-            loaded.config.memory.embedding.dimension
-        } else {
-            axon_memory::MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-        };
+        let dimension = axon_memory::memory_embedding_dimension(&loaded.config);
         let fingerprint = if loaded.config.memory.embedding.enabled {
             format!(
                 "{}:{}",

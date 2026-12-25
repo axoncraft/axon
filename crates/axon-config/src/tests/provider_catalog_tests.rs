@@ -243,35 +243,36 @@ fn memory_embedding_resolves_provider_from_model_catalog() {
     config.agent.fast_model = "text-embedding-3-small".to_owned();
     config.memory.embedding.enabled = true;
     config.memory.embedding.model = "text-embedding-3-small".to_owned();
-    config.memory.embedding.dimension = 3_072;
 
     assert!(config.validate().is_ok());
+    assert_eq!(config.memory_embedding_dimension(), 1_536);
     let path = axon_test_support::test_temp_root().join(format!(
         "axon-memory-embedding-{}-derived.toml",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);
     ConfigLoader::save_to_path(&path, &config).unwrap();
-    let loaded = ConfigLoader::load_from_path(&path).unwrap();
-    // 归一化把显式 3_072 覆盖值持久化并加载生效（新契约：>0 的显式 dimension 优先于 catalog 推导）。
-    assert_eq!(loaded.config.memory.embedding.dimension, 3_072);
     let saved = std::fs::read_to_string(&path).unwrap();
+    // 全局维度配置已移除：保存结果只含 enabled 与 model，维度由模型目录推导。
+    assert!(saved.contains("[memory.embedding]"));
     assert!(memory_embedding_section_contains(
         &saved,
-        "dimension = 3072"
+        "model = \"text-embedding-3-small\""
     ));
-    assert!(saved.contains("[memory.embedding]"));
+    assert!(!memory_embedding_section_contains(&saved, "dimension ="));
     assert!(!memory_embedding_section_contains(&saved, "provider ="));
-    // 显式设为 0 表示回退按模型目录自动推导（text-embedding-3-small -> 1536），且 0 值不写入 TOML。
-    let mut derived_cfg = loaded.config.clone();
-    derived_cfg.memory.embedding.dimension = 0;
-    ConfigLoader::save_to_path(&path, &derived_cfg).unwrap();
-    let derived_loaded = ConfigLoader::load_from_path(&path).unwrap();
-    assert_eq!(derived_loaded.config.memory.embedding.dimension, 1_536);
-    assert!(!memory_embedding_section_contains(
-        &read_section_source(&path),
-        "dimension ="
-    ));
+    let loaded = ConfigLoader::load_from_path(&path).unwrap();
+    assert_eq!(loaded.config.memory_embedding_dimension(), 1_536);
+    // 旧配置残留的 dimension 键按未知字段忽略，维度仍以模型目录为准。
+    let legacy = saved.replacen(
+        "[memory.embedding]\n",
+        "[memory.embedding]\ndimension = 3072\n",
+        1,
+    );
+    assert!(legacy.contains("dimension = 3072"));
+    std::fs::write(&path, legacy).unwrap();
+    let legacy_loaded = ConfigLoader::load_from_path(&path).unwrap();
+    assert_eq!(legacy_loaded.config.memory_embedding_dimension(), 1_536);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -281,10 +282,6 @@ fn memory_embedding_section_contains(text: &str, needle: &str) -> bool {
         .and_then(|tail| tail.split("\n[").next())
         .unwrap_or_default()
         .contains(needle)
-}
-
-fn read_section_source(path: &std::path::Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 #[test]
@@ -345,16 +342,16 @@ fn memory_embedding_accepts_bailian_and_ark_provider_protocols() {
     config.agent.fast_model = "text-embedding-v4".to_owned();
     config.memory.embedding.enabled = true;
     config.memory.embedding.model = "text-embedding-v4".to_owned();
-    config.memory.embedding.dimension = 1_536;
     assert!(config.validate().is_ok());
+    assert_eq!(config.memory_embedding_dimension(), 1_536);
 
     config.memory.embedding.model = "doubao-embedding-vision-251215".to_owned();
-    config.memory.embedding.dimension = 2_048;
     assert!(config.validate().is_ok());
+    assert_eq!(config.memory_embedding_dimension(), 2_048);
 
     config.memory.embedding.model = "qwen3-vl-embedding".to_owned();
-    config.memory.embedding.dimension = 1_024;
     assert!(config.validate().is_ok());
+    assert_eq!(config.memory_embedding_dimension(), 1_024);
 }
 
 #[test]

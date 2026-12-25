@@ -170,7 +170,6 @@ export const PREFIX_SETTINGS_SECTIONS = new Set<SettingsSection>([
 /** 暂不在图形设置页展示的配置键（底层 config.toml 与服务端逻辑仍保留）。 */
 export const HIDDEN_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   'remote.push.relay_url',
-  'memory.embedding.dimension',
 ]);
 
 /** 按分区前缀筛选可见配置项，并过滤已隐藏键（桌面端与移动端共用）。 */

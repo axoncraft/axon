@@ -146,7 +146,7 @@ base_url = "https://dashscope.aliyuncs.com/api/v1"
 api_key_env = "DASHSCOPE_API_KEY"
 ```
 
-`embedding_dimension` 必须使用模型官方支持的维度，并与 Memory 向量索引维度一致。OpenAI-compatible embedding 响应继续使用 `data[].embedding`；火山方舟多模态响应使用 `data.embedding`。
+`embedding_dimension` 必须使用模型官方支持的维度，Memory 向量索引维度直接取所选模型的该字段。OpenAI-compatible embedding 响应继续使用 `data[].embedding`；火山方舟多模态响应使用 `data.embedding`。
 
 ## 思考强度
 

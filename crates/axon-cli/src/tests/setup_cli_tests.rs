@@ -255,9 +255,10 @@ fn config_keys_json_exposes_setup_choices_for_linked_fields() {
         find_key(specs, "remote.tunnel.enabled")["setup_module"],
         "remote"
     );
-    assert_eq!(
-        find_key(specs, "memory.embedding.dimension")["setup_module"],
-        ""
+    assert!(
+        specs
+            .iter()
+            .all(|spec| spec["key"] != "memory.embedding.dimension")
     );
     let tunnel_enabled = find_key(specs, "remote.tunnel.enabled");
     assert_eq!(

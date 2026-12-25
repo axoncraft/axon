@@ -118,7 +118,6 @@ fn config_key_registry_exposes_editability() {
         "channel_balancer.affinity_ttl_ms",
         "memory.embedding.enabled",
         "memory.embedding.model",
-        "memory.embedding.dimension",
         "remote.gateway.http_bind",
         "remote.tunnel.enabled",
         "remote.tunnel.relay_urls",
@@ -136,22 +135,17 @@ fn config_key_registry_exposes_editability() {
         .collect();
     assert_eq!(
         memory_keys,
-        [
-            "memory.embedding.enabled",
-            "memory.embedding.model",
-            "memory.embedding.dimension"
-        ]
+        ["memory.embedding.enabled", "memory.embedding.model"]
     );
-    let mut dim_cfg = AxonConfig::default();
-    assert!(set_config_value(&mut dim_cfg, "memory.embedding.dimension", "384").is_ok());
-    assert_eq!(dim_cfg.memory.embedding.dimension, 384);
-    assert!(set_config_value(&mut dim_cfg, "memory.embedding.dimension", "0").is_ok());
-    assert!(set_config_value(&mut dim_cfg, "memory.embedding.dimension", "bad").is_err());
-    let dim_spec = specs
-        .iter()
-        .find(|spec| spec.key == "memory.embedding.dimension")
-        .expect("dimension spec 应存在");
-    assert_eq!(dim_spec.setup_module, "");
+    let mut removed_dimension_cfg = AxonConfig::default();
+    assert!(
+        set_config_value(
+            &mut removed_dimension_cfg,
+            "memory.embedding.dimension",
+            "384"
+        )
+        .is_err()
+    );
     assert_target_config_keys_removed(specs);
     assert!(specs.iter().all(|spec| !spec.key.starts_with("goals.")));
     assert!(specs.iter().all(|spec| !spec.key.starts_with("lsp.")));

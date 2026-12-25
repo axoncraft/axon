@@ -4,9 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use axon_agent_runtime::{
-    MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, McpPoolStoreRecord, McpPoolStoreRuntime,
-};
+use axon_agent_runtime::{McpPoolStoreRecord, McpPoolStoreRuntime};
 use axon_config::{AxonConfig, ConfigLoader};
 use axon_crypto::sha256_hex;
 use axon_display::display_path;
@@ -158,7 +156,7 @@ fn export_memory(
     let orchestrator = MemoryHub::for_axon_root(
         root.to_path_buf(),
         config.memory.embedding.enabled,
-        memory_embedding_dimension(config),
+        axon_memory::memory_embedding_dimension(config),
     );
     let summary =
         orchestrator.aggregate_summary(MemoryArchiveStatus::All, None, MemoryVisibility::All);
@@ -329,14 +327,6 @@ fn bounded_limit(limit: Option<usize>) -> Result<usize, &'static str> {
         return Err("export limit 必须在 1..=100 范围内");
     }
     Ok(limit)
-}
-
-fn memory_embedding_dimension(config: &AxonConfig) -> usize {
-    if config.memory.embedding.enabled {
-        config.memory.embedding.dimension
-    } else {
-        MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-    }
 }
 
 fn now_ms() -> u64 {

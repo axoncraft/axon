@@ -52,8 +52,6 @@ default_privacy_mode = "redacted"
 enabled = false
 # embedding 模型；可选值：supports_embedding=true 模型的 name 或 id；默认值：""。
 model = ""
-# 向量维度（0 或省略时自动取模型目录的 embedding_dimension）；默认值：0。
-dimension = 0
 
 [skills]
 # 禁用的 Skill 名称集合；可选值：任意 Skill name 字符串；默认值：[]。

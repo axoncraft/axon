@@ -113,9 +113,6 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "memory.embedding.model" => {
             Some(ConfigValue::String(config.memory.embedding.model.clone()))
         }
-        "memory.embedding.dimension" => Some(ConfigValue::Unsigned(
-            u64::try_from(config.memory.embedding.dimension).unwrap_or(u64::MAX),
-        )),
         "remote.gateway.http_bind"
         | "remote.tunnel.enabled"
         | "remote.tunnel.relay_urls"
@@ -221,9 +218,6 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         }
         "memory.embedding.model" => {
             config.memory.embedding.model = parse_string(raw_value)?;
-        }
-        "memory.embedding.dimension" => {
-            config.memory.embedding.dimension = parse_usize(raw_value)?;
         }
         "voice.front_model" => {
             let trimmed = raw_value.trim();

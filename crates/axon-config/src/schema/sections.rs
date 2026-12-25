@@ -189,7 +189,4 @@ pub struct MemoryEmbeddingConfig {
     pub enabled: bool,
     /// embedding 模型名称，引用顶层 model catalog 的 name 或 id。
     pub model: String,
-    /// embedding 维度（>0 时显式生效；0 或缺省时从模型目录的 `embedding_dimension` 推导）。
-    #[serde(default)]
-    pub dimension: usize,
 }

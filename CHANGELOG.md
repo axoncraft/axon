@@ -8,6 +8,10 @@
 
 - 子代理委派一律后台执行：`delegate_to_fast` 移除 `run_in_background` 参数与同步等待路径，`spawn_agent` 维持固定后台；子代理工具 schema 升到 5，旧参数按未知字段稳定拒绝。
 
+### Removed
+
+- 移除 `memory.embedding.dimension` 全局配置项，Memory 向量维度统一取模型目录中所选模型的 `embedding_dimension`；旧配置中残留的 `dimension` 键会被忽略。
+
 ## [0.0.5] - 2026-12-05
 
 供应商调用契约与上下文预算按 deepseek-harness 口径收敛：

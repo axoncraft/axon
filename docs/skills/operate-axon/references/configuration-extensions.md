@@ -73,8 +73,7 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `channel_balancer.cooldown_ms` | 熔断后的冷却时间 |
 | `channel_balancer.affinity_ttl_ms` | 同一任务复用通道亲和关系的时间 |
 | `memory.embedding.enabled` | 是否启用长期记忆 embedding 检索 |
-| `memory.embedding.model` | Memory 嵌入向量模型，引用顶层 model catalog 的 name 或 id |
-| `memory.embedding.dimension` | 显式指定向量维度（正整数）；为 `0` 或省略时自动取模型目录的 `embedding_dimension`。维度变化后可用 `axon memory doctor --repair` 重建索引 |
+| `memory.embedding.model` | Memory 嵌入向量模型，引用顶层 model catalog 的 name 或 id；向量维度取该模型的 `embedding_dimension`，切换模型或调整维度后可用 `axon memory doctor --repair` 重建索引 |
 | `remote.gateway.http_bind` | Gateway 单端口监听地址（同时提供 HTTP 面与 `/gateway/v1/ws`；绑定可路由局域网地址时自动启用 `_axon._tcp.local.` mDNS 发现；超管凭据环境变量固定为 `AXON_GATEWAY_API_TOKEN`，多 Key 文件固定为运行时根下 `data/gateway/auth-keys.json`） |
 | `remote.tunnel.enabled` | 是否启用零配置内网穿透（默认 `false`，握手后内置并行 UDP P2P 打洞升级探测） |
 | `remote.tunnel.relay_urls` | 中继节点 WebSocket 地址列表，支持逗号、换行或分号分隔 |

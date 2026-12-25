@@ -89,7 +89,7 @@ pub fn prewarm_memory_embedding(config: &AxonConfig, timeout: Duration) -> Resul
         input_text: PREWARM_INPUT.to_owned(),
         api_key_env: provider.api_key_env.clone(),
         api_key: resolve_api_key(provider),
-        expected_dimension: config.memory.embedding.dimension,
+        expected_dimension: crate::memory_embedding_dimension(config),
     })
     .map_err(|error| format!("embedding plan failed: {error:?}"))?;
     let mut outbound = agent()
@@ -125,9 +125,10 @@ pub fn memory_query_embedding_with_images(
     if trimmed.is_empty() {
         return fallback_report("query text is empty", None);
     }
+    let dimension = crate::memory_embedding_dimension(config);
     let cache_key = query_embedding_cache_key(
         &config.memory.embedding.model,
-        config.memory.embedding.dimension,
+        dimension,
         trimmed,
         image_urls,
     );
@@ -179,7 +180,7 @@ pub fn memory_query_embedding_with_images(
             input_text: trimmed.to_owned(),
             api_key_env: provider.api_key_env.clone(),
             api_key: resolve_api_key(provider),
-            expected_dimension: config.memory.embedding.dimension,
+            expected_dimension: dimension,
         })
     } else {
         plan_memory_embedding_multimodal(&MemoryEmbeddingMultimodalRequestInput {
@@ -193,7 +194,7 @@ pub fn memory_query_embedding_with_images(
             }],
             api_key_env: provider.api_key_env.clone(),
             api_key: resolve_api_key(provider),
-            expected_dimension: config.memory.embedding.dimension,
+            expected_dimension: dimension,
             dashscope_enable_fusion: true,
         })
     };
@@ -209,7 +210,7 @@ pub fn memory_query_embedding_with_images(
             ));
         }
     };
-    let report = match parse_memory_embedding_vectors(&body, config.memory.embedding.dimension) {
+    let report = match parse_memory_embedding_vectors(&body, dimension) {
         Ok(vectors) => {
             if images.is_empty() {
                 lru_put(cache_key.clone(), vectors.primary.clone());
@@ -238,7 +239,7 @@ pub fn peek_cached_embedding(config: &AxonConfig, text: &str) -> Option<Vec<f32>
     }
     let key = query_embedding_cache_key(
         &config.memory.embedding.model,
-        config.memory.embedding.dimension,
+        crate::memory_embedding_dimension(config),
         trimmed,
         &[],
     );
@@ -260,6 +261,7 @@ pub fn embed_document_text(
     }
     let (model, provider) = resolve_embedding_model(config)
         .ok_or_else(|| "memory embedding model missing".to_owned())?;
+    let dimension = crate::memory_embedding_dimension(config);
     let plan = plan_memory_embedding(&MemoryEmbeddingRequestInput {
         provider_protocol: provider.protocol.clone(),
         base_url: provider.base_url.clone(),
@@ -267,11 +269,11 @@ pub fn embed_document_text(
         input_text: trimmed.to_owned(),
         api_key_env: provider.api_key_env.clone(),
         api_key: resolve_api_key(provider),
-        expected_dimension: config.memory.embedding.dimension,
+        expected_dimension: dimension,
     })
     .map_err(|e| format!("embedding request plan invalid: {e:?}"))?;
     let body = send_post(&plan, timeout)?;
-    let vectors = parse_memory_embedding_vectors(&body, config.memory.embedding.dimension)
+    let vectors = parse_memory_embedding_vectors(&body, dimension)
         .map_err(|e| format!("embedding response invalid: {e:?}"))?;
     Ok(vectors.primary)
 }

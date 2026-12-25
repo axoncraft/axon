@@ -271,7 +271,6 @@ fn normalize_derived_config(config: &mut AxonConfig) {
         config.agent.log_level = DEFAULT_AGENT_LOG_LEVEL.to_owned();
     }
     config.vision = VisionConfig::default();
-    config.memory.embedding.dimension = resolved_memory_embedding_dimension(config);
 }
 
 fn normalize_setup_defaults(config: &mut AxonConfig) {
@@ -291,24 +290,6 @@ fn normalize_setup_defaults(config: &mut AxonConfig) {
             model.context_window = DEFAULT_MODEL_CONTEXT_WINDOW;
         }
     }
-}
-
-fn resolved_memory_embedding_dimension(config: &AxonConfig) -> usize {
-    if !config.memory.embedding.enabled {
-        return 0;
-    }
-    if config.memory.embedding.dimension > 0 {
-        return config.memory.embedding.dimension;
-    }
-    config
-        .models
-        .iter()
-        .find(|model| {
-            model.supports_embedding
-                && (model.name == config.memory.embedding.model
-                    || model.id == config.memory.embedding.model)
-        })
-        .map_or(0, |model| model.embedding_dimension)
 }
 
 /// Axon 总配置。
@@ -635,6 +616,23 @@ impl AxonConfig {
     #[must_use]
     pub fn model_is_enabled(&self, model: &ModelConfig) -> bool {
         self.enabled_provider(&model.provider).is_some()
+    }
+
+    /// 记忆向量维度：启用 embedding 时取模型目录中匹配模型的 `embedding_dimension`，
+    /// 未启用或未匹配到支持 embedding 的模型时返回 0。
+    #[must_use]
+    pub fn memory_embedding_dimension(&self) -> usize {
+        if !self.memory.embedding.enabled {
+            return 0;
+        }
+        self.models
+            .iter()
+            .find(|model| {
+                model.supports_embedding
+                    && (model.name == self.memory.embedding.model
+                        || model.id == self.memory.embedding.model)
+            })
+            .map_or(0, |model| model.embedding_dimension)
     }
 
     /// 校验安全不变量。

@@ -96,11 +96,12 @@ pub fn memory_root(axon_root: impl AsRef<Path>) -> PathBuf {
     crate::scope::personal_library_root(axon_root.as_ref())
 }
 
-/// 有效 embedding 维度。
+/// 有效 embedding 维度：启用时取模型目录的 `embedding_dimension`，否则回落到侧车默认维度。
 #[must_use]
 pub fn memory_embedding_dimension(config: &AxonConfig) -> usize {
-    if config.memory.embedding.enabled && config.memory.embedding.dimension > 0 {
-        config.memory.embedding.dimension
+    let dimension = config.memory_embedding_dimension();
+    if dimension > 0 {
+        dimension
     } else {
         MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
     }

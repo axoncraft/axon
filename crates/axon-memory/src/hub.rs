@@ -237,12 +237,7 @@ impl MemoryHub {
     pub fn from_config_path(config_path: &Path, config: &AxonConfig) -> Result<Arc<Self>, String> {
         let axon_root = resolve_memory_axon_root(config_path)
             .map_err(|_| "无法解析用户级 Axon 目录".to_owned())?;
-        let dimension = if config.memory.embedding.enabled && config.memory.embedding.dimension > 0
-        {
-            config.memory.embedding.dimension
-        } else {
-            MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-        };
+        let dimension = crate::memory_embedding_dimension(config);
         let fingerprint = if config.memory.embedding.enabled {
             format!("{}:{}", config.memory.embedding.model.trim(), dimension)
         } else {
@@ -262,12 +257,7 @@ impl MemoryHub {
     pub fn shared_for_config(config_path: &Path, config: &AxonConfig) -> Result<Arc<Self>, String> {
         let axon_root = resolve_memory_axon_root(config_path)
             .map_err(|_| "无法解析用户级 Axon 目录".to_owned())?;
-        let dimension = if config.memory.embedding.enabled && config.memory.embedding.dimension > 0
-        {
-            config.memory.embedding.dimension
-        } else {
-            MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
-        };
+        let dimension = crate::memory_embedding_dimension(config);
         let fingerprint = if config.memory.embedding.enabled {
             format!("{}:{}", config.memory.embedding.model.trim(), dimension)
         } else {

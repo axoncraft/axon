@@ -136,16 +136,6 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         depends_on: &["memory.embedding.enabled"],
     },
     ConfigKeySpec {
-        key: "memory.embedding.dimension",
-        kind: ConfigValueKind::Unsigned,
-        editable: true,
-        description: "向量维度（0 表示按模型目录自动推导）",
-        setup_module: "",
-        default_value: "0",
-        options: &[],
-        depends_on: &["memory.embedding.model"],
-    },
-    ConfigKeySpec {
         key: "remote.gateway.http_bind",
         kind: ConfigValueKind::String,
         editable: true,
