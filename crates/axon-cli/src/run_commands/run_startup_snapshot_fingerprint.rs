@@ -95,13 +95,13 @@ fn file_fingerprint(path: &Path) -> String {
     }
 }
 
-/// 目录指纹（仅统计可见 `.md` 文件，忽略临时文件、`.index`、`.trash`、`.lock`）。
+/// 目录指纹（仅统计可见 `.md` 文件，忽略临时文件、`.index`、`.trash`、`.lock`；缺失与暂无可等价）。
 fn directory_fingerprint_md_only(root: &Path) -> String {
     let mut entries: u64 = 0;
     let mut newest_nanos: u128 = 0;
     let mut total_bytes: u64 = 0;
     let Ok(read_dir) = fs::read_dir(root) else {
-        return "absent".to_owned();
+        return "0:0:0".to_owned();
     };
     for entry in read_dir.flatten() {
         if entries as usize >= FINGERPRINT_MAX_ENTRIES {

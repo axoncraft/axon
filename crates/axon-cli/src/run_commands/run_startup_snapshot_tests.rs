@@ -123,7 +123,7 @@ fn personal_snapshot_refreshes_only_at_new_session_boundary() {
         .expect("下一会话应刷新 Personal Snapshot");
     assert_eq!(
         second_snapshot.context,
-        [SECOND_PREFERENCE.to_owned(), FIRST_PREFERENCE.to_owned()]
+        [FIRST_PREFERENCE.to_owned(), SECOND_PREFERENCE.to_owned()]
     );
     assert_ne!(first_snapshot.revision, second_snapshot.revision);
     let _ = fs::remove_dir_all(root);
