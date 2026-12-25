@@ -298,7 +298,7 @@ mod tests {
             .expect("替代写入");
         assert_eq!(second.superseded_memory_ids, vec![MemoryId(first_id)]);
 
-        let hub = axon_memory::init_memory_orchestrator(&config_path, &config).expect("hub");
+        let hub = axon_memory::MemoryHub::shared_for_config(&config_path, &config).expect("hub");
         let second_id = second.memory_id.unwrap().0;
         assert!(
             hub.find_card_anywhere(second_id, 1_700_000_020_000)

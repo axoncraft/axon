@@ -1,6 +1,7 @@
 import type {
   MemoryActionResult,
   MemoryArchiveStatus,
+  MemoryConsolidateResult,
   MemoryCursor,
   MemoryDetail,
   MemoryKind,
@@ -131,6 +132,8 @@ export const memoryUnarchive = (memoryId: string): Promise<MemoryActionResult> =
   call('memory_unarchive', { memoryId });
 export const memoryRemove = (memoryId: string): Promise<MemoryActionResult> =>
   call('memory_remove', { memoryId });
+export const memoryConsolidate = (): Promise<MemoryConsolidateResult> =>
+  call('memory_consolidate');
 
 // ------------------------------------------------------------ 用量统计
 

@@ -36,10 +36,39 @@ pub fn aging_score_basis_points(record: &MemoryCardRecord, now_ms: u64) -> u16 {
     record.decayed_score_basis_points_for(now_ms)
 }
 
-/// 是否建议归档（极老且长期未被引用访问的经验卡，由显式 consolidate 判定）。
+/// 统一自动归档判据：Palace 锚点永不自动归档；普通卡满足极低衰减分或长期未访问低置信条件时返回 true。
+#[must_use]
+pub fn should_auto_archive_view(view: &CardAgingView, activity_count: u32, now_ms: u64) -> bool {
+    if view.archived || view.palace_anchor {
+        return false;
+    }
+    if decayed_score_basis_points_view(view, now_ms) < MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS {
+        return true;
+    }
+    const MS_PER_DAY: u64 = 86_400_000;
+    let last_active = view.last_active_at_ms.max(view.updated_at_ms);
+    let age_days = now_ms.saturating_sub(last_active) / MS_PER_DAY;
+    let min_age_days = crate::card::types::half_life_days_for_kind(view.kind)
+        .saturating_mul(4)
+        .max(180);
+    age_days > min_age_days && activity_count == 0 && view.confidence_bp < 7_000
+}
+
+/// 是否建议归档：与 `library_maintain::maintain` 共用 `should_auto_archive_view` 单一判据。
 #[must_use]
 pub fn should_archive(record: &MemoryCardRecord, now_ms: u64) -> bool {
-    is_active_recallable(record)
-        && record.decayed_score_basis_points_for(now_ms)
-            < MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS
+    if !is_active_recallable(record) {
+        return false;
+    }
+    let view = CardAgingView {
+        kind: record.memory_kind,
+        updated_at_ms: record.updated_at_ms,
+        last_active_at_ms: record.last_active_at_ms,
+        confidence_bp: record.confidence_basis_points,
+        importance_bp: record.importance_basis_points,
+        archived: record.archived_at_ms.is_some(),
+        palace_anchor: record.palace_anchor,
+    };
+    let activity = record.success_count.saturating_add(record.fail_count);
+    should_auto_archive_view(&view, activity, now_ms)
 }

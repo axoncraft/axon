@@ -16,24 +16,23 @@ axon-memory-simd = { path = "../axon-memory-simd" }
 axon-process = { path = "../axon-process" }
 axon-proxy = { path = "../axon-proxy", features = ["ureq"] }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
-arc-swap = "1.9.5"
-bytemuck = { version = "1.25.2", features = ["derive"] }
-fs4 = { version = "1.1.1" }
-half = "2.7.1"
+arc-swap.workspace = true
+bytemuck.workspace = true
+fs4.workspace = true
+half.workspace = true
 hex.workspace = true
-memchr = "2.8.4"
-memmap2 = "0.9.12"
-notify = { workspace = true }
-rayon = "1.12.0"
-roaring = "0.12.0"
+memchr.workspace = true
+memmap2.workspace = true
+notify.workspace = true
+rayon.workspace = true
+roaring.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
+serde-saphyr.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 ureq.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+xxhash-rust.workspace = true
 
 [lib]
 path = "src/lib.rs"

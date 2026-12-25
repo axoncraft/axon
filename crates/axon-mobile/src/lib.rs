@@ -289,6 +289,7 @@ pub fn run() {
             memory_archive,
             memory_unarchive,
             memory_remove,
+            commands::gateway_extra::memory_consolidate,
             input_history_list,
             input_history_append,
             mcp_runtime_status,

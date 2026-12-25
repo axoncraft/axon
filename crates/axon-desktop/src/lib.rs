@@ -27,6 +27,8 @@ pub mod desktop_shell;
 pub mod dev_server;
 /// 调试桥的命令分派表。
 mod dev_server_dispatch;
+/// 调试桥的长期记忆命令分派。
+mod dev_server_dispatch_memory;
 /// 上游供应商模型列表发现。
 pub mod discovery;
 /// 设置内的文档、目录与 MCP 配置管理。
@@ -474,6 +476,7 @@ pub fn run() {
             memory_archive,
             memory_unarchive,
             memory_remove,
+            automation::memory_consolidate,
             goal_list,
             goal_get,
             workspace_list,

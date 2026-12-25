@@ -17,12 +17,14 @@ use super::{
 pub(super) fn start_background_workers(
     host: &CliDaemonHost,
     cron_adapter: crate::cron_commands::CronDaemonAdapter,
+    config_path: std::path::PathBuf,
     workers_running: Arc<AtomicBool>,
     host_fenced: Arc<AtomicBool>,
     maintenance_signal: Arc<DaemonMaintenanceSignal>,
     primary_turn_signal: Arc<DaemonMaintenanceSignal>,
     active_primary_turns: crate::run_commands::run_steer::ActivePrimaryTurnRegistry,
 ) {
+    crate::daemon_memory_maintenance::startup_sync_memory(config_path.clone());
     start_lease_worker(
         host.clone(),
         Arc::clone(&workers_running),
@@ -50,7 +52,12 @@ pub(super) fn start_background_workers(
      * WAL 回写单独占一条线程：它要做一次真正的磁盘回写，挂在监督循环里会让每秒一次的
      * 租约续期与维护 tick 一起排到回写后面。
      */
-    start_checkpoint_worker(host.clone(), Arc::clone(&workers_running), write_batches);
+    start_checkpoint_worker(
+        host.clone(),
+        config_path,
+        Arc::clone(&workers_running),
+        write_batches,
+    );
     crate::cron_commands::start_cron_worker(
         cron_adapter,
         workers_running,
@@ -246,17 +253,23 @@ impl WriteBatchCounter {
     }
 }
 
-/// WAL 回写独立线程：按写批次数或固定周期做一次 `PASSIVE` 回写。
+/// WAL 回写独立线程：按写批次数或固定周期做一次 `PASSIVE` 回写，并按 6h 周期调度记忆维护。
 fn start_checkpoint_worker(
     host: CliDaemonHost,
+    config_path: std::path::PathBuf,
     running: Arc<AtomicBool>,
     write_batches: Arc<WriteBatchCounter>,
 ) {
     thread::spawn(move || {
         let mut last_checkpoint_at = Instant::now();
+        let mut last_memory_maintenance = Instant::now();
         let mut health = CheckpointHealth::default();
         while running.load(Ordering::Acquire) {
             checkpoint_wal_if_due(&host, &write_batches, &mut last_checkpoint_at, &mut health);
+            crate::daemon_memory_maintenance::maintain_memory_if_due(
+                &config_path,
+                &mut last_memory_maintenance,
+            );
             thread::sleep(Duration::from_millis(CHECKPOINT_WORKER_TICK_MS));
         }
     });

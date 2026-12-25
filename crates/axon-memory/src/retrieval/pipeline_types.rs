@@ -97,8 +97,8 @@ pub(crate) fn bm25_norm(tf: f32, doc_len: f32, avg_doc_len: f32) -> f32 {
 
 pub(crate) fn fused_score(
     text_part: f32,
-    vec_part: f32,
-    trig_bonus: f32,
+    vec_dist: Option<f32>,
+    trig_hit: bool,
     card: &MemoryCard,
     stats: CardLiveStats,
     now_ms: u64,
@@ -110,12 +110,28 @@ pub(crate) fn fused_score(
         confidence_bp: card.confidence_bp,
         importance_bp: card.importance_bp,
         archived: false,
+        palace_anchor: card.palace_anchor,
     };
-    let decay_factor = crate::aging::decayed_score_basis_points_view(&view, now_ms) as f32
-        / (card.confidence_bp.min(10_000) as f32 * card.importance_bp.min(10_000) as f32
-            / 10_000.0)
-            .max(1.0);
-    (text_part + vec_part + trig_bonus) * (0.7 + 0.3 * decay_factor.clamp(0.4, 1.0))
+    let text_norm = if text_part > 0.0 {
+        text_part / (text_part + 4.0)
+    } else {
+        0.0
+    };
+    let trig_boost = if trig_hit { 0.15 } else { 0.0 };
+    let lex_score = (text_norm + trig_boost).min(1.0);
+    let gov_base = crate::aging::decayed_score_basis_points_view(&view, now_ms) as f32 / 10_000.0;
+    let feedback_mult = (1.0
+        + 0.06 * (stats.success_count.min(10) as f32)
+        + 0.04 * (stats.cited_count.min(10) as f32)
+        - 0.14 * (stats.fail_count.min(6) as f32))
+        .clamp(0.45, 1.35);
+    let gov_score = (gov_base * feedback_mult).clamp(0.0, 1.0);
+    if let Some(d) = vec_dist {
+        let vec_score = (1.0 - d).clamp(0.0, 1.0);
+        0.45 * lex_score + 0.45 * vec_score + 0.10 * gov_score
+    } else {
+        0.85 * lex_score + 0.15 * gov_score
+    }
 }
 
 pub(crate) fn build_hit(
@@ -125,22 +141,39 @@ pub(crate) fn build_hit(
 ) -> MemoryHybridHit {
     let superseding = table.superseding_card(r.card);
     let record = r.card.to_record(now_ms, superseding, r.stat);
+    let gov_bp = crate::aging::decayed_score_basis_points_view(
+        &crate::aging::CardAgingView {
+            kind: r.card.kind,
+            updated_at_ms: r.card.updated_at_ms,
+            last_active_at_ms: r.stat.last_active_ms.max(r.card.updated_at_ms),
+            confidence_bp: r.card.confidence_bp,
+            importance_bp: r.card.importance_bp,
+            archived: false,
+            palace_anchor: r.card.palace_anchor,
+        },
+        now_ms,
+    );
+    let weights = if r.vr.is_some() {
+        "0.45*bm25+0.45*vector+0.10*governance"
+    } else {
+        "0.85*bm25+0.15*governance"
+    };
     MemoryHybridHit {
         record,
-        score_basis_points: (r.fused * 1_200.0).round().clamp(1.0, 10_000.0) as u16,
+        score_basis_points: (r.fused * 10_000.0).round().clamp(1.0, 10_000.0) as u16,
         text_score: r.lr.map(|(_, s, _)| s),
         vector_distance: r.vr.map(|(_, d)| d),
         text_rank: r.lr.map(|(rank, _, _)| rank),
         vector_rank: r.vr.map(|(rank, _)| rank),
         explain: MemoryHybridExplain {
-            text_component_basis_points: r
-                .lr
-                .map_or(0, |(_, s, _)| (s * 500.0).clamp(0.0, 10_000.0) as u16),
+            text_component_basis_points: r.lr.map_or(0, |(_, s, _)| {
+                (s / (s + 4.0) * 10_000.0).clamp(0.0, 10_000.0) as u16
+            }),
             vector_component_basis_points: r.vr.map_or(0, |(_, d)| {
                 ((1.0 - d) * 10_000.0).clamp(0.0, 10_000.0) as u16
             }),
-            governance_component_basis_points: 1_000,
-            weights: "bm25+vector+gentle_decay",
+            governance_component_basis_points: gov_bp,
+            weights,
         },
     }
 }

@@ -115,9 +115,19 @@ pub(crate) fn card_token_maps(
     f32,
 ) {
     let mut token_tf = HashMap::new();
-    for tok in tokenize_text(&card_doc_text(card)) {
-        *token_tf.entry(tok).or_insert(0.0) += 1.0;
+    let add_weighted = |map: &mut HashMap<String, f32>, text: &str, weight: f32| {
+        for tok in tokenize_text(text) {
+            *map.entry(tok).or_insert(0.0) += weight;
+        }
+    };
+    add_weighted(&mut token_tf, &card.title, 3.0);
+    if !card.tags.is_empty() {
+        add_weighted(&mut token_tf, &card.tags.join(" "), 2.5);
     }
+    add_weighted(&mut token_tf, &card.trigger_cue, 2.0);
+    add_weighted(&mut token_tf, &card.summary, 1.5);
+    add_weighted(&mut token_tf, &card.evidence, 1.0);
+    add_weighted(&mut token_tf, &card.body, 1.0);
     let mut trig_tf: HashMap<String, f32> = HashMap::new();
     for tok in tokenize_text(&card.trigger_cue) {
         *trig_tf.entry(tok).or_insert(0.0) += 1.0;
@@ -132,8 +142,13 @@ pub(crate) fn align_up(value: usize, align: usize) -> usize {
 
 pub(crate) fn card_doc_text(card: &MemoryCard) -> String {
     format!(
-        "{} {} {} {}",
-        card.title, card.summary, card.evidence, card.body
+        "{} {} {} {} {} {}",
+        card.title,
+        card.tags.join(" "),
+        card.trigger_cue,
+        card.summary,
+        card.evidence,
+        card.body
     )
 }
 
@@ -178,13 +193,37 @@ pub(crate) fn build_blobs(
         .map(|(i, c)| (c.uri.as_str(), i as u32))
         .collect();
 
-    // 统计基线：先取 CURRENT 的旧基线与旧水位，再合并到本次 wal_offset 之前的 WAL。
+    // 统计基线与历史向量：只打开一次上一代 CURRENT 快照，按 content_xxh3 与 model_fingerprint 校验继承。
     let prev_offset = current_wal_offset(library_root);
-    let prev_bases = load_prev_stats_bases(library_root);
+    let prev_snap = load_prev_snapshot(library_root);
+    let prev_bases = load_prev_stats_bases(prev_snap.as_ref());
     let prev_deltas =
         crate::storage::stats_wal::replay_wal_range(library_root, prev_offset, wal_offset);
+    let inherit_vectors = prev_snap.as_ref().filter(|snap| {
+        model_fingerprint != "disabled"
+            && snap.dim() > 0
+            && snap.manifest.model_fingerprint == model_fingerprint
+    });
 
-    let card_vecs: Vec<Option<Arc<Vec<f32>>>> = cards.iter().map(|c| vectors(c)).collect();
+    let mut inherited_buf = Vec::new();
+    let card_vecs: Vec<Option<Arc<Vec<f32>>>> = cards
+        .iter()
+        .map(|c| {
+            if let Some(v) = vectors(c) {
+                return Some(v);
+            }
+            let snap = inherit_vectors?;
+            let row = snap.row_for_uri(&c.uri)?;
+            if snap.hot_flags(row) & FLAG_HAS_VECTOR == 0 {
+                return None;
+            }
+            if snap.stats_row(row).content_xxh3 != card_content_hash(c) {
+                return None;
+            }
+            snap.fill_f16_row(row, &mut inherited_buf)
+                .then(|| Arc::new(inherited_buf.clone()))
+        })
+        .collect();
     let dim = card_vecs
         .iter()
         .flatten()
@@ -262,7 +301,11 @@ pub(crate) fn build_blobs(
         let doc_len = card_doc_token_len(card);
         total_doc_len = total_doc_len.saturating_add(u64::from(doc_len));
 
-        let merged = prev_bases.get(&card.card_id).copied();
+        let current_hash = card_content_hash(card);
+        let merged = prev_bases
+            .get(&card.card_id)
+            .filter(|(old_hash, _)| *old_hash == current_hash)
+            .map(|(_, s)| *s);
         let base_stats = CardLiveStats {
             last_active_ms: merged.map_or(card.updated_at_ms, |m| {
                 m.last_active_ms.max(card.updated_at_ms)
@@ -325,14 +368,7 @@ pub(crate) fn build_blobs(
             card.uri.clone(),
         ));
 
-        let mut token_tf: HashMap<String, f32> = HashMap::new();
-        for tok in tokenize_text(&card_doc_text(card)) {
-            *token_tf.entry(tok).or_insert(0.0) += 1.0;
-        }
-        let mut trig_tf: HashMap<String, f32> = HashMap::new();
-        for tok in tokenize_text(&card.trigger_cue) {
-            *trig_tf.entry(tok).or_insert(0.0) += 1.0;
-        }
+        let (token_tf, trig_tf, _) = card_token_maps(card);
         let all_keys: std::collections::HashSet<String> =
             token_tf.keys().chain(trig_tf.keys()).cloned().collect();
         for term in all_keys {
@@ -386,6 +422,16 @@ pub(crate) fn build_blobs(
         for old_uri in &card.supersedes {
             if let Some(&t) = row_of_uri.get(old_uri.as_str()) {
                 push_edge(t, 1, 255);
+            }
+        }
+        for src_uri in &card.derived_from {
+            if let Some(&t) = row_of_uri.get(src_uri.as_str()) {
+                push_edge(t, 2, 210);
+            }
+        }
+        for cause_uri in &card.caused_by {
+            if let Some(&t) = row_of_uri.get(cause_uri.as_str()) {
+                push_edge(t, 3, 210);
             }
         }
         for tag in &card.tags {
@@ -607,23 +653,28 @@ fn to_mmap_stats(s: crate::card::types::CardLiveStats) -> CardStats {
     }
 }
 
-fn load_prev_stats_bases(library_root: &Path) -> HashMap<u64, crate::card::types::CardLiveStats> {
+fn load_prev_snapshot(
+    library_root: &Path,
+) -> Option<crate::retrieval::sidecar_snapshot::IndexSnapshot> {
+    let raw = fs::read_to_string(library_root.join(".index").join("CURRENT")).ok()?;
+    let (gen_name, _) = parse_current_line(&raw)?;
+    crate::retrieval::sidecar_snapshot::IndexSnapshot::open(library_root, &gen_name).ok()
+}
+
+fn load_prev_stats_bases(
+    prev_snap: Option<&crate::retrieval::sidecar_snapshot::IndexSnapshot>,
+) -> HashMap<u64, (u64, crate::card::types::CardLiveStats)> {
     let mut out = HashMap::new();
-    let index_dir = library_root.join(".index");
-    let Ok(raw) = fs::read_to_string(index_dir.join("CURRENT")) else {
+    let Some(snap) = prev_snap else {
         return out;
     };
-    let Some((gen_name, _)) = parse_current_line(&raw) else {
-        return out;
-    };
-    if let Ok(snap) =
-        crate::retrieval::sidecar_snapshot::IndexSnapshot::open(library_root, &gen_name)
-    {
-        for row in 0..snap.record_count() {
-            let cid = snap.card_id_of(row as u32);
-            let s = snap.stats_row(row as u32);
-            out.insert(
-                cid,
+    for row in 0..snap.record_count() {
+        let cid = snap.card_id_of(row as u32);
+        let s = snap.stats_row(row as u32);
+        out.insert(
+            cid,
+            (
+                s.content_xxh3,
                 crate::card::types::CardLiveStats {
                     last_active_ms: s.last_active_ms,
                     recall_count: s.access_count,
@@ -631,8 +682,8 @@ fn load_prev_stats_bases(library_root: &Path) -> HashMap<u64, crate::card::types
                     fail_count: s.fail_count,
                     cited_count: s.cited_count,
                 },
-            );
-        }
+            ),
+        );
     }
     out
 }

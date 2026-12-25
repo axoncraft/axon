@@ -117,6 +117,25 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
     let m_meta = map_verified(&gen_dir, "meta.bin", &manifest)?;
     let m_sq8 = map_verified(&gen_dir, "vectors_sq8.bin", &manifest)?;
     let m_f16 = map_verified(&gen_dir, "vectors_f16.bin", &manifest)?;
+    let expected_sq8_len = record_count
+        .checked_mul(stride)
+        .and_then(|n| n.checked_add(64))
+        .ok_or_else(|| AxonError::memory_persistence("vectors_sq8 尺寸溢出"))?;
+    let expected_f16_len = record_count
+        .checked_mul(stride)
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|n| n.checked_add(64))
+        .ok_or_else(|| AxonError::memory_persistence("vectors_f16 尺寸溢出"))?;
+    if m_sq8.len() < expected_sq8_len {
+        return Err(AxonError::memory_persistence(
+            "vectors_sq8.bin 数据长度越界",
+        ));
+    }
+    if m_f16.len() < expected_f16_len {
+        return Err(AxonError::memory_persistence(
+            "vectors_f16.bin 数据长度越界",
+        ));
+    }
     let m_csr_off = map_verified(&gen_dir, "csr_offsets.bin", &manifest)?;
     let m_csr_edges = map_verified(&gen_dir, "csr_edges.bin", &manifest)?;
     let m_inv = map_verified(&gen_dir, "inverted.bin", &manifest)?;
@@ -361,25 +380,17 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
     let recallable_words = bitmap_to_words(&recallable_bits, word_len);
     let kind_words: [Vec<u64>; 5] =
         std::array::from_fn(|i| bitmap_to_words(&kind_bits[i], word_len));
+    let effective_wal_offset = manifest.wal_offset;
     Ok(IndexSnapshot {
         gen_name: gen_name.to_owned(),
         gen_dir: gen_dir.clone(),
         manifest,
+        effective_wal_offset,
         record_count,
         dim,
         stride,
         m_sq8,
         m_f16,
-        _backing_maps: vec![
-            m_meta,
-            m_csr_off,
-            m_csr_edges,
-            m_inv,
-            m_bmp,
-            m_l1,
-            m_paths,
-            m_stats,
-        ],
         doc_lens,
         updated_arr,
         postings_cache,
@@ -420,8 +431,10 @@ pub(crate) fn open_snapshot_from_current(library_root: &Path) -> AxonResult<Opti
             )));
         }
     };
-    let Some((gen_name, _)) = parse_current_line(&raw) else {
+    let Some((gen_name, current_offset)) = parse_current_line(&raw) else {
         return Err(AxonError::memory_persistence("CURRENT 文件格式非法"));
     };
-    open_snapshot(library_root, &gen_name).map(Some)
+    let mut snap = open_snapshot(library_root, &gen_name)?;
+    snap.effective_wal_offset = current_offset;
+    Ok(Some(snap))
 }

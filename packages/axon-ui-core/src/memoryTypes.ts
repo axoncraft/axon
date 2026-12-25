@@ -11,7 +11,7 @@ export interface MemoryCursor {
 
 export interface MemoryRecord extends MemoryCursor {
   memoryKind: MemoryKind;
-  state: 'weak' | 'strong' | 'quarantined' | 'tombstone' | 'superseded' | 'archived';
+  state: 'active' | 'superseded' | 'archived';
   memorySummary?: string | null;
   title?: string | null;
   contentRef?: string | null;
@@ -35,7 +35,6 @@ export interface MemoryRecord extends MemoryCursor {
   matchSource?: MemoryMatchSource;
   scoreBasisPoints?: number;
   embeddingStatus?: MemoryEmbeddingStatus;
-  needsRepair?: boolean;
 }
 
 export interface MemoryLineageItem extends MemoryCursor {
@@ -55,12 +54,10 @@ export interface MemoryDetail {
     supersededBy: MemoryLineageItem | null;
     edges?: { type: string; target: string }[];
   };
-  needsRepair?: boolean;
 }
 
 interface MemoryResult {
   status: string;
-  needsRepair?: boolean;
 }
 
 interface MemorySelectionResult extends MemoryResult {
@@ -89,7 +86,6 @@ export interface MemoryStatsResult extends MemorySelectionResult {
   archivedRecords: number;
   supersededRecords: number;
   memoryKindCounts: MemoryKindCount[];
-  legacyRecordTables?: string[];
 }
 
 export interface MemoryScopeOption {
@@ -127,8 +123,15 @@ export interface MemoryWriteReceipt extends MemoryResult {
     reviseInPlace?: boolean;
     embeddingStatus?: MemoryEmbeddingStatus;
     embeddingReason?: string | null;
-    needsRepair?: boolean;
   }>;
+}
+
+export interface MemoryConsolidateResult extends MemoryResult {
+  trashCleaned: number;
+  autoArchived: number;
+  sidecarsCompacted: number;
+  embeddingsQueued: number;
+  indexGeneration?: string | null;
 }
 
 export interface MemoryActionResult extends MemoryResult {

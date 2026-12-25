@@ -1150,7 +1150,7 @@
 
 | 插槽 / 区域 | 规范 |
 |---|---|
-| 版心与外壳 | 桌面 `PageShell`（`fill` + `wide`），吸顶工具栏不随列表滚动；移动端 `embedded` 嵌入 `MobileTopBar`（`52px` / 矮屏 `44px`），不渲染桌面副顶栏，顶栏刷新按钮通过 `onRegisterRefresh` 直连列表与统计刷新 |
+| 版心与外壳 | 桌面 `PageShell`（`fill` + `wide`），顶栏动作区自左向右为「立即整理索引」（`Button variant="outline" size="sm"` + 14px 线性 `DatabaseIcon`，执行态文案「整理中…」，零颜色字面量、无新增动画）、「刷新」（`IconButton`）、「新增记忆」（主按钮）；吸顶工具栏不随列表滚动；移动端 `embedded` 嵌入 `MobileTopBar`（`52px` / 矮屏 `44px`），不渲染桌面副顶栏，顶栏刷新按钮通过 `onRegisterRefresh` 直连列表与统计刷新 |
 | 吸顶工具栏 | 桌面：全宽搜索框（250ms 防抖、`icon` 放大镜、`onClear` 一键清空）+ 作用域 `Select`（`全部位置 / 个人记忆 / 工作区记忆 / 各具体工作区`）+ 六枚类型筛选胶囊（`全部 / 画像 / 偏好 / 经验 / 知识 / 流程`，带计数微标）+ 状态 `SegmentedControl`（`活跃 / 已归档`）；移动端：单行全宽搜索框（视觉 36px、触控 >=44px）+ 横滑六档类型页签（无框文本 + `2px` 底部选中指示条 + `tabular-nums` 计数微标，热区 >=44px）+ 紧凑状态/作用域行（作用域用 `MobileBottomSheet` 单选而非桌面下拉） |
 | 卡片行（`MemoryCardList`） | 左侧 2px 语义色细条（个人类主色令牌、工作区类链接色令牌或中性令牌），上行：类型 `Chip`（`neutral`/`accent`）+ 标题（14/20 600，单行截断带原生 `title`，无标题时回退摘要前 40 字）+ 作用域徽标 + 更新时间（11px `tabular-nums`）；中行：摘要（13/20 次文本色，`line-clamp-2`）；下行：标签胶囊（12/16）+ 搜索态命中来源（`语义 + 关键词` / `关键词` / `触发线索`）。桌面行尾 28px `IconButton`（查看详情、编辑、归档/取消归档、遗忘）；移动端卡片底栏固定两枚独立按钮「详情」「编辑」（>=44px 热区，不与主体点击嵌套） |
 | 详情（`MemoryDetailContent`） | 顶部元信息（类型、作用域、状态：活跃 / 已归档 / 已被替代；非活跃时给浅提示条「这条记忆不会参与对话召回，仅供追溯」，若有后继卡给「查看替代它的新记忆」跳转）；标题与摘要（14/20 `--color-text-prose`）；触发线索（引导语「当遇到以下场景时命中」）与标签；证据原文完整展示并带「复制证据」按钮；补充正文用只读 `<pre className="whitespace-pre-wrap ...">` 纯文本呈现（不渲染外部图片，零 XSS 与外链泄露风险，字体取 `--font-sans` 13/20）；演化链 `lineage.supersedes` 与 `lineage.supersededBy` 可点击在弹窗内栈式切换并带「返回上一条」；技术元数据折叠区默认收起（`memoryId`、`uri` 一键复制、`relativePath`、`halfLifeDays`、置信度、创建与最近活跃时间） |

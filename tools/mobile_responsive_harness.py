@@ -135,7 +135,7 @@ HARNESS_BRIDGE_JS = r"""
   };
   const sampleMemories = [
     {
-      memoryId: '101', memoryKind: 'profile', scope: 'personal', state: 'strong',
+      memoryId: '101', memoryKind: 'profile', scope: 'personal', state: 'active',
       title: '移动端操作习惯', uri: 'memory:101', tags: ['触控'], createdAtMs: nowMs - 600000,
       evidence: '用户确认了触控热区要求', triggerCue: '设计手机按钮时', body: '小屏保持单列布局。',
       memorySummary: '移动端保持原生紧凑排布与透明 44px 触控热区',
@@ -147,7 +147,7 @@ HARNESS_BRIDGE_JS = r"""
       archivedAtMs: null,
     },
     {
-      memoryId: '102', memoryKind: 'knowledge', scope: 'workspace', state: 'strong',
+      memoryId: '102', memoryKind: 'knowledge', scope: 'workspace', state: 'active',
       title: '手势导航', namespaceRef: 'workspace:axon-code', uri: 'memory:102', tags: ['手势'],
       evidence: '窄屏导航验收结果', body: '不接管左侧系统返回。', createdAtMs: nowMs - 950000,
       memorySummary: '全面屏手势模式下避让左侧系统返回热区',
@@ -451,7 +451,7 @@ HARNESS_BRIDGE_JS = r"""
         case 'memory_update': {
           const prior = sampleMemories.find(r => r.memoryId === args.memoryId);
           const record = args.input.reviseInPlace && prior ? prior : {memoryId: String(Date.now()), scope: prior?.scope || 'personal'};
-          Object.assign(record, args.input, {memorySummary: args.input.summary, state: 'strong', updatedAtMs: Date.now()});
+          Object.assign(record, args.input, {memorySummary: args.input.summary, state: 'active', updatedAtMs: Date.now()});
           if (prior !== record) sampleMemories.unshift(record);
           if (prior && record !== prior) prior.archivedAtMs = Date.now();
           return { status: 'memory_written', records: [{...record, embeddingStatus: 'queued'}] };
@@ -466,6 +466,15 @@ HARNESS_BRIDGE_JS = r"""
           if (i >= 0) sampleMemories.splice(i, 1);
           return { status: 'ok', memoryId: args.memoryId };
         }
+        case 'memory_consolidate':
+          return {
+            status: 'memory_consolidated',
+            trashCleaned: 0,
+            autoArchived: 0,
+            sidecarsCompacted: 1,
+            embeddingsQueued: 0,
+            indexGeneration: 'gen-mock',
+          };
         case 'voice_config_read':
           return { frontModel: null, channels: [], models: [], protocols: ['volcengine-ark-multimodal', 'dashscope'], roles: ['asr', 'tts'] };
         case 'pricing_rules':

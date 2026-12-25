@@ -6,8 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-memmap2 = "0.9.12"
-bytemuck = { version = "1.25.2", features = ["derive", "min_const_generics"] }
+memmap2.workspace = true
+bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }
 
 [lib]
 path = "src/lib.rs"

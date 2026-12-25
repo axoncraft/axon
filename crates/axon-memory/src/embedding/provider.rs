@@ -297,10 +297,19 @@ fn embedding_provider_supported(protocol: &str) -> bool {
 fn request_body(input: &MemoryEmbeddingRequestInput) -> AxonResult<serde_json::Value> {
     match input.provider_protocol.as_str() {
         MEMORY_EMBEDDING_PROVIDER_OPENAI | MEMORY_EMBEDDING_PROVIDER_OPENAI_CHAT => {
-            Ok(serde_json::json!({
+            let mut body = serde_json::json!({
                 "model": input.model_id,
                 "input": input.input_text.trim(),
-            }))
+            });
+            if input.expected_dimension > 0
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert(
+                    "dimensions".to_owned(),
+                    serde_json::Value::from(input.expected_dimension),
+                );
+            }
+            Ok(body)
         }
         MEMORY_EMBEDDING_PROVIDER_DASHSCOPE => Ok(serde_json::json!({
             "model": input.model_id,

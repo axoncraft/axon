@@ -5,9 +5,9 @@ use axon_domain::{
 use axon_memory::MemoryCardRecord;
 
 use super::{
-    MEMORY_AUTONOMY_REASON_AUTONOMOUS_FORGET, MEMORY_AUTONOMY_REASON_FAILED_REPLAY,
-    MemoryAutonomyFeedbackInput, MemoryAutonomyFeedbackRuntime, SAMPLE_CONFIDENCE_FLOOR_BP,
-    SAMPLE_IMPORTANCE_FLOOR_BP, boost_record, downrank_record,
+    MEMORY_AUTONOMY_REASON_FAILED_REPLAY, MemoryAutonomyFeedbackInput,
+    MemoryAutonomyFeedbackRuntime, SAMPLE_CONFIDENCE_FLOOR_BP, SAMPLE_IMPORTANCE_FLOOR_BP,
+    boost_record, downrank_record,
 };
 
 fn record(
@@ -20,7 +20,7 @@ fn record(
         record: MemoryRecord {
             id: MemoryId(memory_id),
             candidate_id: MemoryCandidateId(memory_id),
-            state: MemoryState::Weak,
+            state: MemoryState::Active,
             content_ref: Some(content_ref.to_owned()),
             source_trace: source_origin.map(|origin| MemorySourceTrace {
                 origin,
@@ -29,7 +29,6 @@ fn record(
                 summary: format!("summary-{memory_id}"),
                 evidence_ref: Some(format!("evidence-{memory_id}")),
             }),
-            tombstone: None,
         },
         namespace_ref: Some("memory-scope:local".to_owned()),
         repo_ref: None,
@@ -114,7 +113,7 @@ fn archives_consecutive_low_value_records() {
         .expect("自治反馈应成功");
     assert_eq!(output.report.archived_records, 1);
     assert_eq!(output.records[0].archived_at_ms, Some(2_000));
-    assert_eq!(output.records[0].record.state, MemoryState::Weak);
+    assert_eq!(output.records[0].record.state, MemoryState::Active);
 }
 
 #[test]
@@ -134,11 +133,12 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
         })
         .expect("自治反馈应成功");
     assert_eq!(first.report.forgotten_records, 0, "单次失败不应直接遗忘");
-    assert_ne!(first.records[0].record.state, MemoryState::Tombstone);
+    assert_ne!(first.records[0].record.state, MemoryState::Archived);
     assert_eq!(first.records[0].fail_count, 1);
 
     let mut forgotten = first.report.forgotten_records;
     let mut archived = first.report.archived_records;
+    let mut forgotten_ids = first.forgotten_memory_ids.clone();
     let mut pending = first.records;
     let mut last = None;
     for step in 0..2_u64 {
@@ -155,6 +155,7 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
             .expect("自治反馈应成功");
         forgotten += next.report.forgotten_records;
         archived += next.report.archived_records;
+        forgotten_ids.extend(next.forgotten_memory_ids.iter().copied());
         pending = next.records.clone();
         last = Some(next);
     }
@@ -164,23 +165,10 @@ fn forgets_strong_negative_low_value_records_with_tombstone() {
         "连续强负反馈必须让记忆退出召回（遗忘 {forgotten} / 归档 {archived}）"
     );
     if forgotten > 0 {
-        assert_eq!(output.records[0].record.state, MemoryState::Tombstone);
-        assert_eq!(output.records[0].record.content_ref, None);
-        assert_eq!(
-            output.records[0]
-                .record
-                .tombstone
-                .as_ref()
-                .map(|item| item.blocked_ref.as_str()),
-            Some("mem:stale")
-        );
-        assert_eq!(
-            output.records[0]
-                .record
-                .tombstone
-                .as_ref()
-                .map(|item| item.reason.as_str()),
-            Some(MEMORY_AUTONOMY_REASON_AUTONOMOUS_FORGET)
+        assert_eq!(output.records[0].record.state, MemoryState::Archived);
+        assert!(
+            forgotten_ids.contains(&1),
+            "遗忘路径必须把记录 ID 加入 forgotten_memory_ids"
         );
     } else {
         assert!(

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axon_domain::{AxonError, AxonResult, MemoryState};
 use axon_memory::{
-    MemoryArchiveStatus, MemoryCardRecord, MemoryHybridQuery, MemoryOrchestrator,
+    MemoryArchiveStatus, MemoryCardRecord, MemoryHub, MemoryHybridQuery,
     MemoryRuntimeQualityReport, MemoryRuntimeQualityStore, MemoryVisibility, is_active_recallable,
 };
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ pub const MEMORY_QUALITY_GOLDEN_REASON_FAILED: &str = "memory golden set gate fa
 #[derive(Debug, Clone)]
 pub struct MemoryQualityEvaluationInput<'a> {
     /// Memory 编排器。
-    pub orchestrator: &'a MemoryOrchestrator,
+    pub orchestrator: &'a MemoryHub,
     /// 当前时间。
     pub now_ms: u64,
 }
@@ -467,7 +467,7 @@ fn is_polluted(record: &MemoryCardRecord) -> bool {
         || (record.archived_at_ms.is_none()
             && matches!(
                 record.record.state,
-                MemoryState::Quarantined | MemoryState::Tombstone
+                MemoryState::Archived | MemoryState::Superseded
             ))
 }
 
@@ -562,11 +562,7 @@ fn rate_basis_points(count: usize, total: usize) -> u16 {
 }
 
 /// 供外部按卡片库执行一次检索并映射为 golden 命中。
-pub fn search_golden_hits(
-    hub: &MemoryOrchestrator,
-    query: &str,
-    limit: usize,
-) -> Vec<MemoryGoldenHit> {
+pub fn search_golden_hits(hub: &MemoryHub, query: &str, limit: usize) -> Vec<MemoryGoldenHit> {
     hub.all_libraries_including_registered()
         .into_iter()
         .flat_map(|lib| {

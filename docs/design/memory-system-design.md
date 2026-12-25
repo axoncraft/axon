@@ -45,7 +45,7 @@
 
 - 首行必须顶格 `---`，首个顶格 `---` 闭合 frontmatter；frontmatter 上限 **64 KiB**，整文件上限 **512 KiB**，写入正文上限 **64,000 字符**。
 - frontmatter 字段：`card_id`（u64 十进制串）、`uri`、`title`、`summary`、`trigger_cue`、`kind`、`tags`、`archived`、`palace_anchor`、`depends_on`、`confidence_bp`、`importance_bp`、`supersedes`、`superseded_by`、`namespace_ref`、`workspace_root`、`user_ref`、`source_origin`、`source_session`、`created_at_ms`、`updated_at_ms`。
-- 正文：可选 `# 标题`、`summary`、`## 触发场景`、`## 证据`、`## 正文`；嵌入向量状态写入 HTML 注释 `<!-- embedding-status: ... -->`。
+- 正文：可选 `# 标题`、`summary`、`## 触发场景`、`## 证据`（兼容 `## Evidence`）、`## 补充正文`（兼容 `## 正文` / `## Body` 且保留自定义 `## ` 段落）；嵌入向量状态写入 HTML 注释 `<!-- embedding-status: ... -->`（运行期更新仅保留内存状态，不重写 `.md`）。
 - 类型与作用域：`profile` / `preference` 属 Personal；`experience` / `knowledge` / `procedure` 属 Workspace。
 - URI：个人卡 `mem://p/note-<后缀>`；工作区卡 `mem://w/<ns前8位>/note-<后缀>`。
 - **损坏容错**：外部编辑留下半截 frontmatter 时不覆盖上一版有效内存表，文件解析诊断进入 `CardDiagnostic`，`axon memory doctor` 可见。
@@ -86,7 +86,7 @@
 
 ### 4.2 生成与发布（`retrieval/sidecar_build.rs` + `sidecar_publish.rs`）
 
-1. 在 `.index/.staging-...` 生成全部 `.bin` 与 `manifest.json`。
+1. 在 `.index/staging-<id>` 生成全部 `.bin` 与 `manifest.json`（保留 `model_fingerprint`，同指纹且 `content_xxh3` 未变时继承上一代向量与统计）。
 2. 逐文件 `sync_all`，随后原子替换目标 `gen-<hash>` 目录并更新 `CURRENT`。
 3. 打开代际快照（`sidecar_snapshot_loader.rs`）时校验每个文件的长度与 `xxh3_64`、魔数、版本、偏移边界；任何一项不符即判定该代际损坏。
 4. `vectors_sq8.bin` 使用对称量化（`axon-memory-simd` 的 `quantize_sym_i8` / `topk_sq8_words`），`vectors_f16.bin` 保存半精度回退；向量距离内核按 CPU 分派 AVX2 / NEON / 标量。
@@ -125,7 +125,7 @@
 | 3 | 向量路：SQ8 / f16 向量点积 TopK（`axon-memory-simd` 自动分派） |
 | 4 | 融合打分：`fused_score = (text + vector + trig) * (0.7 + 0.3 * clamp(decay, 0.4, 1.0))`，同时刻时间衰减 |
 | 5 | CSR 图谱扩散：取 Top5 非 Overlay 命中作种子，沿 `depends_on` 等边扩 1~2 跳、最多补 8 个未入池目标（`edge_type=1` 的 Supersedes 边不扩散；`bonus = seed_score * 0.15 * weight_q8/255`；二跳种子衰减 0.75） |
-| 6 | 排序稳定化：`fused desc` → `updated_at_ms asc` → `card_id asc` |
+| 6 | 排序稳定化：`fused desc` → `updated_at_ms desc` → `card_id asc` |
 | 7 | 截断或 Token 背包：`max_tokens` 存在时取候选池前 200，先保底第一张放得下的 `palace_anchor` 卡，再按分数序贪心装箱（`retrieval/knapsack.rs`，L1 文本口径 `[kind] title\nsummary`，与 `l1_texts.bin` 同源），严格不超预算；否则按 `limit` 截断 |
 
 作用域过滤（`scope_matches_str`）：`memory-scope:local` 只放行 Personal；指定 namespace 时要求相等；可选 `user_ref` 通过 `user_ref_hash` 比对。检索输入还能按 `kinds`、`time_range` 收窄。
@@ -137,14 +137,14 @@
 
 ### 6.2 前缀稳定性
 
-`load_personal_memory_snapshot` / `personal_snapshot_lines`（`read/mod.rs`、`hub_search.rs`）按 `memory_kind` → `updated_at_ms DESC` → `card_id DESC` 输出确定性行序列，避免随机 ID 排序引起 Prompt Cache 抖动。实测遥测：缓存命中率 0.7186、前缀稳定率 1.0000、跨会话历史前缀重合率 0.9999。
+`load_personal_memory_snapshot` / `personal_snapshot_lines`（`read/mod.rs`、`hub_search.rs`）按 `(table_revision, palace_revision)` 内存缓存，活跃卡按 `memory_kind ASC` → `created_at_ms ASC` → `card_id ASC` 追加稳定排序，确保新增卡片不平移既有 Prompt Cache 前缀行。`StartupSnapshotFreeze`（上限 256，LRU）与 `StartupSnapshotCache`（上限 32，LRU）支撑多会话高并发高命中率。
 
 ## 7. 治理、反思与淘汰
 
-- **时间衰减**（`aging/decay.rs`）：`profile`/`preference` 半衰期约 365 天，`knowledge`/`procedure` 约 180 天，`experience` 约 60 天；`palace_anchor` 衰减更温和并在 Token 背包中保底。
-- **活跃度 WAL**（`storage/stats_wal.rs`）：命中/引用/成功/失败事件只追加到 `.index/stats-wal.jsonl`，不反复改写卡文件；`CURRENT` 的 `wal_offset` 记录 `stats.bin` 已合并水位，`merge_card_stats` 把基线与增量合成 `CardLiveStats`。
-- **整理与清理**（`axon memory consolidate`）：清理超过 30 天的 `.trash/` 文件，并对极低活性卡执行 `should_archive` 自动归档（可恢复）。
-- **反思写入链路**：`run_post_run_reflection` → `run_reflection_apply.rs` → `AgentMemoryWriteRuntime` → `memory_tool_write.rs` 的 `init_memory_orchestrator()` → `MemoryHub.write_card_for_scope(...)`；候选带证据验证与配额准入，`MemoryAction::Archive` 走 `archive_card`。`memory_autonomy.rs` 的自主治理同样经 `axon_memory` 新库完成。
+- **时间衰减**（`aging/decay.rs`）：`profile`/`preference` 半衰期约 365 天，`knowledge`/`procedure` 约 180 天，`experience` 约 60 天；普通卡温和下限 0.50，`palace_anchor` 锚点卡下限 0.85 且永不自动归档。
+- **活跃度 WAL**（`storage/stats_wal.rs`）：命中/引用/成功/失败事件只追加到 `.index/stats-wal.jsonl`，不反复改写卡文件；读路径经 `ArcSwap` 无锁读取，写路径持有跨进程 `stats-wal` 文件锁并同步真实 EOF；压实提交顺序固定为先原子切换 `CURRENT` 指向 `gen-<id> <consumed_wal>`，再裁剪已合并前缀并把 `CURRENT` 水位归零。
+- **整理与清理**（`axon memory consolidate` / `POST /api/v1/memory/consolidate`）：清理超过 30 天的 `.trash/` 文件，并对极低活性卡执行 `should_archive` 自动归档（可恢复），同时强制压实侧车并回补待生成向量。Daemon 启动时同步注册已知工作区并回补待生成向量，之后每 6 小时自动执行一次非阻塞维护。
+- **反思写入链路**：`run_post_run_reflection` → `run_reflection_apply.rs` → `AgentMemoryWriteRuntime` → `memory_tool_write.rs` 的 `MemoryHub::shared_for_config(...)` → `MemoryHub.write_card_for_scope(...)`；候选带证据验证与配额准入，`MemoryAction::Archive` 走 `archive_card`。`memory_autonomy.rs` 的自主治理同样经 `axon_memory` 新库完成。
 - **质量观测**：每轮追加 `data/memory-quality/observations.jsonl`（`storage/quality_log.rs`，字段含 `cacheReadInputTokens`、`reflectionAttempts`、`reflectionYields` 等），`axon memory quality` 聚合评估。
 - **工具契约**：`builtin.memory_search`（召回）、`builtin.memory_write`（写入）、`builtin.memory_read`（L2 全文）经 `memory_tool_dispatcher.rs` 进入同一新库实现；参数契约见 [内置工具契约](../tool-schema.md)。
 
@@ -165,7 +165,7 @@
 旧引擎文件 **不再读写**：`~/.axon/data/memory/` 下的 `memory.db`、`memory.db-wal`、`memory.db-shm`、`hnsw.idx`、`tantivy/`，以及可选的 `raw_memories.md`、`turn_summaries/`、`rollout_summaries/`、`extensions/`。
 
 - 升级**不会自动迁移**旧库内容，也不会自动删除这些文件；确认新版正常后由用户自行清理（见 [记忆管理系统 §8](../memory-management.md)）。
-- 代码层已零引用（非测试源码无旧表名与旧路径拼接）；`rusqlite` 仅保留在 `registry_catalog.rs` 对 `data/control.sqlite3` 的只读发现，以及其它运行态模块各自的库。
+- 代码层已零引用（非测试源码无旧表名与旧路径拼接）；`axon-memory` 已完全移除 `rusqlite` 依赖，工作区发现通过 `workspaces.json` 与宿主调用 `register_workspace_roots` 完成。
 - 新版保留并使用：`data/memory-quality/`（质量观测）与 `data/memory-metrics/`（检索采样），清理旧目录时不得误删。
 
 ## 10. 性能与验收基线

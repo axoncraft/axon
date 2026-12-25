@@ -2,17 +2,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use axon_domain::AxonResult;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-
-use crate::card::types::CardDiagnostic;
-
-use super::super::card::codec::read_card_file;
-use super::super::card::types::MemoryCard;
-use super::fs_atomic::is_visible_card_path;
 
 const DEBOUNCE_MS: u64 = 250;
 
@@ -20,12 +14,13 @@ const DEBOUNCE_MS: u64 = 250;
 #[derive(Default)]
 struct DebounceState {
     dirty_dirs: HashMap<PathBuf, Instant>,
+    palace_dirty: bool,
 }
 
-/// 单库外改同步器：监听 `cards/` 目录，防抖 250ms 后重读 dirty 子目录，把结果交给回调。
+/// 单库外改同步器：监听 `cards/` 与 `palace/` 目录，Condvar 事件驱动防抖 250ms（空闲 0 唤醒）。
 pub struct ExternalCardWatcher {
     _watcher: RecommendedWatcher,
-    state: Arc<Mutex<DebounceState>>,
+    state: Arc<(Mutex<DebounceState>, Condvar)>,
 }
 
 impl std::fmt::Debug for ExternalCardWatcher {
@@ -36,23 +31,20 @@ impl std::fmt::Debug for ExternalCardWatcher {
 }
 
 impl ExternalCardWatcher {
-    /// 启动监听并注册防抖回调（回调收到本库重读后的变更卡片/移除路径列表）。
-    pub fn start<F>(library_root: &Path, apply_changes: F) -> AxonResult<Self>
+    /// 启动监听并注册防抖回调（参数 `palace_dirty` 表示 `palace/` 目录发生变更）。
+    pub fn start<F>(library_root: &Path, on_dirty: F) -> AxonResult<Self>
     where
-        F: Fn(
-                Vec<(PathBuf, MemoryCard, crate::card::types::CardEmbeddingStatus)>,
-                Vec<PathBuf>,
-                Vec<CardDiagnostic>,
-            ) + Send
-            + 'static,
+        F: Fn(bool) + Send + 'static,
     {
         let cards_root = library_root.join("cards");
+        let palace_root = library_root.join("palace");
         std::fs::create_dir_all(&cards_root).map_err(|error| {
             axon_domain::AxonError::memory_persistence(format!("create cards dir: {error}"))
         })?;
 
         let cards_root_for_event = cards_root.clone();
-        let dirty_for_event = Arc::new(Mutex::new(DebounceState::default()));
+        let palace_root_for_event = palace_root.clone();
+        let dirty_for_event = Arc::new((Mutex::new(DebounceState::default()), Condvar::new()));
         let dirty_clone = Arc::clone(&dirty_for_event);
 
         let mut watcher = RecommendedWatcher::new(
@@ -67,18 +59,28 @@ impl ExternalCardWatcher {
                 ) {
                     return;
                 }
-                if let Ok(mut guard) = dirty_clone.lock() {
+                let (lock, cvar) = &*dirty_clone;
+                let mut touched = false;
+                if let Ok(mut guard) = lock.lock() {
                     let now = Instant::now();
                     for path in &event.paths {
                         if !path.extension().is_some_and(|ext| ext == "md")
                             && path != &cards_root_for_event
+                            && path != &palace_root_for_event
                         {
                             continue;
                         }
+                        if path.starts_with(&palace_root_for_event) {
+                            guard.palace_dirty = true;
+                        }
                         if let Some(parent) = path.parent() {
                             guard.dirty_dirs.insert(parent.to_path_buf(), now);
+                            touched = true;
                         }
                     }
+                }
+                if touched {
+                    cvar.notify_one();
                 }
             },
             notify::Config::default(),
@@ -92,16 +94,19 @@ impl ExternalCardWatcher {
             .map_err(|error| {
                 axon_domain::AxonError::memory_persistence(format!("notify watch failed: {error}"))
             })?;
+        if palace_root.is_dir() {
+            let _ = watcher.watch(&palace_root, RecursiveMode::Recursive);
+        }
 
         let library_root_buf = library_root.to_path_buf();
         let state_for_worker = Arc::clone(&dirty_for_event);
-        let weak_state = Arc::downgrade(&state_for_worker) as Weak<Mutex<DebounceState>>;
+        let weak_state = Arc::downgrade(&state_for_worker);
         let root_for_worker = library_root_buf.clone();
 
         std::thread::Builder::new()
             .name(format!("mem-watch-{}", short_root_label(library_root)))
             .spawn(move || {
-                debounce_loop(&weak_state, &root_for_worker, apply_changes);
+                debounce_loop(&weak_state, &root_for_worker, on_dirty);
             })
             .map_err(|error| {
                 axon_domain::AxonError::memory_persistence(format!(
@@ -118,31 +123,57 @@ impl ExternalCardWatcher {
     /// 当前待处理 dirty 目录数（监控指标用）。
     #[must_use]
     pub fn pending_dirty_dirs(&self) -> usize {
-        self.state.lock().map_or(0, |s| s.dirty_dirs.len())
+        self.state.0.lock().map_or(0, |s| s.dirty_dirs.len())
     }
 }
 
-fn debounce_loop<F>(weak_state: &Weak<Mutex<DebounceState>>, library_root: &Path, apply_changes: F)
-where
-    F: Fn(
-        Vec<(PathBuf, MemoryCard, crate::card::types::CardEmbeddingStatus)>,
-        Vec<PathBuf>,
-        Vec<CardDiagnostic>,
-    ),
+impl Drop for ExternalCardWatcher {
+    fn drop(&mut self) {
+        self.state.1.notify_all();
+    }
+}
+
+fn debounce_loop<F>(
+    weak_state: &Weak<(Mutex<DebounceState>, Condvar)>,
+    _library_root: &Path,
+    on_dirty: F,
+) where
+    F: Fn(bool),
 {
     loop {
-        std::thread::sleep(Duration::from_millis(80));
         let Some(state) = weak_state.upgrade() else {
             break;
         };
-        // 若 ExternalCardWatcher 被 drop（state 强引用归零后 weak 升级失败），线程自动退出；
-        // 但这里持有的是 dirty_for_event 的 Weak，由 watcher 内部 Arc 保活。额外检测 watcher 存活靠 Weak 升级：
-        // 当 watcher drop 时 Arc 引用计数归零，循环退出。
-        let now = Instant::now();
-        let due_dirs: Vec<PathBuf> = {
-            let Ok(mut guard) = state.lock() else {
+        let (due_count, palace_dirty) = {
+            let (lock, cvar) = &*state;
+            let Ok(mut guard) = lock.lock() else {
                 continue;
             };
+            while guard.dirty_dirs.is_empty() {
+                if weak_state.strong_count() == 1 {
+                    return;
+                }
+                guard = match cvar.wait_timeout(guard, Duration::from_millis(500)) {
+                    Ok((g, _)) => g,
+                    Err(p) => p.into_inner().0,
+                };
+            }
+            let now = Instant::now();
+            let earliest_wait = guard
+                .dirty_dirs
+                .values()
+                .map(|ts| {
+                    Duration::from_millis(DEBOUNCE_MS).saturating_sub(now.duration_since(*ts))
+                })
+                .min()
+                .unwrap_or(Duration::ZERO);
+            if !earliest_wait.is_zero() {
+                guard = match cvar.wait_timeout(guard, earliest_wait) {
+                    Ok((g, _)) => g,
+                    Err(p) => p.into_inner().0,
+                };
+            }
+            let now = Instant::now();
             let ready: Vec<PathBuf> = guard
                 .dirty_dirs
                 .iter()
@@ -152,50 +183,18 @@ where
             for dir in &ready {
                 guard.dirty_dirs.remove(dir);
             }
-            ready
+            let p_dirty = if !ready.is_empty() && guard.palace_dirty {
+                guard.palace_dirty = false;
+                true
+            } else {
+                false
+            };
+            (ready.len(), p_dirty)
         };
-        if due_dirs.is_empty() {
-            drop(state);
-            continue;
-        }
         drop(state);
-
-        let mut upserts = Vec::new();
-        let removed: Vec<std::path::PathBuf> = Vec::new();
-        let mut diagnostics = Vec::new();
-        for dir in &due_dirs {
-            if !dir.starts_with(library_root.join("cards")) {
-                continue;
-            }
-            // 对本目录下所有 .md 重新解析；解析失败的文件保留内存中旧版（不放进 removed），仅上报 diagnostic。
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if !is_visible_card_path(&path) {
-                        continue;
-                    }
-                    match read_card_file(&path, library_root) {
-                        Ok((card, status)) => upserts.push((path, card, status)),
-                        Err(error) => diagnostics.push(CardDiagnostic {
-                            relative_path: path
-                                .strip_prefix(library_root)
-                                .unwrap_or(&path)
-                                .to_string_lossy()
-                                .replace('\\', "/"),
-                            message: error.to_string(),
-                        }),
-                    }
-                }
-            }
+        if due_count > 0 || palace_dirty {
+            on_dirty(palace_dirty);
         }
-        if !upserts.is_empty()
-            || !removed.is_empty()
-            || !diagnostics.is_empty()
-            || !due_dirs.is_empty()
-        {
-            apply_changes(upserts, Vec::new(), diagnostics);
-        }
-        let _ = removed;
     }
 }
 

@@ -26,8 +26,11 @@ use crate::storage::fs_atomic::is_visible_card_path;
 
 /// 显式非 force `refresh_from_disk(false)` 调用的最小同步间隔。
 const REFRESH_MIN_INTERVAL_MS: u64 = 200;
-/// 后台周期扫描间隔（配合 notify 250ms 防抖，外改可见性稳定在 1 秒内）。
-const BACKGROUND_SYNC_TICK_MS: u64 = 200;
+/// 后台周期扫描间隔（watcher 正常工作时 3s 兜底，未启动时 500ms 兜底）。
+const BACKGROUND_SYNC_TICK_WATCHED_MS: u64 = 3_000;
+const BACKGROUND_SYNC_TICK_FALLBACK_MS: u64 = 500;
+/// 写后空闲多久触发一次后台侧车压实（毫秒）。
+const IDLE_COMPACT_AFTER_MS: u64 = 30_000;
 /// 热路径探测 `.index/CURRENT` 外部删除/替换的最小间隔（纯内存节流，仅到期时一次元数据调用）。
 const SIDECAR_PROBE_INTERVAL_MS: u64 = 2_000;
 
@@ -146,11 +149,35 @@ pub(crate) fn spawn_background_sync(runtime: &Arc<LibraryRuntime>) {
         .name("mem-bg-sync".to_owned())
         .spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_millis(BACKGROUND_SYNC_TICK_MS));
                 let Some(rt) = weak.upgrade() else {
                     break;
                 };
-                let _ = rt.sync_with_disk(true);
+                let wait_ms = if rt.has_watcher.load(Ordering::Acquire) {
+                    BACKGROUND_SYNC_TICK_WATCHED_MS
+                } else {
+                    BACKGROUND_SYNC_TICK_FALLBACK_MS
+                };
+                let (lock, cvar) = &rt.sync_wake;
+                let _woken = if let Ok(mut pending) = lock.lock() {
+                    if !*pending {
+                        let res = cvar.wait_timeout(pending, Duration::from_millis(wait_ms));
+                        pending = match res {
+                            Ok((g, _)) => g,
+                            Err(p) => p.into_inner().0,
+                        };
+                    }
+                    let was = *pending;
+                    *pending = false;
+                    was
+                } else {
+                    false
+                };
+                // 普通唤醒严格遵守 REFRESH_MIN_INTERVAL_MS 节流，防止查询风暴触发全盘重扫。
+                let _ = rt.sync_with_disk(false);
+                let last_write = rt.last_write_ms.load(Ordering::Acquire);
+                if last_write > 0 && now_ms().saturating_sub(last_write) >= IDLE_COMPACT_AFTER_MS {
+                    rt.maybe_spawn_background_compact(1);
+                }
                 drop(rt);
             }
         });
@@ -167,29 +194,18 @@ impl LibraryRuntime {
         }
     }
 
-    /// 非阻塞地投递一次后台磁盘刷新任务（若已有刷新在途则跳过，绝不堆积）。
+    /// 非阻塞唤醒后台 `mem-bg-sync` 线程（0 次 `thread::spawn`）。
     pub(crate) fn schedule_disk_refresh(&self) {
-        if self
-            .refresh_in_progress
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .is_err()
-        {
-            return;
+        let (lock, cvar) = &self.sync_wake;
+        if let Ok(mut pending) = lock.lock() {
+            *pending = true;
+            cvar.notify_one();
         }
-        let Some(weak) = self.self_weak.get().cloned() else {
-            self.refresh_in_progress.store(false, Ordering::Release);
-            return;
-        };
-        std::thread::spawn(move || {
-            if let Some(rt) = weak.upgrade() {
-                let _ = rt.sync_with_disk(false);
-            }
-        });
     }
 
-    /// 管理面显式查询（列表/详情/统计/导出）前的同步磁盘对齐：只读 diff，不抢写锁、不重建索引。
+    /// 管理面显式查询前的轻量同步对齐（200ms 节流，避免多会话并发放大目录扫描）。
     pub(crate) fn refresh_sync_for_admin(&self) {
-        let _ = self.sync_with_disk(true);
+        let _ = self.sync_with_disk(false);
         self.ensure_sidecar_fresh_for_search();
     }
 
@@ -231,11 +247,28 @@ impl LibraryRuntime {
     }
 
     pub(crate) fn schedule_sidecar_check(&self) {
+        if self
+            .sidecar_check_inflight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         let Some(weak) = self.self_weak.get().cloned() else {
+            self.sidecar_check_inflight.store(false, Ordering::Release);
             return;
         };
         std::thread::spawn(move || {
             if let Some(rt) = weak.upgrade() {
+                struct InflightGuard(Arc<LibraryRuntime>);
+                impl Drop for InflightGuard {
+                    fn drop(&mut self) {
+                        self.0
+                            .sidecar_check_inflight
+                            .store(false, Ordering::Release);
+                    }
+                }
+                let _guard = InflightGuard(Arc::clone(&rt));
                 let _ = rt.sync_sidecar_from_disk_or_compact();
             }
         });

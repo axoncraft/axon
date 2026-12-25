@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use axon_domain::{AxonError, AxonResult, MemorySourceOrigin, MemoryState, MemoryTombstone};
+use axon_domain::{AxonError, AxonResult, MemorySourceOrigin, MemoryState};
 use serde::Serialize;
 
 use axon_memory::MemoryCardRecord;
@@ -84,8 +84,10 @@ pub struct MemoryAutonomyFeedbackReport {
 /// AI 自治反馈输出。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryAutonomyFeedbackOutput {
-    /// 写回后的 SQLite 权威记录视图。
+    /// 写回后的卡片记录视图。
     pub records: Vec<MemoryCardRecord>,
+    /// 本轮触发自治遗忘的卡片 ID 列表（由外层移入 `.trash/`）。
+    pub forgotten_memory_ids: Vec<u64>,
     /// 可暴露给 run JSON 的 ref-only 报告。
     pub report: MemoryAutonomyFeedbackReport,
 }
@@ -108,6 +110,7 @@ impl MemoryAutonomyFeedbackRuntime {
         let downrank_refs = ref_set(input.downrank_hit_refs);
         let scope_mismatch_refs = ref_set(input.scope_mismatch_hit_refs);
         let mut records = input.records;
+        let mut forgotten_memory_ids = Vec::new();
         let mut report = MemoryAutonomyFeedbackReport {
             scanned_records: records.len(),
             adopted_hit_count: adopted_refs.len(),
@@ -157,9 +160,11 @@ impl MemoryAutonomyFeedbackRuntime {
                         .saturating_add(1);
                 }
                 if should_forget(record, strong) {
-                    tombstone_record(record, &content_ref, now_ms);
+                    forget_record(record, now_ms);
+                    forgotten_memory_ids.push(record.record.id.0);
                     report.forgotten_records = report.forgotten_records.saturating_add(1);
                 } else if should_archive_after_downrank(record, now_ms) {
+                    record.record.state = MemoryState::Archived;
                     record.archived_at_ms = Some(now_ms);
                     report.archived_records = report.archived_records.saturating_add(1);
                 }
@@ -177,7 +182,11 @@ impl MemoryAutonomyFeedbackRuntime {
                 .then(left.reason.cmp(right.reason))
         });
         report.correction_events.dedup();
-        Ok(MemoryAutonomyFeedbackOutput { records, report })
+        Ok(MemoryAutonomyFeedbackOutput {
+            records,
+            forgotten_memory_ids,
+            report,
+        })
     }
 }
 
@@ -224,7 +233,7 @@ fn boost_record(record: &mut MemoryCardRecord, now_ms: u64) {
         && record.confidence_basis_points >= 8_000
         && record.importance_basis_points >= 7_000
     {
-        record.record.state = MemoryState::Strong;
+        record.record.state = MemoryState::Active;
     }
 }
 
@@ -232,9 +241,6 @@ fn downrank_record(record: &mut MemoryCardRecord, now_ms: u64) {
     record.fail_count = record.fail_count.saturating_add(1);
     apply_sample_weighted_scores(record);
     record.updated_at_ms = now_ms;
-    if record.record.state == MemoryState::Strong && record.confidence_basis_points < 5_000 {
-        record.record.state = MemoryState::Weak;
-    }
 }
 
 /// 平滑成功率映射到目标区间：先验把冷启动拉向中性，样本越多越贴近真实成功率。
@@ -308,14 +314,10 @@ fn governance_score_basis_points(record: &MemoryCardRecord) -> u16 {
     .unwrap_or(u16::MAX)
 }
 
-fn tombstone_record(record: &mut MemoryCardRecord, blocked_ref: &str, now_ms: u64) {
-    record.record.state = MemoryState::Tombstone;
+fn forget_record(record: &mut MemoryCardRecord, now_ms: u64) {
+    record.record.state = MemoryState::Archived;
     record.archived_at_ms = Some(now_ms);
     record.record.content_ref = None;
-    record.record.tombstone = Some(MemoryTombstone {
-        blocked_ref: blocked_ref.to_owned(),
-        reason: MEMORY_AUTONOMY_REASON_AUTONOMOUS_FORGET.to_owned(),
-    });
     record.updated_at_ms = now_ms;
 }
 

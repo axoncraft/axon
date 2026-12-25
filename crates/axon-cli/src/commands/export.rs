@@ -345,10 +345,9 @@ fn now_ms() -> u64 {
 
 const fn memory_state_code(state: MemoryState) -> &'static str {
     match state {
-        MemoryState::Weak => "weak",
-        MemoryState::Strong => "strong",
-        MemoryState::Quarantined => "quarantined",
-        MemoryState::Tombstone => "tombstone",
+        MemoryState::Active => "active",
+        MemoryState::Archived => "archived",
+        MemoryState::Superseded => "superseded",
     }
 }
 

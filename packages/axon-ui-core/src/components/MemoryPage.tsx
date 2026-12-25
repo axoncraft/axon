@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, PlusIcon, RefreshIcon } from '../icons';
+import { AlertCircleIcon, CheckIcon, DatabaseIcon, PlusIcon, RefreshIcon } from '../icons';
 import * as ipc from '../ipc';
 import type {
   MemoryCursor, MemoryDetail, MemoryRecord, MemoryScopeOption, MemoryStatsResult, MemoryWriteReceipt,
@@ -10,7 +10,7 @@ import { MemoryToolbar, type MemoryScopeRenderProps } from './memory/MemoryToolb
 import type { MemoryDetailRenderProps } from './memory/MemoryDetailContent';
 import { MemoryConfirmation, MemoryDetailDialog, type Confirmation } from './memory/MemoryDetailDialog';
 import {
-  actionNotices, countKinds, memoryError, writeNotice,
+  actionNotices, consolidateNotice, countKinds, memoryError, writeNotice,
   type KindFilter, type MemoryAction, type RegisterBack, type StatusFilter,
 } from './memory/memoryModel';
 import { Button, IconButton } from './ui/controls';
@@ -69,6 +69,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({
   const [editId, setEditId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const memoryId = trail.at(-1);
 
@@ -231,6 +232,20 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({
     onClose: () => { if (!busy) closeDetail(); },
     onEdit: setEditing, onAction: requestAction,
   } : null;
+  const handleConsolidate = async () => {
+    if (!connected || consolidating || busy) return;
+    setConsolidating(true);
+    setActionError(null);
+    try {
+      const result = await ipc.memoryConsolidate();
+      setNotice(consolidateNotice(result));
+      reload();
+    } catch (error) {
+      setActionError(`整理索引失败：${memoryError(error)}`);
+    } finally {
+      setConsolidating(false);
+    }
+  };
   const create = () => setEditing(null);
   const content = connected ? (
     <>
@@ -260,6 +275,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({
   if (embedded) return <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-clip px-3 pt-2">{content}</div>;
   return (
     <PageShell title="记忆管理" fill wide actions={<>
+      <Button variant="outline" size="sm" onClick={() => void handleConsolidate()} disabled={!connected || consolidating || busy}>
+        <DatabaseIcon size={14} />{consolidating ? '整理中…' : '立即整理索引'}
+      </Button>
       <IconButton label="刷新" onClick={reload} disabled={!connected || loading}><RefreshIcon size={14} /></IconButton>
       <Button variant="primary" size="sm" onClick={create} disabled={!connected}><PlusIcon size={14} />新增记忆</Button>
     </>}>{content}</PageShell>

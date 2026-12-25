@@ -39,6 +39,8 @@ fn draft(kind: MemoryKind, summary: String, tags: Vec<String>, anchor: bool) -> 
         source_session: Some("prop-test".to_owned()),
         palace_anchor: anchor,
         depends_on: Vec::new(),
+        derived_from: Vec::new(),
+        caused_by: Vec::new(),
     }
 }
 

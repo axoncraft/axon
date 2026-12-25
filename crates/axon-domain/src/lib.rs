@@ -40,6 +40,8 @@ mod ledger_id;
 mod mcp;
 #[path = "model/memory.rs"]
 mod memory;
+#[path = "model/memory_citation.rs"]
+mod memory_citation;
 #[cfg(test)]
 #[path = "model/memory_tests.rs"]
 mod memory_tests;
@@ -139,12 +141,14 @@ pub use interaction::{
 pub use ledger_id::{DecisionId, ExecutionId, GoalId, LedgerEventId, ResultId};
 pub use mcp::{MCP_CONFIG_FILE, McpServerDefinition};
 pub use memory::{
-    MEMORY_DEFAULT_TOMBSTONE_REASON, MEMORY_STRONG_MIN_CONFIDENCE_BASIS_POINTS,
-    MEMORY_WEAK_MIN_CONFIDENCE_BASIS_POINTS, MemoryAdmissionDecision, MemoryAdmissionGate,
+    MEMORY_STRONG_MIN_CONFIDENCE_BASIS_POINTS, MemoryAdmissionDecision, MemoryAdmissionGate,
     MemoryAdmissionPolicy, MemoryAdmissionReason, MemoryCandidate, MemoryCandidateKind, MemoryKind,
-    MemoryRecallDecision, MemoryRecallGate, MemoryRecallPath, MemoryRecord, MemoryRetentionPolicy,
-    MemorySensitivity, MemorySourceOrigin, MemorySourceTrace, MemoryState, MemoryTombstone,
-    MemoryVerification, MemoryWriteDecision,
+    MemoryRecord, MemoryRetentionPolicy, MemorySensitivity, MemorySourceOrigin, MemorySourceTrace,
+    MemoryState, MemoryVerification, MemoryWriteDecision,
+};
+pub use memory_citation::{
+    MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
+    MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
 };
 pub use model::{
     CostClass, DEFAULT_VISION_MAX_BYTES_PER_IMAGE, DEFAULT_VISION_MAX_TOTAL_BYTES, ModelProfile,

@@ -35,7 +35,15 @@ pub(crate) fn startup_snapshot_fingerprint(config_path: &Path, cwd: &Path) -> St
             &axon_root.join(WORKSPACE_INSTRUCTIONS_FILE_NAME),
         ));
         parts.push(file_fingerprint(&axon_root.join(MCP_CONFIG_FILE_NAME)));
-        parts.push(directory_fingerprint(&memory_data_dir(&axon_root)));
+        let mem_root = memory_data_dir(&axon_root);
+        // 仅追踪会进入 PersonalMemorySnapshot 的三处目录，避免压实/WAL/非 Personal 卡片抖动指纹。
+        parts.push(directory_fingerprint_md_only(&mem_root.join("palace")));
+        parts.push(directory_fingerprint_md_only(
+            &mem_root.join("cards").join("profile"),
+        ));
+        parts.push(directory_fingerprint_md_only(
+            &mem_root.join("cards").join("preference"),
+        ));
     }
     if let Ok(user_home) = axon_config::user_home_dir() {
         parts.push(directory_fingerprint(&skills_dir(&user_home.join(".axon"))));
@@ -85,6 +93,37 @@ fn file_fingerprint(path: &Path) -> String {
         ),
         Err(_) => "absent".to_owned(),
     }
+}
+
+/// 目录指纹（仅统计可见 `.md` 文件，忽略临时文件、`.index`、`.trash`、`.lock`）。
+fn directory_fingerprint_md_only(root: &Path) -> String {
+    let mut entries: u64 = 0;
+    let mut newest_nanos: u128 = 0;
+    let mut total_bytes: u64 = 0;
+    let Ok(read_dir) = fs::read_dir(root) else {
+        return "absent".to_owned();
+    };
+    for entry in read_dir.flatten() {
+        if entries as usize >= FINGERPRINT_MAX_ENTRIES {
+            break;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || !name_str.ends_with(".md") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        entries = entries.saturating_add(1);
+        newest_nanos = newest_nanos.max(modified_nanos(&metadata));
+        total_bytes = total_bytes.saturating_add(metadata.len());
+    }
+    format!("{entries}:{newest_nanos}:{total_bytes}")
 }
 
 /// 目录指纹：条目数、最新修改时间与累计字节数，不区分具体条目。

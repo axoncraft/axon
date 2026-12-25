@@ -10,10 +10,9 @@ use axon_config::AxonConfig;
 use axon_crypto::sha256_tagged_ref;
 use axon_memory::{
     MEMORY_GLOBAL_NAMESPACE_REF, MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_GENERATED,
-    MemoryCardRecord, MemoryHybridHit, MemoryHybridScope, MemoryRetrievalMode, MemoryTurnContext,
-    MemoryTurnHit, PreparedMemoryQuery, hybrid_query_memory_with_embedding,
-    init_memory_orchestrator, injected_usage_events, memory_query_embedding_with_images,
-    recalled_usage_events, record_read_usage_async,
+    MemoryCardRecord, MemoryHub, MemoryHybridHit, MemoryHybridScope, MemoryRetrievalMode,
+    MemoryTurnContext, MemoryTurnHit, PreparedMemoryQuery, hybrid_query_memory_with_embedding,
+    memory_query_embedding_with_images, recalled_usage_events, record_read_usage_async,
 };
 use axon_session::{WorkspaceSnapshot, WorkspaceSnapshotFieldState};
 use serde::Serialize;
@@ -29,7 +28,9 @@ const MEMORY_RECALL_STATUS_TEXT_FALLBACK: &str = "text_fallback";
 const MEMORY_RECALL_STATUS_CORE_FALLBACK: &str = "core_fallback";
 const MEMORY_RECALL_STATUS_SKIPPED: &str = "skipped";
 /// 单次自动召回最多注入的 Memory 条目数；后续仍受 Context Token Budget 约束。
-const MEMORY_HIT_LIMIT: usize = 32;
+const MEMORY_HIT_LIMIT: usize = 8;
+/// 单次自动召回的 L1 摘要 Token 预算上限，避免未缓存尾部膨胀。
+const AUTO_RECALL_MAX_TOKENS: usize = 800;
 /// `axon run` 的 Memory recall 准备结果。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedMemoryRecall {
@@ -101,7 +102,7 @@ pub(super) fn prepare_memory_recall_for_run(
     performance: Option<&dyn TurnPerformanceRecorder>,
 ) -> PreparedMemoryRecall {
     let recall_started = std::time::Instant::now();
-    let Ok(orchestrator) = init_memory_orchestrator(config_path, config) else {
+    let Ok(orchestrator) = MemoryHub::shared_for_config(config_path, config) else {
         // 不可用也要留一行：否则「这条链路从来没跑过」与「跑了但没命中」无法区分。
         crate::runtime_memory_metrics::record_recall(
             config_path,
@@ -126,12 +127,10 @@ pub(super) fn prepare_memory_recall_for_run(
     let image_refs = first_attachment_image_ref(attached_files)
         .into_iter()
         .collect::<Vec<_>>();
-    let query_embedding = memory_query_embedding_with_images(
-        config,
-        prompt,
-        &image_refs,
-        provider_stream_idle_timeout(command.timeout),
-    );
+    let embed_timeout =
+        std::time::Duration::from_millis(1_500).min(provider_stream_idle_timeout(command.timeout));
+    let query_embedding =
+        memory_query_embedding_with_images(config, prompt, &image_refs, embed_timeout);
     if let Some(performance) = performance {
         performance.record(TurnPerformanceStage::MemoryEmbeddingReady);
     }
@@ -183,13 +182,15 @@ pub(super) fn prepare_memory_recall_for_run(
     };
     let embedding_status = global_query.embedding_status;
     let reason = global_query.reason.or(workspace_query.reason);
-    let hits = merge_scoped_hits(global_query.hits, workspace_query.hits);
+    let hits = axon_memory::retrieval::pack_scored_hits_by_token_budget(
+        merge_scoped_hits(global_query.hits, workspace_query.hits),
+        AUTO_RECALL_MAX_TOKENS,
+    );
     let scoped_records = hits
         .iter()
         .map(|hit| hit.record.clone())
         .collect::<Vec<_>>();
-    let mut usage_events = recalled_usage_events(&hits, recall_now_ms);
-    usage_events.extend(injected_usage_events(&hits, recall_now_ms));
+    let usage_events = recalled_usage_events(&hits, recall_now_ms);
     let _ = record_read_usage_async(orchestrator.clone(), usage_events);
     let status = memory_recall_status(orchestrator.retrieval_mode(), embedding_status);
     let event = recall_event(
@@ -363,9 +364,13 @@ fn persisted_by_id(records: &[MemoryCardRecord]) -> BTreeMap<u64, &MemoryCardRec
 }
 
 fn scope_match(scope: &RunMemoryScopeEvent, record: &MemoryCardRecord) -> &'static str {
-    if record.user_ref.is_none()
-        && record.namespace_ref.as_deref() == Some(MEMORY_GLOBAL_NAMESPACE_REF)
-    {
+    let is_personal = record.scope == "personal"
+        || axon_memory::is_personal_kind(record.memory_kind)
+        || record
+            .namespace_ref
+            .as_deref()
+            .is_some_and(|ns| ns == MEMORY_GLOBAL_NAMESPACE_REF || ns.starts_with("personal:"));
+    if is_personal {
         "global"
     } else if record.repo_ref.as_ref() == scope.repo.as_ref() && scope.repo.is_some() {
         "same_repo"
@@ -538,6 +543,41 @@ mod tests {
         let scope = memory_scope(&config_path, root.path(), Some(&snapshot));
 
         assert_eq!(scope.repo, Some(sha256_tagged_ref("repo", repo.as_bytes())));
+    }
+
+    #[test]
+    fn scope_match_treats_personal_cards_as_global_and_foreign_workspace_as_mismatch() {
+        let workspace_scope = RunMemoryScopeEvent {
+            namespace: "workspace:current".to_owned(),
+            repo: None,
+            branch: None,
+        };
+        let mut personal = MemoryCardRecord::fixture(
+            10,
+            Some("memory-ref:p10"),
+            axon_domain::MemorySourceOrigin::AgentUserContext,
+            "",
+        );
+        personal.memory_kind = MemoryKind::Preference;
+        personal.scope = "personal";
+        personal.user_ref = Some("owner_x".to_owned());
+        personal.namespace_ref = Some("personal:owner_x".to_owned());
+        assert_eq!(scope_match(&workspace_scope, &personal), "global");
+
+        let mut profile = personal.clone();
+        profile.memory_kind = MemoryKind::Profile;
+        assert_eq!(scope_match(&workspace_scope, &profile), "global");
+
+        let mut foreign = MemoryCardRecord::fixture(
+            11,
+            Some("memory-ref:w11"),
+            axon_domain::MemorySourceOrigin::AgentKnowledge,
+            "",
+        );
+        foreign.memory_kind = MemoryKind::Knowledge;
+        foreign.scope = "workspace";
+        foreign.namespace_ref = Some("workspace:other".to_owned());
+        assert_eq!(scope_match(&workspace_scope, &foreign), "scope_mismatch");
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {

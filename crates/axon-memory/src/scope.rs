@@ -236,7 +236,58 @@ fn normalize_path_key(path: &Path) -> String {
     }
 }
 
+fn git_common_cache()
+-> &'static std::sync::RwLock<std::collections::HashMap<(PathBuf, u128, u64), Option<PathBuf>>> {
+    static CACHE: OnceLock<
+        std::sync::RwLock<std::collections::HashMap<(PathBuf, u128, u64), Option<PathBuf>>>,
+    > = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+fn find_git_marker(cwd: &Path) -> Option<(PathBuf, bool)> {
+    let mut current = Some(cwd);
+    while let Some(dir) = current {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some((dir.to_path_buf(), true));
+        }
+        if dot_git.is_file() {
+            return Some((dir.to_path_buf(), false));
+        }
+        current = dir.parent();
+    }
+    None
+}
+
 fn git_common_worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let (repo_dir, is_dir) = find_git_marker(cwd)?;
+    if is_dir {
+        return Some(canonical_path_clean(repo_dir));
+    }
+    let dot_git = repo_dir.join(".git");
+    let meta = std::fs::metadata(&dot_git).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let key = (dot_git, mtime_ns, meta.len());
+    if let Ok(cache) = git_common_cache().read()
+        && let Some(hit) = cache.get(&key)
+    {
+        return hit.clone();
+    }
+    let resolved = git_common_worktree_root_via_git(&repo_dir);
+    if let Ok(mut cache) = git_common_cache().write() {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, resolved.clone());
+    }
+    resolved
+}
+
+fn git_common_worktree_root_via_git(cwd: &Path) -> Option<PathBuf> {
     let output = non_interactive_command("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(cwd)

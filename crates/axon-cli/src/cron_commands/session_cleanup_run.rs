@@ -25,7 +25,7 @@ pub(super) fn run_session_cleanup(
 fn run_memory_consistency(config_path: &Path, dry_run: bool) -> Result<serde_json::Value, String> {
     let loaded = axon_config::ConfigLoader::load_from_path(config_path)
         .map_err(|error| format!("加载配置失败：{error:?}"))?;
-    let hub = axon_memory::init_memory_orchestrator(config_path, &loaded.config)
+    let hub = axon_memory::MemoryHub::shared_for_config(config_path, &loaded.config)
         .map_err(|error| format!("初始化 MemoryHub 失败：{error}"))?;
     let diagnostics = hub.all_diagnostics();
     let trash_cleaned = if dry_run {

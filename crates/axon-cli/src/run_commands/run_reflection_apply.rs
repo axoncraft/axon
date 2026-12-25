@@ -230,20 +230,27 @@ pub(super) fn apply_reflection_report(
             outcome.skipped = outcome.skipped.saturating_add(1);
             continue;
         }
-        let written = runtime.trigger(AgentMemoryWriteInput {
-            config_path: &request.config_path,
-            cwd: &request.cwd,
-            session_id: session_id(request),
-            cell_id: cell,
-            kind,
-            summary: &draft.summary,
-            evidence: &draft.evidence,
-            supersedes_memory_ids: &supersedes,
-            now_ms: now,
-            // 反思读取的是 root 代理本轮的证据，写入同样代表 root：若这里按子代理
-            // 身份落库，profile/preference 会在作用域解析处被直接拒绝，永远写不进个人记忆。
-            is_root_agent: request.current_agent_path.is_root(),
-        });
+        let written = runtime.trigger_with_options(
+            AgentMemoryWriteInput {
+                config_path: &request.config_path,
+                cwd: &request.cwd,
+                session_id: session_id(request),
+                cell_id: cell,
+                kind,
+                summary: &draft.summary,
+                evidence: &draft.evidence,
+                supersedes_memory_ids: &supersedes,
+                now_ms: now,
+                // 反思读取的是 root 代理本轮的证据，写入同样代表 root：若这里按子代理
+                // 身份落库，profile/preference 会在作用域解析处被直接拒绝，永远写不进个人记忆。
+                is_root_agent: request.current_agent_path.is_root(),
+            },
+            draft.title.clone(),
+            draft.trigger_cue.clone(),
+            draft.tags.clone(),
+            None,
+            false,
+        );
         match written {
             Ok(report) if report.record.is_some() => {
                 outcome.written = outcome.written.saturating_add(1);

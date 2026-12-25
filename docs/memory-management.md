@@ -124,8 +124,9 @@ axon memory inspect <MEMORY_ID>
 # 治理与维护
 axon memory archive <MEMORY_ID> [--unarchive]
 axon memory forget <MEMORY_ID>
-axon memory consolidate [--dry-run]     # 非 dry-run 会立即整理压实加速索引
+axon memory consolidate [--dry-run] [--propose]  # 非 dry-run 压实索引并清理/自然归档；--propose 输出相似合并建议
 axon memory doctor [--repair]           # 检查索引完整性，--repair 自动重建损坏索引
+axon memory bench [--cards <n>] [--dim <d>] [--queries <q>]  # 在临时目录测算混合检索延迟分位数
 
 # 质量评估与导出
 axon memory quality [--golden-set <path>]
@@ -143,6 +144,8 @@ axon memory export --output <path.zip>
 | `GET` | `/api/v1/memory` | 按类型、作用域、状态与关键词 `q` 读取时间轴或检索结果 |
 | `GET` | `/api/v1/memory/stats` | 聚合统计与各类型计数 |
 | `GET` | `/api/v1/memory/scopes` | 当前可见的作用域列表（个人记忆与各工作区） |
+| `GET` | `/api/v1/memory/doctor` | 读取解析诊断与侧车完整性检查结果 |
+| `POST` | `/api/v1/memory/consolidate` | 执行后台维护、侧车压实与待补向量回补 |
 | `GET` | `/api/v1/memory/{memoryId}` | 单条完整详情（含完整证据、正文与演化链） |
 | `POST` | `/api/v1/memory` | 新建（单条或批量，可选 `reviseInPlace`） |
 | `POST` | `/api/v1/memory/{memoryId}` | 更新指定记忆：默认替代为新版本；传 `{"reviseInPlace": true}`（或 `mode: "revise"`）原地修订本条 |

@@ -333,39 +333,23 @@ mod mcp_transport_oauth_store;
 mod mcp_transport_prompts;
 #[path = "mcp/transport_resources.rs"]
 mod mcp_transport_resources;
-#[path = "memory/memory_adapter.rs"]
-mod memory_adapter;
 #[path = "memory/memory_autonomy.rs"]
 mod memory_autonomy;
-#[path = "memory/memory_code_symbol.rs"]
+#[path = "repo_structure/memory_code_symbol.rs"]
 mod memory_code_symbol;
-#[path = "memory/memory_code_symbol_support.rs"]
+#[path = "repo_structure/memory_code_symbol_support.rs"]
 mod memory_code_symbol_support;
-#[path = "memory/memory_code_symbol_types.rs"]
+#[path = "repo_structure/memory_code_symbol_types.rs"]
 mod memory_code_symbol_types;
 #[path = "memory/memory_consolidation.rs"]
 mod memory_consolidation;
 pub use axon_memory::{MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points};
-#[path = "memory/memory_core_exports.rs"]
-mod memory_core_exports;
-#[path = "memory/memory_embedding_provider.rs"]
-mod memory_embedding_provider;
-#[path = "memory/memory_experience.rs"]
-mod memory_experience;
-#[path = "memory/memory_governance.rs"]
-mod memory_governance;
 #[path = "memory/memory_quality.rs"]
 mod memory_quality;
-#[path = "memory/memory_receipt.rs"]
-mod memory_receipt;
-#[path = "memory/memory_runtime.rs"]
-mod memory_runtime;
 #[path = "memory/memory_tool_dispatcher.rs"]
 mod memory_tool_dispatcher;
 #[path = "memory/memory_tool_write.rs"]
 mod memory_tool_write;
-#[path = "memory/memory_write_trigger.rs"]
-mod memory_write_trigger;
 #[path = "core/routing/model_router.rs"]
 mod model_router;
 #[path = "core/routing/model_routing_metrics.rs"]
@@ -552,7 +536,6 @@ pub use mcp_metadata::{
 pub use mcp_transport_completion::{
     McpCompletionProjection, McpCompletionValue, McpStreamableHttpCompletionReport,
 };
-pub use memory_core_exports::*;
 pub use model_router::{
     RunModelSelection, agent_model_slot_candidates, default_run_model_candidates,
     resolve_run_model_profile_id, select_default_run_model_from_config,

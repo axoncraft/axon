@@ -11,7 +11,13 @@ pub(super) fn record_json(record: &MemoryCardRecord) -> Value {
     json!({
         "memoryId": record.record.id.0.to_string(),
         "memoryKind": record.memory_kind.as_str(),
-        "state": if record.superseded { "superseded" } else { "strong" },
+        "state": if record.superseded {
+            "superseded"
+        } else if record.archived_at_ms.is_some() {
+            "archived"
+        } else {
+            "active"
+        },
         "scope": record.scope,
         "namespaceRef": record.namespace_ref,
         "uri": record.uri,

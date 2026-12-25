@@ -4,8 +4,7 @@ use axon_agent_runtime::{
     MemoryAutonomyFeedbackInput, MemoryAutonomyFeedbackReport, MemoryAutonomyFeedbackRuntime,
 };
 use axon_config::AxonConfig;
-use axon_domain::MemoryState;
-use axon_memory::{MemoryCardRecord, global_stats, init_memory_orchestrator};
+use axon_memory::{MemoryCardRecord, MemoryHub, global_stats};
 
 use super::{RunRequest, run_execution::now_ms, run_memory_usefulness::RunMemoryUsefulnessEvent};
 
@@ -76,8 +75,8 @@ fn run_feedback(
         .memory_recall
         .as_ref()
         .ok_or(GovernanceSkip::NoRecall)?;
-    let orchestrator =
-        init_memory_orchestrator(config_path, config).map_err(|_| GovernanceSkip::Orchestrator)?;
+    let orchestrator = MemoryHub::shared_for_config(config_path, config)
+        .map_err(|_| GovernanceSkip::Orchestrator)?;
     let current_ms = now_ms();
     let mut libs = Vec::new();
     let mut originals: Vec<MemoryCardRecord> = Vec::new();
@@ -126,8 +125,7 @@ fn run_feedback(
                 )
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
-        let forgotten =
-            after.record.state == MemoryState::Tombstone || after.record.content_ref.is_none();
+        let forgotten = output.forgotten_memory_ids.contains(&card_id);
         if forgotten {
             orchestrator
                 .forget_card(card_id, current_ms)

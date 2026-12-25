@@ -222,6 +222,13 @@ pub fn memory_unarchive(memory_id: String) -> Result<Value, String> {
     axon_client_core::automation::memory_unarchive(memory_id)
 }
 
+/// 立即整理远端记忆索引。
+#[tauri::command(async)]
+pub fn memory_consolidate() -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_consolidate()
+}
+
 /// 删除远端记忆。
 #[tauri::command(async)]
 pub fn memory_remove(memory_id: String) -> Result<Value, String> {

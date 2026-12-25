@@ -161,6 +161,12 @@ pub fn memory_unarchive(memory_id: String) -> Result<Value, String> {
     axon_client_core::automation::memory_unarchive(memory_id)
 }
 
+/// 立即整理记忆索引（清理超期回收站、自然归档、强压实侧车与回补待生成向量）。
+#[tauri::command(async)]
+pub fn memory_consolidate() -> Result<Value, String> {
+    axon_client_core::automation::memory_consolidate()
+}
+
 /// 物理删除记忆。
 #[tauri::command(async)]
 pub fn memory_remove(memory_id: String) -> Result<Value, String> {

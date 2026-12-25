@@ -432,45 +432,6 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         "cron_resume" => Ok(crate::automation::cron_resume(as_str("jobId")?)?),
         "cron_run" => Ok(crate::automation::cron_run(as_str("jobId")?)?),
         "cron_remove" => Ok(crate::automation::cron_remove(as_str("jobId")?)?),
-        "memory_list" => Ok(crate::automation::memory_list(
-            optional_string("memoryKind"),
-            optional_string("scope"),
-            optional_string("status"),
-            args.get("limit")
-                .and_then(Value::as_u64)
-                .and_then(|value| usize::try_from(value).ok()),
-            args.get("cursorUpdatedAtMs").and_then(Value::as_u64),
-            optional_string("cursorMemoryId"),
-            optional_string("q").or_else(|| optional_string("query")),
-        )?),
-        "memory_stats" => Ok(crate::automation::memory_stats(
-            optional_string("scope"),
-            optional_string("status"),
-        )?),
-        "memory_scopes" => Ok(crate::automation::memory_scopes()?),
-        "memory_get" => crate::automation::memory_get(as_str("memoryId")?),
-        "memory_write" => Ok(crate::automation::memory_write(
-            args.get("input")
-                .cloned()
-                .ok_or_else(|| "参数 input 缺失".to_owned())?,
-        )?),
-        "memory_update" => {
-            let mut input = args.get("input").cloned().unwrap_or_else(|| args.clone());
-            if let Some(fields) = input.as_object_mut() {
-                fields.remove("memoryId");
-            }
-            crate::automation::memory_update(as_str("memoryId")?.to_owned(), input)
-        }
-        "memory_forget" => crate::automation::memory_forget(as_str("memoryId")?),
-        "memory_archive" => Ok(crate::automation::memory_archive(
-            as_str("memoryId")?.to_owned(),
-        )?),
-        "memory_unarchive" => Ok(crate::automation::memory_unarchive(
-            as_str("memoryId")?.to_owned(),
-        )?),
-        "memory_remove" => Ok(crate::automation::memory_remove(
-            as_str("memoryId")?.to_owned(),
-        )?),
         // 目标看板：只读两条，与桌面宿主的同名命令共用同一份实现。
         "goal_list" => Ok(crate::goals::goal_list(
             args.get("limit")
@@ -676,6 +637,11 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         )?)
         .map_err(stringify)?),
         other => {
+            if let Some(handled) =
+                crate::dev_server_dispatch_memory::dispatch_memory_command(other, args)
+            {
+                return handled;
+            }
             if let Some(handled) = crate::persona::dispatch_dev_command(other, args) {
                 return handled;
             }

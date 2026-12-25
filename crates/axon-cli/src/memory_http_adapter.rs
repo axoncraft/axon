@@ -3,9 +3,8 @@
 //! 所有路由直接读写 `MemoryHub` 管理的卡片库：列表、统计、详情与 scope 面只读内存快照，
 //! 写路径走 `MemoryToolDispatcher::write_canonical_on_hub` 落到本适配器绑定的 `axon_root`。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axon_agent_runtime::{
@@ -14,16 +13,16 @@ use axon_agent_runtime::{
 use axon_config::ConfigLoader;
 use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
 use axon_domain::{MemoryId, MemoryKind};
-use axon_memory::{MemoryArchiveStatus, MemoryCardRecord, MemoryHub, MemoryVisibility};
+use axon_memory::{MemoryCardRecord, MemoryHub};
 use serde_json::{Value, json};
 
 use crate::memory_http_scope::{
-    MemoryScopeError, is_personal_kind, owner_id_for_root, scope_for_request, workspace_labels,
+    MemoryScopeError, is_personal_kind, owner_id_for_root, scope_for_request,
 };
 
 #[path = "memory_http_adapter_row.rs"]
 mod memory_http_adapter_row;
-use memory_http_adapter_row::{MemoryWriteItem, memory_view, mini_card_json, parse_write_body};
+use memory_http_adapter_row::{MemoryWriteItem, parse_write_body};
 #[path = "memory_http_adapter_governance.rs"]
 mod governance;
 
@@ -31,10 +30,11 @@ const MEMORY_PATH: &str = "/api/v1/memory";
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const SEARCH_EMBEDDING_TIMEOUT: Duration = Duration::from_millis(1_500);
 const MANAGEMENT_CONVERSATION_ID: &str = "desktop-memory-management";
 
-static HUBS_BY_ROOT: LazyLock<Mutex<HashMap<PathBuf, Arc<MemoryHub>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[path = "memory_http_adapter_read.rs"]
+mod read;
 
 /// 记忆管理 Gateway 适配器。
 pub struct MemoryHttpAdapter {
@@ -53,25 +53,32 @@ impl MemoryHttpAdapter {
     }
 
     pub(super) fn hub(&self) -> Result<Arc<MemoryHub>, MemoryHttpError> {
-        let mut guard = HUBS_BY_ROOT
-            .lock()
-            .map_err(|_| MemoryHttpError::internal("memory hub lock poisoned"))?;
-        if let Some(existing) = guard.get(&self.axon_root) {
-            return Ok(Arc::clone(existing));
-        }
         let loaded = ConfigLoader::load_from_path(&self.config_path)
             .map_err(|error| MemoryHttpError::internal(format!("加载 Axon 配置失败：{error}")))?;
-        let dimension = if loaded.config.memory.embedding.enabled {
+        let dimension = if loaded.config.memory.embedding.enabled
+            && loaded.config.memory.embedding.dimension > 0
+        {
             loaded.config.memory.embedding.dimension
         } else {
             axon_memory::MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
         };
-        let hub = MemoryHub::for_axon_root(
+        let fingerprint = if loaded.config.memory.embedding.enabled {
+            format!(
+                "{}:{}",
+                loaded.config.memory.embedding.model.trim(),
+                dimension
+            )
+        } else {
+            "disabled".to_owned()
+        };
+        let hub = MemoryHub::shared_for_axon_root(
             self.axon_root.clone(),
             loaded.config.memory.embedding.enabled,
             dimension,
+            fingerprint,
         );
-        guard.insert(self.axon_root.clone(), Arc::clone(&hub));
+        hub.set_config_path(&self.config_path);
+        crate::daemon_memory_maintenance::register_known_workspaces(&hub);
         Ok(hub)
     }
 
@@ -94,278 +101,38 @@ impl MemoryHttpAdapter {
         Err(MemoryHttpError::not_found("Memory 不属于当前作用域"))
     }
 
-    fn list(&self, query: Option<&str>) -> Result<Value, MemoryHttpError> {
-        let kind = match query_value(query, "memoryKind").or_else(|| query_value(query, "kind")) {
-            None => None,
-            Some(raw) if raw.trim().is_empty() || raw.trim().eq_ignore_ascii_case("all") => None,
-            Some(raw) => Some(MemoryKind::from_code(raw.trim()).ok_or_else(|| {
-                MemoryHttpError::bad_request("memoryKind 必须是五种稳定类型之一或 all")
-            })?),
-        };
-        let status = parse_status(query)?;
-        let limit = query_value(query, "limit")
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_LIMIT)
-            .clamp(1, MAX_LIMIT);
-        let cursor = parse_cursor(query)?;
-        let choice = parse_scope_choice(query)?;
-        let owner = self.owner()?;
-        let q = query_value(query, "q").filter(|value| !value.trim().is_empty());
+    fn consolidate(&self) -> Result<Value, MemoryHttpError> {
         let hub = self.hub()?;
-        if let Some(query_text) = q.as_deref() {
-            return self.search_list(&hub, &owner, kind, status, &choice, limit, query_text);
-        }
-        let records = self.hub()?.list_timeline(
-            kind,
-            status,
-            choice.namespace_ref(),
-            choice.visibility(&owner),
-            cursor,
-            limit,
-            q.as_deref(),
-        );
-        let next_cursor = if records.len() == limit {
-            records.last().map(|record| {
-                json!({
-                    "updatedAtMs": record.updated_at_ms,
-                    "memoryId": record.record.id.0.to_string(),
-                })
-            })
-        } else {
-            None
-        };
+        let (trash_cleaned, auto_archived) = hub.run_background_maintenance(now_ms());
+        let sidecars_compacted = hub.compact_all_libraries_force();
+        let embeddings_queued = hub.backfill_pending_embeddings(&self.config_path);
+        let index_generation = hub
+            .personal_library()
+            .ok()
+            .and_then(|lib| lib.current_generation_id());
         Ok(json!({
-            "status": "memory_ready",
-            "memoryKind": kind.map_or("all", |k| k.as_str()),
-            "archiveStatus": status.code(),
-            "scope": choice.code(),
-            "namespaceRef": choice.namespace_ref(),
-            "limit": limit,
-            "records": records.iter().map(|record| memory_view(record, false)).collect::<Vec<_>>(),
-            "nextCursor": next_cursor,
-            "needsRepair": false,
+            "status": "memory_consolidated",
+            "trashCleaned": trash_cleaned,
+            "autoArchived": auto_archived,
+            "sidecarsCompacted": sidecars_compacted,
+            "embeddingsQueued": embeddings_queued,
+            "indexGeneration": index_generation,
         }))
     }
 
-    fn search_list(
-        &self,
-        hub: &Arc<MemoryHub>,
-        owner: &str,
-        kind: Option<MemoryKind>,
-        status: MemoryArchiveStatus,
-        choice: &ScopeChoice,
-        limit: usize,
-        query_text: &str,
-    ) -> Result<Value, MemoryHttpError> {
-        let scopes = choice.search_scopes(self, owner);
-        let loaded = ConfigLoader::load_from_path(&self.config_path)
-            .map_err(|error| MemoryHttpError::internal(format!("加载 Axon 配置失败：{error}")))?;
-        let (hits, embedding_status, embedding_reason) = hub.search_scopes(
-            &loaded.config,
-            query_text,
-            &[],
-            limit.max(50),
-            now_ms(),
-            WRITE_TIMEOUT,
-            &scopes,
-            kind.map(|k| vec![k]),
-            None,
-        );
-        let visibility = choice.visibility(owner);
-        let mut rows: Vec<Value> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for hit in &hits {
-            if !seen.insert(hit.record.record.id.0) {
-                continue;
-            }
-            if let Some(target_kind) = kind
-                && hit.record.memory_kind != target_kind
-            {
-                continue;
-            }
-            let archived = hit.record.archived_at_ms.is_some() || hit.record.superseded;
-            match status {
-                MemoryArchiveStatus::Active if archived => continue,
-                MemoryArchiveStatus::Archived if !archived => continue,
-                _ => {}
-            }
-            let rec = &hit.record;
-            let vis_ok = match visibility {
-                MemoryVisibility::All => true,
-                MemoryVisibility::Workspace => rec.scope == "workspace",
-                MemoryVisibility::Personal(o) => {
-                    rec.scope == "personal"
-                        && (rec.user_ref.as_deref() == Some(o) || rec.user_ref.is_none())
-                }
-                MemoryVisibility::OwnerScoped(o) => {
-                    rec.scope == "workspace"
-                        || rec.user_ref.as_deref() == Some(o)
-                        || rec.user_ref.is_none()
-                }
-            };
-            if !vis_ok {
-                continue;
-            }
-            let mut row = memory_view(rec, false);
-            if let Some(map) = row.as_object_mut() {
-                map.insert(
-                    "matchSource".to_owned(),
-                    Value::String(
-                        match (hit.text_rank.is_some(), hit.vector_rank.is_some()) {
-                            (true, true) => "both",
-                            (true, false) => "lexical",
-                            (false, true) => "vector",
-                            (false, false) => "lexical",
-                        }
-                        .to_owned(),
-                    ),
-                );
-                map.insert(
-                    "scoreBasisPoints".to_owned(),
-                    Value::from(u64::from(hit.score_basis_points)),
-                );
-                map.insert(
-                    "embeddingStatus".to_owned(),
-                    Value::String(embedding_status.to_owned()),
-                );
-            }
-            rows.push(row);
-            if rows.len() >= limit {
-                break;
-            }
-        }
-        Ok(json!({
-            "status": "memory_ready",
-            "memoryKind": kind.map_or("all", |k| k.as_str()),
-            "archiveStatus": status.code(),
-            "scope": choice.code(),
-            "namespaceRef": choice.namespace_ref(),
-            "limit": limit,
-            "records": rows,
-            "nextCursor": Value::Null,
-            "embeddingStatus": embedding_status,
-            "embeddingReason": embedding_reason,
-            "needsRepair": false,
-        }))
-    }
-
-    fn stats(&self, query: Option<&str>) -> Result<Value, MemoryHttpError> {
-        let status = parse_status(query)?;
-        let choice = parse_scope_choice(query)?;
-        let owner = self.owner()?;
+    fn doctor(&self) -> Result<Value, MemoryHttpError> {
         let hub = self.hub()?;
-        let vis = choice.visibility(&owner);
-        let ns = choice.namespace_ref();
-        let summary = hub.aggregate_summary(status, ns, vis);
-        let kinds = [
-            MemoryKind::Profile,
-            MemoryKind::Preference,
-            MemoryKind::Experience,
-            MemoryKind::Knowledge,
-            MemoryKind::Procedure,
-        ];
-        let counts: Vec<Value> = kinds
-            .into_iter()
-            .map(|k| {
-                let count = hub
-                    .list_timeline(Some(k), status, ns, vis, None, 100_000, None)
-                    .len();
-                json!({ "memoryKind": k.as_str(), "count": count })
-            })
-            .collect();
+        let diagnostics = hub.all_diagnostics();
+        let (sidecars_checked, sidecars_broken) = hub.verify_sidecars();
         Ok(json!({
-            "status": "memory_ready",
-            "archiveStatus": status.code(),
-            "scope": choice.code(),
-            "namespaceRef": ns,
-            "totalRecords": summary.total,
-            "activeRecords": summary.active,
-            "archivedRecords": summary.archived,
-            "supersededRecords": summary.superseded,
-            "memoryKindCounts": counts,
-            "needsRepair": false,
-        }))
-    }
-
-    fn scopes(&self) -> Result<Value, MemoryHttpError> {
-        let owner = self.owner()?;
-        let hub = self.hub()?;
-        let labels = workspace_labels(&self.axon_root);
-        let facets = hub.scope_facets(&owner);
-        let mut out: Vec<Value> = Vec::new();
-        let mut has_personal = false;
-        for facet in facets {
-            if facet.scope_kind == "personal" {
-                has_personal = true;
-                out.push(json!({
-                    "scope": "personal",
-                    "scopeKind": "personal",
-                    "namespaceRef": facet.namespace_ref,
-                    "label": "个人记忆（画像与偏好）",
-                    "recordCount": facet.record_count,
-                }));
-            } else {
-                let label = labels
-                    .get(&facet.namespace_ref)
-                    .cloned()
-                    .or_else(|| {
-                        axon_memory::registered_workspace_location_for_namespace(
-                            &facet.namespace_ref,
-                        )
-                        .and_then(|loc| loc.workspace_root)
-                        .map(|root| {
-                            let name = root
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            format!("{name}（{}）", root.display())
-                        })
-                    })
-                    .unwrap_or_else(|| facet.namespace_ref.clone());
-                out.push(json!({
-                    "scope": facet.namespace_ref,
-                    "scopeKind": "workspace",
-                    "namespaceRef": facet.namespace_ref,
-                    "label": label,
-                    "recordCount": facet.record_count,
-                }));
-            }
-        }
-        if !has_personal {
-            out.insert(
-                0,
-                json!({
-                    "scope": "personal",
-                    "scopeKind": "personal",
-                    "namespaceRef": format!("personal:{owner}"),
-                    "label": "个人记忆（画像与偏好）",
-                    "recordCount": 0,
-                }),
-            );
-        }
-        Ok(json!({ "status": "memory_ready", "scopes": out, "needsRepair": false }))
-    }
-
-    fn get(&self, id: &str) -> Result<Value, MemoryHttpError> {
-        let memory_id = parse_memory_id(id)?;
-        let record = self.ensure_card_visible(memory_id)?;
-        let hub = self.hub()?;
-        let lineage_value = hub
-            .find_card_anywhere(memory_id.0, now_ms())
-            .and_then(|(lib, _)| lib.get_detail(memory_id.0))
-            .map(|(_, lineage)| {
-                json!({
-                    "supersedes": lineage.supersedes.iter().map(mini_card_json).collect::<Vec<_>>(),
-                    "supersededBy": lineage.superseded_by.as_ref().map(mini_card_json),
-                })
-            })
-            .unwrap_or_else(|| json!({ "supersedes": [], "supersededBy": null }));
-        Ok(json!({
-            "status": "memory_ready",
-            "record": memory_view(&record, true),
-            "body": record.body,
-            "lineage": lineage_value,
-            "needsRepair": false,
+            "status": if diagnostics.is_empty() && sidecars_broken == 0 { "memory_doctor_ready" } else { "memory_doctor_has_diagnostics" },
+            "diagnosticsCount": diagnostics.len(),
+            "diagnostics": diagnostics.iter().map(|d| json!({
+                "relativePath": d.relative_path,
+                "message": d.message,
+            })).collect::<Vec<_>>(),
+            "sidecarsChecked": sidecars_checked,
+            "sidecarsBroken": sidecars_broken,
         }))
     }
 
@@ -396,6 +163,7 @@ impl MemoryHttpAdapter {
                 tags: &item.tags,
                 body: item.body.clone(),
                 revise_in_place: item.revise_in_place,
+                confidence_bp: None,
             };
             let report = dispatcher
                 .write_canonical_on_hub(
@@ -424,7 +192,7 @@ impl MemoryHttpAdapter {
             {
                 return Err(MemoryHttpError::bad_request("原地修订必须提供目标记忆 ID"));
             }
-            reports.push(json!({
+            let mut item_report = json!({
                 "memoryKind": kind.as_str(),
                 "memoryId": report.memory_id.map(|id| id.0.to_string()),
                 "uri": report.uri,
@@ -432,12 +200,25 @@ impl MemoryHttpAdapter {
                 "mergedExisting": report.merged_existing,
                 "embeddingStatus": report.embedding_status,
                 "reviseInPlace": item.revise_in_place,
-            }));
+            });
+            if let Some(similar) = &report.similar_existing
+                && let Some(obj) = item_report.as_object_mut()
+            {
+                obj.insert(
+                    "similarExisting".to_owned(),
+                    json!({
+                        "memoryId": similar.card_id.to_string(),
+                        "uri": similar.uri,
+                        "summary": similar.summary,
+                        "similarityBasisPoints": similar.similarity_bp,
+                    }),
+                );
+            }
+            reports.push(item_report);
         }
         Ok(json!({
             "status": "memory_written",
             "records": reports,
-            "needsRepair": false,
         }))
     }
 
@@ -590,8 +371,10 @@ impl GatewayHttpRouteHandler for MemoryHttpAdapter {
             ("GET", []) => self.list(query),
             ("GET", ["stats"]) => self.stats(query),
             ("GET", ["scopes"]) => self.scopes(),
+            ("GET", ["doctor"]) => self.doctor(),
             ("GET", [id]) => self.get(id),
             ("POST", []) => self.write(body, Vec::new()),
+            ("POST", ["consolidate"]) => self.consolidate(),
             ("POST", [id]) => self.update(id, body),
             ("POST", [id, "forget"]) => self.forget(id),
             ("POST", [id, "archive"]) => self.archive(id),
@@ -611,10 +394,7 @@ impl GatewayHttpRouteHandler for MemoryHttpAdapter {
 #[path = "memory_http_scope_params.rs"]
 mod scope_params;
 pub(crate) use scope_params::MemoryHttpError;
-use scope_params::{
-    ScopeChoice, now_ms, parse_cursor, parse_memory_id, parse_scope_choice, parse_status,
-    query_value,
-};
+use scope_params::{now_ms, parse_memory_id};
 
 #[cfg(test)]
 #[path = "memory_http_adapter_tests.rs"]

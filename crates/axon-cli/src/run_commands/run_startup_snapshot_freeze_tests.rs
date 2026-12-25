@@ -107,3 +107,54 @@ fn freeze_table_evicts_oldest_entries() {
         "最新冻结的条目必须仍在表内"
     );
 }
+
+#[test]
+fn thirty_two_concurrent_sessions_achieve_over_99_percent_freeze_hit_rate() {
+    let freeze = Arc::new(StartupSnapshotFreeze::default());
+    let (_config, snapshot) = test_snapshot("hit-rate-32");
+    let mut handles = Vec::new();
+    for s in 0..32_usize {
+        let f = Arc::clone(&freeze);
+        let snap = Arc::clone(&snapshot);
+        handles.push(std::thread::spawn(move || {
+            let key = format!("session-{s}");
+            let mut hits = 0_usize;
+            for _ in 0..100_usize {
+                if f.pinned(&key).is_some() {
+                    hits += 1;
+                } else {
+                    f.pin(&key, Arc::clone(&snap));
+                }
+            }
+            hits
+        }));
+    }
+    let total_hits: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+    let hit_rate = total_hits as f64 / 3200.0;
+    assert!(
+        hit_rate >= 0.99,
+        "32 并发会话冻结命中率应 >= 99%，实际 {hit_rate:.4} ({total_hits}/3200)"
+    );
+}
+
+#[test]
+fn fingerprint_ignores_non_personal_cards_and_index_churn() {
+    let (config_path, _snapshot) = test_snapshot("fp-churn");
+    let root = config_path.parent().unwrap();
+    let workspace = root.parent().unwrap().join("workspace");
+    let before = super::super::run_startup_snapshot_fingerprint::startup_snapshot_fingerprint(
+        &config_path,
+        &workspace,
+    );
+    fs::create_dir_all(root.join("memory/cards/knowledge")).unwrap();
+    fs::write(root.join("memory/cards/knowledge/k1.md"), "knowledge").unwrap();
+    fs::create_dir_all(root.join("memory/.index")).unwrap();
+    fs::write(root.join("memory/.index/CURRENT"), "gen-1 0\n").unwrap();
+    fs::create_dir_all(root.join("memory/cards/profile")).unwrap();
+    fs::write(root.join("memory/cards/profile/.tmp-1"), "tmp").unwrap();
+    let after = super::super::run_startup_snapshot_fingerprint::startup_snapshot_fingerprint(
+        &config_path,
+        &workspace,
+    );
+    assert_eq!(before, after, "非 Personal 卡片与索引抖动不得使指纹失效");
+}

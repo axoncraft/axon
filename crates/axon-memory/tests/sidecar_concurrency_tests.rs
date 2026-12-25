@@ -216,5 +216,7 @@ fn sample_draft(summary: &str) -> CardWriteDraft {
         source_session: None,
         palace_anchor: false,
         depends_on: Vec::new(),
+        derived_from: Vec::new(),
+        caused_by: Vec::new(),
     }
 }

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use axon_config::AxonConfig;
 use axon_memory::{
-    MemoryTurnContext, init_memory_orchestrator, memory_turn_cited_usage_events, record_read_usage,
+    MemoryHub, MemoryTurnContext, memory_turn_cited_usage_events, record_read_usage_async,
 };
 
 use super::{RunRequest, run_execution::now_ms};
@@ -29,10 +29,10 @@ pub(super) fn record_cited_memory_usage(
     if events.is_empty() {
         return;
     }
-    let Ok(orchestrator) = init_memory_orchestrator(config_path, config) else {
+    let Ok(hub) = MemoryHub::shared_for_config(config_path, config) else {
         return;
     };
-    let _ = record_read_usage(&orchestrator, &events);
+    let _ = record_read_usage_async(hub, events);
 }
 
 #[cfg(test)]

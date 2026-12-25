@@ -113,7 +113,7 @@ impl Drop for FileWriteLock {
 }
 
 /// 确保卡片库基础目录与 `.gitignore` 存在（不覆盖已有 `.gitignore` 的用户条目）。
-pub fn ensure_library_layout(library_root: &Path, is_personal: bool) -> AxonResult<()> {
+pub fn ensure_library_layout(library_root: &Path, _is_personal: bool) -> AxonResult<()> {
     for sub in [
         "cards/profile",
         "cards/preference",
@@ -124,9 +124,6 @@ pub fn ensure_library_layout(library_root: &Path, is_personal: bool) -> AxonResu
         ".index",
         "palace",
     ] {
-        if sub == "palace" && !is_personal {
-            continue;
-        }
         fs::create_dir_all(library_root.join(sub)).map_err(|error| {
             AxonError::memory_persistence(format!(
                 "初始化目录失败 {}: {error}",

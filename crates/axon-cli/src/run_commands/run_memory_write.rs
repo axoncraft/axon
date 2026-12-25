@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axon_agent_runtime::{
-    CanonicalMemorySearchInput, CanonicalMemoryWriteInput, CanonicalWriteExtras,
-    CanonicalWriteReport, MemoryToolDispatcher, MemoryToolScope, memory_scope_refs,
-    memory_scope_refs_with_namespace,
+    CanonicalMemoryWriteInput, CanonicalWriteExtras, CanonicalWriteReport, MemoryToolDispatcher,
+    MemoryToolScope, memory_scope_refs, memory_scope_refs_with_namespace,
 };
 use axon_config::ConfigLoader;
 use axon_domain::{AxonOwnerId, CellId, MemoryId, SessionId};
@@ -15,11 +14,17 @@ use serde_json::{Value, json};
 const MEMORY_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const PERSONAL_SCOPE_LABEL: &str = "personal";
 const WORKSPACE_SCOPE_LABEL: &str = "workspace";
+#[cfg(test)]
 const MEMORY_SEARCH_SCOPE_FIELD: &str = "scope";
+#[cfg(test)]
 const MEMORY_SEARCH_HITS_FIELD: &str = "hits";
+#[cfg(test)]
 const MEMORY_SEARCH_SCORE_FIELD: &str = "scoreBasisPoints";
+#[cfg(test)]
 const MEMORY_SEARCH_ID_FIELD: &str = "memoryId";
+#[cfg(test)]
 const MEMORY_SEARCH_EMBEDDING_STATUS_FIELD: &str = "embeddingStatus";
+#[cfg(test)]
 const MEMORY_SEARCH_EMBEDDING_REASON_FIELD: &str = "embeddingReason";
 
 pub(crate) struct AgentMemorySearchInput<'a> {
@@ -91,7 +96,7 @@ impl AgentMemoryWriteRuntime {
         }
         let loaded = ConfigLoader::load_from_path(config_path)
             .map_err(|error| format!("Memory 配置加载失败: {error:?}"))?;
-        let orchestrator = axon_memory::init_memory_orchestrator(config_path, &loaded.config)
+        let orchestrator = axon_memory::MemoryHub::shared_for_config(config_path, &loaded.config)
             .map_err(|error| format!("{error:?}"))?;
         let mut archived = 0usize;
         for id in memory_ids {
@@ -138,6 +143,7 @@ impl AgentMemoryWriteRuntime {
             tags: &tags,
             body,
             revise_in_place,
+            confidence_bp: (!input.is_root_agent).then_some(7_000),
         };
         MemoryToolDispatcher::new(MEMORY_WRITE_TIMEOUT)
             .write_canonical_in_cwd(
@@ -172,35 +178,37 @@ impl AgentMemoryWriteRuntime {
         let loaded = ConfigLoader::load_from_path(input.config_path)
             .map_err(|error| format!("builtin.memory_search 配置加载失败: {error:?}"))?;
         let dispatcher = MemoryToolDispatcher::new(input.timeout);
-        let mut scoped_summaries = Vec::new();
-        for (scope_label, scope) in self.resolve_search_scopes_with_namespace(
+        let scope_pairs = self.resolve_search_scopes_with_namespace(
             input.config_path,
             input.cwd,
             input.is_root_agent,
-        ) {
-            let summary = dispatcher
-                .search_canonical_with_budget(
-                    CanonicalMemorySearchInput {
-                        config_path: input.config_path,
-                        config: &loaded.config,
-                        scope: &scope,
-                        query: input.query,
-                        limit: input.limit,
-                        now_ms: input.now_ms,
-                        time_range: input.time_range,
-                    },
-                    max_tokens,
-                )
-                .map_err(|error| format!("{error:?}"))?;
-            scoped_summaries.push((scope_label, summary));
+        );
+        let scopes: Vec<MemoryToolScope> = scope_pairs.into_iter().map(|(_, s)| s).collect();
+        let raw_summary = dispatcher
+            .search_scopes_combined(
+                input.config_path,
+                &loaded.config,
+                &scopes,
+                input.query,
+                input.limit,
+                input.now_ms,
+                input.time_range,
+                max_tokens,
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        let mut payload: Value = serde_json::from_str(&raw_summary)
+            .map_err(|error| format!("Memory 查询结果无法解析: {error}"))?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "scope".to_owned(),
+                Value::String("trusted_personal_and_workspace".to_owned()),
+            );
+            obj.insert(
+                "personal".to_owned(),
+                self.personal_search_status(input.is_root_agent),
+            );
         }
-        let merged = merge_memory_search_summaries(
-            input.query,
-            input.limit,
-            scoped_summaries,
-            self.personal_search_status(input.is_root_agent),
-        )?;
-        Ok(merged)
+        Ok(payload.to_string())
     }
 
     fn resolve_scope_with_namespace(
@@ -301,6 +309,7 @@ impl AgentMemoryWriteRuntime {
     }
 }
 
+#[cfg(test)]
 fn merge_memory_search_summaries(
     query: &str,
     limit: usize,
@@ -328,6 +337,7 @@ fn merge_memory_search_summaries(
     .to_string())
 }
 
+#[cfg(test)]
 fn merge_scoped_memory_summary(
     scope_label: &'static str,
     summary: &str,
@@ -368,6 +378,7 @@ fn merge_scoped_memory_summary(
     Ok(truncated)
 }
 
+#[cfg(test)]
 fn compare_memory_hits(left: &Value, right: &Value) -> std::cmp::Ordering {
     memory_hit_score(right)
         .cmp(&memory_hit_score(left))
@@ -375,12 +386,14 @@ fn compare_memory_hits(left: &Value, right: &Value) -> std::cmp::Ordering {
         .then_with(|| memory_hit_scope(left).cmp(memory_hit_scope(right)))
 }
 
+#[cfg(test)]
 fn memory_hit_score(hit: &Value) -> u64 {
     hit.get(MEMORY_SEARCH_SCORE_FIELD)
         .and_then(Value::as_u64)
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn memory_hit_id(hit: &Value) -> u64 {
     hit.get(MEMORY_SEARCH_ID_FIELD)
         .and_then(Value::as_u64)
@@ -392,6 +405,7 @@ fn memory_hit_id(hit: &Value) -> u64 {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn memory_hit_scope(hit: &Value) -> &str {
     hit.get(MEMORY_SEARCH_SCOPE_FIELD)
         .and_then(Value::as_str)

@@ -105,6 +105,7 @@ axon memory write --kind preference --summary "偏好 PowerShell 7" --evidence "
 axon memory write --kind experience --summary "构建需隔离环境" --evidence "实测记录" --workspace-path <仓库路径>
 axon memory search "PowerShell" --limit 5    # 混合检索记忆卡片
 axon memory doctor --repair            # 校验加速索引完整性并自动重建异常代际
+axon memory bench --cards 1000 --dim 128 --queries 200  # 在临时目录测算混合检索延迟分位数
 axon cron --help                       # 管理定时任务（list / create / update / pause / resume / run / remove / tick / holiday）
 axon cron create --name 巡检 --schedule "0 9 * * *" --prompt "巡检仓库" --wake session:session-01ARZ3NDEKTSV4RRFFQ69G5FAV
                                        # --wake 决定执行完唤醒哪条会话：向它注入一轮主 turn 继续跟进；

@@ -15,7 +15,7 @@ use crate::memory_tool_dispatcher::{CanonicalMemoryWriteInput, MemoryToolScope};
 
 const MEMORY_TOOL_CONFIDENCE_BASIS_POINTS: u16 = 8_500;
 const MEMORY_TOOL_IMPORTANCE_BASIS_POINTS: u16 = 8_000;
-const SQLITE_MAX_SAFE_ID: u64 = 9_223_372_036_854_775_806;
+const MAX_SAFE_CARD_ID: u64 = 9_223_372_036_854_775_806;
 
 /// 结构化写入回执。
 #[derive(Debug, Clone)]
@@ -38,8 +38,8 @@ pub struct CanonicalWriteReport {
     pub admission_reason: String,
     /// 准入是否接受。
     pub admission_accepted: bool,
-    /// 兼容字段：恒为 false。
-    pub needs_repair: bool,
+    /// 近似重复卡片提示（若有，余弦 > 0.96，零阻塞读取已有缓存向量）。
+    pub similar_existing: Option<axon_memory::SimilarExistingCard>,
 }
 
 /// 扩展写入字段（支持原地修订）。
@@ -55,6 +55,8 @@ pub struct CanonicalWriteExtras<'a> {
     pub body: Option<String>,
     /// 是否原地修订首条 `supersedes_memory_ids`。
     pub revise_in_place: bool,
+    /// 可选初始置信度（子代理写入可传入更低值如 7_000）。
+    pub confidence_bp: Option<u16>,
 }
 
 pub(crate) fn execute_write_in_cwd(
@@ -62,7 +64,7 @@ pub(crate) fn execute_write_in_cwd(
     cwd: Option<&Path>,
     extra: &CanonicalWriteExtras<'_>,
 ) -> AxonResult<CanonicalWriteReport> {
-    let hub = axon_memory::init_memory_orchestrator(input.config_path, input.config)
+    let hub = axon_memory::MemoryHub::shared_for_config(input.config_path, input.config)
         .map_err(AxonError::runtime_protocol)?;
     execute_write_in_cwd_on_hub(&hub, input, cwd, extra)
 }
@@ -91,10 +93,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
     );
     let admission =
         MemoryAdmissionGate::evaluate_candidate(&candidate, MemoryAdmissionPolicy::default());
-    let accepted = matches!(
-        admission.decision,
-        axon_domain::MemoryWriteDecision::WriteStrong | axon_domain::MemoryWriteDecision::WriteWeak
-    );
+    let accepted = matches!(admission.decision, axon_domain::MemoryWriteDecision::Write);
     if !accepted {
         return Ok(CanonicalWriteReport {
             record: None,
@@ -106,7 +105,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
             embedding_status: "disabled",
             admission_reason: format!("{:?}", admission.reason),
             admission_accepted: false,
-            needs_repair: false,
+            similar_existing: None,
         });
     }
     let scope = input.scope.hybrid_scope()?;
@@ -129,6 +128,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
                 "原地修订不允许改变记忆类型",
             ));
         }
+        ensure_same_scope(&existing_target.1, &scope, memory_kind)?;
         let draft = make_draft(
             memory_kind,
             summary,
@@ -141,6 +141,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
             ),
             Vec::new(),
             input.conversation_id,
+            extra.confidence_bp,
         );
         let record = hub
             .revise_card(target_id, &draft, input.now_ms)
@@ -150,7 +151,8 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         } else {
             "disabled"
         };
-        let mut report = build_write_report(Some(record), admission, false, Vec::new(), emb_status);
+        let mut report =
+            build_write_report(Some(record), admission, false, Vec::new(), emb_status, None);
         report.admission_accepted = true;
         return Ok(report);
     }
@@ -169,6 +171,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
                 memory_kind.as_str()
             )));
         }
+        ensure_same_scope(&existing, &scope, memory_kind)?;
     }
 
     let draft = make_draft(
@@ -183,6 +186,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         ),
         input.supersedes_memory_ids.iter().map(|id| id.0).collect(),
         input.conversation_id,
+        extra.confidence_bp,
     );
     let cwd_buf = cwd.map(Path::to_path_buf);
     let outcome = hub
@@ -210,6 +214,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         outcome.merged_existing,
         superseded_ids,
         embedding_status,
+        outcome.similar_existing,
     ))
 }
 
@@ -219,6 +224,7 @@ fn build_write_report(
     merged_existing: bool,
     superseded_memory_ids: Vec<MemoryId>,
     embedding_status: &'static str,
+    similar_existing: Option<axon_memory::SimilarExistingCard>,
 ) -> CanonicalWriteReport {
     let memory_id = record.as_ref().map(|rec| rec.record.id);
     let uri = record.as_ref().map(|rec| rec.uri.clone());
@@ -233,7 +239,7 @@ fn build_write_report(
         embedding_status,
         admission_reason: format!("{:?}", admission.reason),
         admission_accepted: true,
-        needs_repair: false,
+        similar_existing,
     }
 }
 
@@ -244,6 +250,7 @@ fn make_draft(
     extra_fields: (Option<String>, Option<String>, Vec<String>, Option<String>),
     supersedes_ids: Vec<u64>,
     conversation_id: &str,
+    confidence_bp: Option<u16>,
 ) -> CardWriteDraft {
     let (title, trigger_cue, tags, body) = extra_fields;
     CardWriteDraft {
@@ -255,12 +262,41 @@ fn make_draft(
         tags,
         body,
         supersedes_ids,
-        confidence_bp: MEMORY_TOOL_CONFIDENCE_BASIS_POINTS,
+        confidence_bp: confidence_bp
+            .unwrap_or(MEMORY_TOOL_CONFIDENCE_BASIS_POINTS)
+            .min(10_000),
         importance_bp: MEMORY_TOOL_IMPORTANCE_BASIS_POINTS,
         source_session: Some(conversation_id.to_owned()),
         palace_anchor: false,
         depends_on: Vec::new(),
+        derived_from: Vec::new(),
+        caused_by: Vec::new(),
     }
+}
+
+fn ensure_same_scope(
+    existing: &MemoryCardRecord,
+    target_scope: &axon_memory::MemoryHybridScope,
+    target_kind: MemoryKind,
+) -> AxonResult<()> {
+    let target_is_personal = axon_memory::is_personal_kind(target_kind);
+    let existing_is_personal =
+        existing.scope == "personal" || axon_memory::is_personal_kind(existing.memory_kind);
+    if target_is_personal != existing_is_personal {
+        return Err(AxonError::tool_invalid_arguments(
+            "不能跨 Personal 与 Workspace 作用域修订或替代记忆",
+        ));
+    }
+    if !target_is_personal {
+        let target_ns = target_scope.namespace_ref.trim();
+        let existing_ns = existing.namespace_ref.as_deref().unwrap_or("").trim();
+        if !target_ns.is_empty() && !existing_ns.is_empty() && target_ns != existing_ns {
+            return Err(AxonError::tool_invalid_arguments(
+                "不能跨工作区修订或替代记忆",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn build_candidate(
@@ -348,7 +384,7 @@ fn source_origin(kind: &str) -> MemorySourceOrigin {
 
 fn stable_id(value: &str) -> u64 {
     let bytes = Sha256::digest(value.as_bytes());
-    (u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])) % SQLITE_MAX_SAFE_ID) + 1
+    (u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])) % MAX_SAFE_CARD_ID) + 1
 }
 
 fn digest(value: &str) -> String {

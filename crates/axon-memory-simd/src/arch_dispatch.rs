@@ -174,32 +174,7 @@ unsafe fn dot_i8_avx2(a: &[i8], b: &[i8]) -> i32 {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn dot_i8_neon(a: &[i8], b: &[i8]) -> i32 {
-    use std::arch::aarch64::{
-        vaddq_s32, vaddvq_s32, vdupq_n_s32, vget_high_s8, vget_low_s8, vld1q_s8, vmull_s8,
-        vpadalq_s16,
-    };
-    let len = a.len().min(b.len());
-    let mut acc = vdupq_n_s32(0);
-    let mut i = 0_usize;
-    while i + 16 <= len {
-        // SAFETY: i + 16 <= len，NEON target_feature 已开启。
-        let va = unsafe { vld1q_s8(a.as_ptr().add(i)) };
-        let vb = unsafe { vld1q_s8(b.as_ptr().add(i)) };
-        let prod_lo = vmull_s8(vget_low_s8(va), vget_low_s8(vb));
-        let prod_hi = vmull_s8(vget_high_s8(va), vget_high_s8(vb));
-        acc = vpadalq_s16(vaddq_s32(acc, vdupq_n_s32(0)), prod_lo);
-        acc = vpadalq_s16(acc, prod_hi);
-        i += 16;
-    }
-    let mut total = i64::from(vaddvq_s32(acc));
-    while i < len {
-        total += i64::from(a[i]) * i64::from(b[i]);
-        i += 1;
-    }
-    total as i32
-}
+use super::neon_kernels::dot_i8_neon;
 
 pub(crate) fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
@@ -463,7 +438,7 @@ unsafe fn dot_f32_neon(a: &[f32], b: &[f32]) -> f32 {
     // 末尾所有 non-unsafe 调用在 neon target_feature 下安全。
 }
 
-/// 带 `u64` 位字掩码的 SQ8 Top-K 分派：AVX2 可用时在单个 target_feature 内核内完成全部行内积，消除逐行函数指针与嵌套调用开销。
+/// 带 `u64` 位字掩码的 SQ8 Top-K 分派：优先使用 AVX-512BW、其次 AVX2、再次 NEON，均为 4-row 分块内核。
 pub(crate) fn topk_sq8_words_dispatch(
     query: &[i8],
     rows: &[i8],
@@ -473,84 +448,36 @@ pub(crate) fn topk_sq8_words_dispatch(
     top_k: usize,
 ) -> Option<Vec<(u32, i32)>> {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi1") {
-        // SAFETY: 已检测 AVX2 与 BMI1 支持；公开入口已断言 stride/rows 边界，行号严格小于 row_count。
-        return Some(unsafe { topk_sq8_words_avx2(query, rows, stride, row_count, words, top_k) });
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (query, rows, stride, row_count, words, top_k);
-    None
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,bmi1")]
-unsafe fn topk_sq8_words_avx2(
-    query: &[i8],
-    rows: &[i8],
-    stride: usize,
-    row_count: usize,
-    words: &[u64],
-    top_k: usize,
-) -> Vec<(u32, i32)> {
-    use std::arch::x86_64::{
-        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_hadd_epi32, _mm256_add_epi32,
-        _mm256_castsi256_si128, _mm256_cvtepi8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256,
-        _mm256_madd_epi16, _mm256_setzero_si256,
-    };
-    let dim = query.len();
-    let word_count = row_count.div_ceil(64);
-    let limit_words = words.len().min(word_count);
-    let q_ptr = query.as_ptr();
-    let rows_ptr = rows.as_ptr();
-    let mut scored: Vec<(u32, i32)> = Vec::with_capacity(top_k.min(row_count));
-    for (wi, &raw_word) in words.iter().take(limit_words).enumerate() {
-        let mut w = raw_word;
-        while w != 0 {
-            let bit = w.trailing_zeros() as usize;
-            w &= w - 1;
-            let row = (wi << 6) + bit;
-            if row >= row_count {
-                break;
-            }
-            let row_u32 = row as u32;
-            let r_ptr = rows_ptr.wrapping_add(row * stride);
-            let mut acc: __m256i = _mm256_setzero_si256();
-            let mut col = 0_usize;
-            while col + 32 <= dim {
-                // SAFETY: col + 32 <= dim <= stride 且 row < row_count，读取 32 字节均在切片范围内。
-                let va = unsafe { _mm256_loadu_si256(q_ptr.wrapping_add(col) as *const __m256i) };
-                let vb = unsafe { _mm256_loadu_si256(r_ptr.wrapping_add(col) as *const __m256i) };
-                let lo_a = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(va));
-                let hi_a = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(va, 1));
-                let lo_b = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vb));
-                let hi_b = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vb, 1));
-                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(lo_a, lo_b));
-                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(hi_a, hi_b));
-                col += 32;
-            }
-            let sum4 = _mm_add_epi32(
-                _mm256_castsi256_si128(acc),
-                _mm256_extracti128_si256(acc, 1),
-            );
-            let sum2 = _mm_hadd_epi32(sum4, sum4);
-            let sum1 = _mm_hadd_epi32(sum2, sum2);
-            let mut total = i64::from(_mm_cvtsi128_si32(sum1));
-            while col < dim {
-                // SAFETY: col < dim <= stride 且 row < row_count，单字节读取不越界。
-                let qa = unsafe { *q_ptr.wrapping_add(col) };
-                let rb = unsafe { *r_ptr.wrapping_add(col) };
-                total += i64::from(qa) * i64::from(rb);
-                col += 1;
-            }
-            let dot = total as i32;
-            if scored.len() >= top_k
-                && let Some(&(last_row, min_kept)) = scored.last()
-                && (dot < min_kept || (dot == min_kept && row_u32 >= last_row))
-            {
-                continue;
-            }
-            crate::sym_i8::push_topk(&mut scored, top_k, row_u32, dot);
+    {
+        if std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+            && std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("bmi1")
+        {
+            // SAFETY: 已检测 AVX-512F/BW/VL 与 BMI1 支持；公开入口已断言边界。
+            return Some(unsafe {
+                super::x86_topk::topk_sq8_words_avx512bw(
+                    query, rows, stride, row_count, words, top_k,
+                )
+            });
+        }
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi1")
+        {
+            // SAFETY: 已检测 AVX2 与 BMI1 支持；公开入口已断言边界。
+            return Some(unsafe {
+                super::x86_topk::topk_sq8_words_avx2(query, rows, stride, row_count, words, top_k)
+            });
         }
     }
-    scored
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: 已检测 NEON 支持；公开入口已断言边界。
+        return Some(unsafe {
+            super::neon_kernels::topk_sq8_words_neon(query, rows, stride, row_count, words, top_k)
+        });
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let _ = (query, rows, stride, row_count, words, top_k);
+    None
 }

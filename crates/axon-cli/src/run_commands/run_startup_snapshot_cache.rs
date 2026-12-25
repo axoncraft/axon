@@ -8,7 +8,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, RwLock},
     thread,
     time::Instant,
 };
@@ -18,13 +18,13 @@ use super::run_startup_snapshot_fingerprint::startup_snapshot_fingerprint;
 
 /// 快照在指纹未变化时的最长复用时间。
 pub(crate) const STARTUP_SNAPSHOT_TTL_MS: u64 = 5 * 60 * 1_000;
-/// 缓存条目上限；Daemon 同时服务的 Workspace 数量有限。
-const STARTUP_SNAPSHOT_MAX_ENTRIES: usize = 4;
+/// 缓存条目上限；Daemon 同时服务的 Workspace 数量支持多会话并发场景。
+const STARTUP_SNAPSHOT_MAX_ENTRIES: usize = 32;
 
 /// 进程级启动快照缓存；跨线程共享且可克隆。
 #[derive(Clone)]
 pub(crate) struct StartupSnapshotCache {
-    entries: Arc<Mutex<HashMap<String, CacheEntry>>>,
+    entries: Arc<RwLock<HashMap<String, CacheEntry>>>,
     building: Arc<BuildingSet>,
 }
 
@@ -46,7 +46,7 @@ impl BuildingSet {
 impl Default for StartupSnapshotCache {
     fn default() -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
+            entries: Arc::new(RwLock::new(HashMap::new())),
             building: Arc::new(BuildingSet::new()),
         }
     }
@@ -57,6 +57,7 @@ struct CacheEntry {
     snapshot: Arc<RunStartupSnapshot>,
     fingerprint: String,
     verified_at_ms: u64,
+    last_accessed_ms: u64,
 }
 
 /// 进程级共享缓存实例。
@@ -120,7 +121,7 @@ impl StartupSnapshotCache {
     /// 作废一个 Workspace 的快照条目；下一次 `acquire` 必定重建。
     pub(crate) fn invalidate(&self, config_path: &Path, cwd: &Path) {
         let key = cache_key(config_path, cwd);
-        if let Ok(mut entries) = self.entries.lock() {
+        if let Ok(mut entries) = self.entries.write() {
             entries.remove(&key);
         }
     }
@@ -177,28 +178,31 @@ impl StartupSnapshotCache {
     }
 
     fn read(&self, key: &str) -> Option<CacheEntry> {
-        let entries = self.entries.lock().ok()?;
+        let entries = self.entries.read().ok()?;
         entries.get(key).cloned()
     }
 
     fn touch(&self, key: &str) {
-        let Ok(mut entries) = self.entries.lock() else {
+        let Ok(mut entries) = self.entries.write() else {
             return;
         };
+        let now = axon_time::unix_now_ms();
         if let Some(entry) = entries.get_mut(key) {
-            entry.verified_at_ms = axon_time::unix_now_ms();
+            entry.verified_at_ms = now;
+            entry.last_accessed_ms = now;
         }
     }
 
     fn store(&self, key: String, snapshot: Arc<RunStartupSnapshot>, fingerprint: String) {
-        let Ok(mut entries) = self.entries.lock() else {
+        let Ok(mut entries) = self.entries.write() else {
             return;
         };
+        let now = axon_time::unix_now_ms();
         if entries.len() >= STARTUP_SNAPSHOT_MAX_ENTRIES && !entries.contains_key(&key) {
-            // 淘汰最旧的条目；Workspace 数量远小于上限，无需更复杂的淘汰策略。
+            // 按 LRU 淘汰最久未访问条目。
             if let Some(oldest) = entries
                 .iter()
-                .min_by_key(|(_, entry)| entry.verified_at_ms)
+                .min_by_key(|(_, entry)| entry.last_accessed_ms)
                 .map(|(key, _)| key.clone())
             {
                 entries.remove(&oldest);
@@ -209,7 +213,8 @@ impl StartupSnapshotCache {
             CacheEntry {
                 snapshot,
                 fingerprint,
-                verified_at_ms: axon_time::unix_now_ms(),
+                verified_at_ms: now,
+                last_accessed_ms: now,
             },
         );
     }
@@ -218,7 +223,7 @@ impl StartupSnapshotCache {
     #[cfg(test)]
     pub(crate) fn expire_for_tests(&self, config_path: &Path, cwd: &Path) {
         let key = cache_key(config_path, cwd);
-        if let Ok(mut entries) = self.entries.lock()
+        if let Ok(mut entries) = self.entries.write()
             && let Some(entry) = entries.get_mut(&key)
         {
             entry.verified_at_ms = 0;

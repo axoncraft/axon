@@ -4,7 +4,9 @@ use crate::retrieval::pipeline_types::{
     LexRank, OVERLAY_TAG, OverlayCard, OverlayState, RankedRef, VecRank, active_now, bm25_norm,
     build_hit, fused_score, scope_matches_str,
 };
-use axon_memory_mmap::layout::{FLAG_ARCHIVED, FLAG_PALACE_ANCHOR, FLAG_SUPERSEDED};
+use axon_memory_mmap::layout::{
+    FLAG_ARCHIVED, FLAG_HAS_VECTOR, FLAG_PALACE_ANCHOR, FLAG_SUPERSEDED,
+};
 use axon_memory_simd::quantize_sym_i8;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -57,6 +59,7 @@ impl LibraryRuntime {
             return;
         };
 
+        let vector_store = self.vector_store_ref.read().ok().and_then(|g| g.clone());
         let hot_metas = snap.hot_metas();
         let path_metas = snap.path_metas();
         for (row, pm) in path_metas.iter().enumerate() {
@@ -67,9 +70,14 @@ impl LibraryRuntime {
                 Some((card, _)) if active_now(card, &table) => {
                     let q8_now = ((u32::from(card.confidence_bp) * 255) / 10_000) as u8;
                     let current_hash = card_content_hash(card);
+                    let vec_in_store = vector_store
+                        .as_ref()
+                        .is_some_and(|vs| vs.get(uri).is_some());
+                    let vec_synced = (hm.flags & FLAG_HAS_VECTOR != 0) || !vec_in_store;
                     let unchanged = card.updated_at_ms == snap.updated_at(row as u32)
                         && snap.stats_row(row as u32).content_xxh3 == current_hash
                         && was_active
+                        && vec_synced
                         && q8_now == hm.confidence_q8
                         && (hm.flags & FLAG_PALACE_ANCHOR != 0) == card.palace_anchor
                         && snap.namespace_of(row as u32) == card.namespace_ref;
@@ -313,12 +321,12 @@ pub fn search_sidecar(
         return Vec::new();
     }
 
-    let has_budget = query.max_tokens.is_some();
-    let candidate_limit = if has_budget {
-        (query.limit * 8).clamp(TOKEN_BUDGET_CANDIDATE_POOL, 512)
+    let eff_limit = if query.max_tokens.is_some() {
+        query.limit.max(TOKEN_BUDGET_CANDIDATE_POOL)
     } else {
-        (query.limit * 6).max(64)
+        query.limit
     };
+    let candidate_limit = (eff_limit * 6).clamp(64, 1_200);
 
     // 平均文档长度沿用可召回基线口径的 O(1) 近似
     let (_, base_recallable_sum) = snap.doc_len_sums();
@@ -501,14 +509,9 @@ pub fn search_sidecar(
                 let card_ref: &MemoryCard = &entry_arc.0;
                 let st = stats_for_row(id, card_ref);
                 let text_part = lr.map_or(0.0, |(_, s, _)| s);
-                let vec_part = vr.map_or(0.0, |(_, d)| (1.0 - d).max(0.0) * 6.0);
-                let trig_bonus = if lr.is_some_and(|(_, _, t)| t) {
-                    2.5
-                } else {
-                    0.0
-                };
-                let fused =
-                    fused_score(text_part, vec_part, trig_bonus, card_ref, st, query.now_ms);
+                let vec_dist = vr.map(|(_, d)| d);
+                let trig_hit = lr.is_some_and(|(_, _, t)| t);
+                let fused = fused_score(text_part, vec_dist, trig_hit, card_ref, st, query.now_ms);
                 let ts = card_ref.updated_at_ms;
                 ranked.push(RankedRef {
                     fused,
@@ -528,14 +531,9 @@ pub fn search_sidecar(
                 };
                 let st = deltas.get(&oc.card.card_id).copied().unwrap_or_default();
                 let text_part = lr.map_or(0.0, |(_, s, _)| s);
-                let vec_part = vr.map_or(0.0, |(_, d)| (1.0 - d).max(0.0) * 6.0);
-                let trig_bonus = if lr.is_some_and(|(_, _, t)| t) {
-                    2.5
-                } else {
-                    0.0
-                };
-                let fused =
-                    fused_score(text_part, vec_part, trig_bonus, &oc.card, st, query.now_ms);
+                let vec_dist = vr.map(|(_, d)| d);
+                let trig_hit = lr.is_some_and(|(_, _, t)| t);
+                let fused = fused_score(text_part, vec_dist, trig_hit, &oc.card, st, query.now_ms);
                 ranked.push(RankedRef {
                     fused,
                     id,
@@ -554,23 +552,24 @@ pub fn search_sidecar(
             rows.sort_by(|a, b| {
                 b.fused
                     .total_cmp(&a.fused)
-                    .then_with(|| a.ts.cmp(&b.ts))
+                    .then_with(|| b.ts.cmp(&a.ts))
                     .then_with(|| a.id.cmp(&b.id))
             });
         };
         sort_ranked(&mut ranked);
 
-        // 5. CSR 1~2 跳图谱扩散（最多补 8 个未入池目标）
+        // 5. CSR 1~2 跳图谱 BFS 扩散（1 跳优先，最多补 8 个未入池目标）
         let mut known_ids: Vec<u32> = ranked.iter().map(|r| r.id).collect();
         let mut spread: Vec<RankedRef> = Vec::new();
-        let mut frontier: Vec<(u32, f32, usize)> = Vec::new();
+        let mut frontier: std::collections::VecDeque<(u32, f32, usize)> =
+            std::collections::VecDeque::new();
         for r in ranked.iter().take(5) {
             if !r.is_overlay {
-                frontier.push((r.id, r.fused, 1));
+                frontier.push_back((r.id, r.fused, 1));
             }
         }
         let mut visited_rows: Vec<u32> = frontier.iter().map(|(r, _, _)| *r).collect();
-        while let Some((seed_row, seed_score, hop)) = frontier.pop() {
+        while let Some((seed_row, seed_score, hop)) = frontier.pop_front() {
             if hop > 2 || spread.len() >= 8 {
                 continue;
             }
@@ -594,7 +593,7 @@ pub fn search_sidecar(
                 {
                     let st = stats_for_row(edge.target, card_ref);
                     let bonus = seed_score * 0.15 * (f32::from(edge.weight_q8) / 255.0);
-                    let base_f = fused_score(0.0, 0.0, 0.0, card_ref, st, query.now_ms);
+                    let base_f = fused_score(0.0, None, false, card_ref, st, query.now_ms);
                     spread.push(RankedRef {
                         fused: base_f + bonus,
                         id: edge.target,
@@ -609,7 +608,7 @@ pub fn search_sidecar(
                     });
                     known_ids.push(edge.target);
                 }
-                frontier.push((edge.target, seed_score * 0.75, hop + 1));
+                frontier.push_back((edge.target, seed_score * 0.75, hop + 1));
             }
         }
         ranked.extend(spread);

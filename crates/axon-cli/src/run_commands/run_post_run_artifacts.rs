@@ -8,7 +8,7 @@ use axon_agent_runtime::{
     SelfIterationHookKind, SelfIterationReceiptInput, SelfIterationReceiptRecord,
     SelfIterationReceiptStoreRuntime, SelfIterationSubagentStatus, SelfIterationWriteDecision,
 };
-use axon_memory::init_memory_orchestrator;
+use axon_memory::MemoryHub;
 use axon_memory::{MemoryRuntimeQualityObservation, MemoryRuntimeQualityStore};
 
 use super::{
@@ -139,7 +139,7 @@ pub(super) fn record_runtime_quality(
     response: &RunResponse,
     quality: &PostRunSelfIterationQuality,
 ) -> Result<(), String> {
-    let orchestrator = init_memory_orchestrator(&payload.config_path, config)?;
+    let orchestrator = MemoryHub::shared_for_config(&payload.config_path, config)?;
     let usage = response.token_usage.unwrap_or_default();
     MemoryRuntimeQualityStore::open_for_root(&orchestrator.axon_root)
         .record_observation(&MemoryRuntimeQualityObservation {

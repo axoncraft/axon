@@ -1,6 +1,6 @@
 import type {
-  MemoryArchiveStatus, MemoryKind, MemoryKindCount, MemoryMatchSource, MemoryRecord,
-  MemoryScopeOption, MemoryWriteReceipt,
+  MemoryArchiveStatus, MemoryConsolidateResult, MemoryKind, MemoryKindCount, MemoryMatchSource,
+  MemoryRecord, MemoryScopeOption, MemoryWriteReceipt,
 } from '../../memoryTypes';
 import { MEMORY_KINDS } from '../memoryDraft';
 
@@ -50,6 +50,15 @@ export const writeNotice = ({ records }: MemoryWriteReceipt): string => {
     return `${prefix}，关键词立即可搜，语义向量正在后台生成`;
   }
   return records[0]?.reviseInPlace ? '已修订本条记忆，编号不变' : prefix;
+};
+
+export const consolidateNotice = (result: MemoryConsolidateResult): string => {
+  const parts: string[] = [];
+  if (result.sidecarsCompacted > 0) parts.push(`压实 ${result.sidecarsCompacted} 个索引库`);
+  if (result.autoArchived > 0) parts.push(`自然归档 ${result.autoArchived} 条`);
+  if (result.trashCleaned > 0) parts.push(`清理过期回收 ${result.trashCleaned} 条`);
+  if (result.embeddingsQueued > 0) parts.push(`回补向量 ${result.embeddingsQueued} 条`);
+  return parts.length > 0 ? `索引整理完成：${parts.join('，')}` : '索引已是最新状态';
 };
 
 export const memoryError = (error: unknown): string =>

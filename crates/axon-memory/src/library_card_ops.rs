@@ -25,9 +25,11 @@ pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraf
     }
     card.palace_anchor = draft.palace_anchor;
     card.depends_on = normalize_uri_list(&draft.depends_on);
+    card.derived_from = normalize_uri_list(&draft.derived_from);
+    card.caused_by = normalize_uri_list(&draft.caused_by);
 }
 
-fn normalize_uri_list(values: &[String]) -> Vec<String> {
+pub(crate) fn normalize_uri_list(values: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for value in values {
         let trimmed = value.trim();
@@ -51,11 +53,19 @@ pub(crate) fn normalize_library_root(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn validate_draft(draft: &CardWriteDraft) -> AxonResult<()> {
-    if draft.summary.trim().is_empty() {
+    let summary = draft.summary.trim();
+    if summary.is_empty() {
         return Err(AxonError::invalid_input("summary 不能为空"));
     }
-    if draft.evidence.trim().is_empty() {
+    if summary.chars().count() > 2_000 {
+        return Err(AxonError::invalid_input("summary 不能超过 2000 字符"));
+    }
+    let evidence = draft.evidence.trim();
+    if evidence.is_empty() {
         return Err(AxonError::invalid_input("evidence 不能为空"));
+    }
+    if evidence.chars().count() > 20_000 {
+        return Err(AxonError::invalid_input("evidence 不能超过 20000 字符"));
     }
     Ok(())
 }
@@ -197,9 +207,10 @@ pub(crate) fn scan_cards_into(
     }
 }
 
-/// 读取 `palace/*.md` 常驻文档（按文件名稳定排序）。
+/// 读取 `palace/*.md` 常驻文档（按文件名稳定排序，单文件上限 4 KiB）。
 #[must_use]
 pub fn read_palace_documents(library_root: &Path) -> Vec<String> {
+    const PALACE_FILE_MAX_BYTES: usize = 4_096;
     let Ok(entries) = std::fs::read_dir(library_root.join("palace")) else {
         return Vec::new();
     };
@@ -214,8 +225,24 @@ pub fn read_palace_documents(library_root: &Path) -> Vec<String> {
     files
         .into_iter()
         .take(16)
-        .filter_map(|file| std::fs::read_to_string(file).ok())
-        .map(|text| text.trim().chars().take(2_000).collect::<String>())
-        .filter(|s| !s.is_empty())
+        .filter_map(|file| {
+            let text = std::fs::read_to_string(&file).ok()?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.len() > PALACE_FILE_MAX_BYTES {
+                axon_logger::warning(&format!(
+                    "palace 文档超过 4 KiB，已截断: {}",
+                    file.display()
+                ));
+                let mut end = PALACE_FILE_MAX_BYTES;
+                while end > 0 && !trimmed.is_char_boundary(end) {
+                    end -= 1;
+                }
+                return Some(trimmed[..end].to_owned());
+            }
+            Some(trimmed.to_owned())
+        })
         .collect()
 }

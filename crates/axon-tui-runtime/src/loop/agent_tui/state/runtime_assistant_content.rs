@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use axon_memory::project_memory_citation_text;
+use axon_domain::project_memory_citation_text;
 
 use crate::r#loop::agent_tui::state::AgentTuiState;
 use crate::surface::cell::RenderCellData;

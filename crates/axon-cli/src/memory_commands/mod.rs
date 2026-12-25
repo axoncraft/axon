@@ -13,6 +13,7 @@ use crate::{
     setup_commands::env_path_for_config,
 };
 
+mod bench;
 mod consolidate;
 mod core_commands;
 mod export;
@@ -23,6 +24,7 @@ mod render;
 mod view;
 mod write_command;
 
+pub use bench::MemoryBenchCommand;
 pub use consolidate::MemoryConsolidateCommand;
 pub use core_commands::{MemoryDoctorCommand, MemoryListCommand, MemorySearchCommand};
 pub use export::MemoryExportCommand;
@@ -32,6 +34,7 @@ pub use inspect::MemoryInspectCommand;
 pub use quality::MemoryQualityCommand;
 pub use write_command::MemoryWriteCommand;
 
+use bench::run_memory_bench;
 use consolidate::run_memory_consolidate;
 use core_commands::{run_memory_doctor, run_memory_list, run_memory_search, run_memory_stats};
 use export::run_memory_export;
@@ -75,6 +78,8 @@ pub enum MemorySubcommand {
     Archive(MemoryArchiveCommand),
     /// 写入一条 Markdown 记忆卡片（立即可搜）。
     Write(MemoryWriteCommand),
+    /// 在隔离临时目录运行混合检索基准并输出延迟分位数。
+    Bench(MemoryBenchCommand),
 }
 
 /// Memory list 状态过滤。
@@ -158,6 +163,7 @@ pub fn run_memory(
         MemorySubcommand::Forget(cmd) => run_memory_forget(format, &context, cmd),
         MemorySubcommand::Archive(cmd) => run_memory_archive(format, &context, cmd),
         MemorySubcommand::Write(cmd) => run_memory_write(format, &context, cmd),
+        MemorySubcommand::Bench(cmd) => run_memory_bench(format, cmd),
     }
 }
 
@@ -170,6 +176,7 @@ impl MemoryCliContext {
     pub fn open(config_path: &Path, config: &AxonConfig) -> Result<Self, String> {
         let axon_root = axon_memory::resolve_memory_axon_root(config_path)?;
         let orchestrator = MemoryHub::shared_for_config(config_path, config)?;
+        crate::daemon_memory_maintenance::register_known_workspaces(&orchestrator);
         Ok(Self {
             axon_root,
             orchestrator,

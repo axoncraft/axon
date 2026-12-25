@@ -97,11 +97,12 @@ impl MemoryRuntimeQualityStore {
         &self.path
     }
 
-    /// 按 `observation_id` 幂等追加/覆盖观测（覆盖时重写紧凑 JSONL）。
+    /// 按 `observation_id` 顺序追加观测（O(1)）；文件超过 4096 行时才触发一次去重压缩。
     pub fn record_observation(
         &self,
         observation: &MemoryRuntimeQualityObservation,
     ) -> AxonResult<()> {
+        const COMPACT_LINE_THRESHOLD: usize = 4_096;
         if observation.observation_id.trim().is_empty() || observation.recorded_at_ms == 0 {
             return Err(AxonError::memory_persistence("Memory 质量观测参数无效"));
         }
@@ -112,16 +113,30 @@ impl MemoryRuntimeQualityStore {
             std::fs::create_dir_all(parent)
                 .map_err(|e| AxonError::memory_persistence(format!("创建质量目录失败: {e}")))?;
         }
-        let mut map = self.read_map()?;
-        map.insert(observation.observation_id.clone(), observation.clone());
-        let mut body = String::new();
-        for item in map.values() {
-            if let Ok(line) = serde_json::to_string(item) {
-                body.push_str(&line);
-                body.push('\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| AxonError::memory_persistence(format!("打开质量观测日志失败: {e}")))?;
+        let line = serde_json::to_string(observation)
+            .map_err(|e| AxonError::memory_persistence(format!("序列化质量观测失败: {e}")))?;
+        writeln!(file, "{line}")
+            .map_err(|e| AxonError::memory_persistence(format!("追加质量观测失败: {e}")))?;
+        drop(file);
+        if let Ok(text) = std::fs::read_to_string(&self.path)
+            && text.lines().count() > COMPACT_LINE_THRESHOLD
+        {
+            let map = self.read_map()?;
+            let mut body = String::new();
+            for item in map.values() {
+                if let Ok(row) = serde_json::to_string(item) {
+                    body.push_str(&row);
+                    body.push('\n');
+                }
             }
+            atomic_write_bytes(&self.path, body.as_bytes())?;
         }
-        atomic_write_bytes(&self.path, body.as_bytes())
+        Ok(())
     }
 
     /// 聚合全部观测。

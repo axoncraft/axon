@@ -12,12 +12,13 @@ pub mod index {
 }
 pub mod library;
 pub(crate) mod library_card_ops;
+pub(crate) mod library_maintain;
 pub mod library_query;
 pub(crate) mod library_refresh;
 pub(crate) mod library_sync;
+pub(crate) mod library_table;
 pub mod query;
 pub mod read;
-pub(crate) mod registry_catalog;
 pub mod retrieval;
 pub mod scope;
 /// 原子文件存储、外部监听与统计模块。
@@ -29,23 +30,21 @@ pub mod storage {
 }
 
 mod aging;
-#[path = "citation/citation.rs"]
-mod citation;
 
 pub use aging::{
     CardAgingView, LessonFreshness, MAX_BASIS_POINTS, MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS,
     MEMORY_DEFAULT_HALF_LIFE_DAYS, aging_score_basis_points, is_active_card, is_active_recallable,
     is_lesson_kind, lesson_freshness, should_archive,
 };
+pub use axon_domain::{
+    MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
+    MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
+};
 pub use card::{
     CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
     CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome, MemoryCard,
-    MemoryCardRecord, card_content_hash, estimate_l1_tokens, half_life_days_for_kind,
-    is_personal_kind, memory_origin_code, origin_for_kind,
-};
-pub use citation::{
-    MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
-    MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
+    MemoryCardRecord, SimilarExistingCard, card_content_hash, estimate_l1_tokens,
+    half_life_days_for_kind, is_personal_kind, memory_origin_code, origin_for_kind,
 };
 pub use embedding::{
     MEMORY_EMBEDDING_ARK_MULTIMODAL_PATH, MEMORY_EMBEDDING_DASHSCOPE_PATH,
@@ -61,8 +60,8 @@ pub use embedding::{
 pub(crate) use hub::hub_search;
 pub use hub::{
     MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryArchiveStatus, MemoryHub, MemoryKindCount,
-    MemoryOrchestrator, MemoryRetrievalMode, MemoryScopeFacet, MemoryTimelineCursor,
-    MemoryVisibility, init_memory_orchestrator, resolve_memory_axon_root, scope_refs_for_cwd,
+    MemoryRetrievalMode, MemoryScopeFacet, MemoryTimelineCursor, MemoryVisibility,
+    resolve_memory_axon_root, scope_refs_for_cwd,
 };
 pub use hub_search::TimelineQuery;
 pub use library::{CardLineage, LibraryRuntime};

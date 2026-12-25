@@ -334,6 +334,7 @@ fn try_run_daemon_host(
     workers::start_background_workers(
         &host,
         cron_adapter,
+        command.config_path.clone(),
         Arc::clone(&workers_running),
         Arc::clone(&host_fenced),
         Arc::clone(&maintenance_signal),

@@ -2,8 +2,7 @@
 
 use axon_domain::{AxonError, AxonResult};
 use axon_memory::{
-    MemoryArchiveStatus, MemoryHub, MemoryOrchestrator, MemoryVisibility, is_active_recallable,
-    should_archive,
+    MemoryArchiveStatus, MemoryHub, MemoryVisibility, is_active_recallable, should_archive,
 };
 
 /// 进程内后台维护默认周期（1 小时）。
@@ -15,7 +14,7 @@ pub const MEMORY_CONSOLIDATION_REASON_CONFLICT_ARCHIVED: &str = "conflictArchive
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryConsolidationInput<'a> {
     /// Memory 中枢。
-    pub orchestrator: &'a MemoryOrchestrator,
+    pub orchestrator: &'a MemoryHub,
     /// 当前时间毫秒。
     pub now_ms: u64,
 }
@@ -38,12 +37,6 @@ pub struct MemoryConsolidationReport {
     pub ttl_cleaned: usize,
     /// 低活性归档数。
     pub low_activity_archived: usize,
-    /// 兼容字段：恒为 0（重复写在源头自动合并）。
-    pub duplicate_tombstones: usize,
-    /// 兼容字段：恒为 0（冲突由显式 supersedes 替代处理）。
-    pub conflict_archived: usize,
-    /// 兼容字段：恒为 0（无外部派生投影表）。
-    pub projection_pruned_records: usize,
     /// 维护后活跃卡片数。
     pub active_records: usize,
     /// 是否不持久化 prompt 原文。
@@ -131,9 +124,6 @@ fn run_maintenance_pass(
     Ok(MemoryConsolidationReport {
         ttl_cleaned: trash_cleaned,
         low_activity_archived,
-        duplicate_tombstones: 0,
-        conflict_archived: 0,
-        projection_pruned_records: 0,
         active_records: summary.active,
         ref_only: true,
         remote_write_allowed: false,

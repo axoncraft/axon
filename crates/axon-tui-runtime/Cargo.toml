@@ -13,7 +13,6 @@ axon-domain = { path = "../axon-domain" }
 axon-fs-walk = { path = "../axon-fs-walk" }
 axon-jsonl = { path = "../axon-jsonl" }
 axon-logger = { path = "../axon-logger" }
-axon-memory = { path = "../axon-memory" }
 axon-process = { path = "../axon-process" }
 axon-protocol = { path = "../axon-protocol" }
 axon-session-runtime = { path = "../axon-session-runtime" }

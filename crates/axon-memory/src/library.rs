@@ -1,9 +1,8 @@
 //! `MemoryLibrary`：单个物理卡片库（Personal 库或某个 Workspace 库）的权威读写与治理入口。
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 
 use axon_domain::{AxonError, AxonResult};
 
@@ -24,125 +23,7 @@ use crate::storage::watcher::ExternalCardWatcher;
 use arc_swap::{ArcSwap, ArcSwapOption};
 
 pub use crate::library_query::{CardLineage, LibrarySummary};
-
-/// 卡片表快照（不可变条目共享 `Arc`，增量更新零深拷贝历史卡片正文）。
-#[derive(Debug, Clone, Default)]
-pub struct CardTableSnapshot {
-    /// 路径到卡片与向量状态的映射（BTreeMap 保证遍历顺序稳定）。
-    pub cards_by_path: BTreeMap<PathBuf, Arc<(MemoryCard, CardEmbeddingStatus)>>,
-    /// 卡片 ID 到路径索引。
-    pub id_to_path: HashMap<u64, PathBuf>,
-    /// 卡片 URI 到路径索引。
-    pub uri_to_path: HashMap<String, PathBuf>,
-    /// 被替代旧 URI 到新卡路径索引。
-    pub superseded_uri_map: HashMap<String, PathBuf>,
-    /// 按 `card_id` 直接索引的卡片引用（O(1) 查询，避免 uri -> path -> BTreeMap 二次字符串比较）。
-    pub by_id: HashMap<u64, Arc<(MemoryCard, CardEmbeddingStatus)>>,
-    /// 按 `uri` 直接索引的卡片引用（O(1) 查询）。
-    pub by_uri: HashMap<String, Arc<(MemoryCard, CardEmbeddingStatus)>>,
-}
-
-impl CardTableSnapshot {
-    /// 按 ID 查卡片。
-    pub fn find_by_id(&self, card_id: u64) -> Option<&(MemoryCard, CardEmbeddingStatus)> {
-        self.by_id.get(&card_id).map(|entry| entry.as_ref())
-    }
-
-    /// 按 URI 查卡片。
-    pub fn find_by_uri(&self, uri: &str) -> Option<&(MemoryCard, CardEmbeddingStatus)> {
-        self.by_uri.get(uri).map(|entry| entry.as_ref())
-    }
-
-    /// 浅拷贝索引外壳与条目 `Arc`（零深拷贝卡片正文）。
-    pub fn shallow_clone(&self) -> Self {
-        Self {
-            cards_by_path: self.cards_by_path.clone(),
-            id_to_path: self.id_to_path.clone(),
-            uri_to_path: self.uri_to_path.clone(),
-            superseded_uri_map: self.superseded_uri_map.clone(),
-            by_id: self.by_id.clone(),
-            by_uri: self.by_uri.clone(),
-        }
-    }
-
-    /// 插入一张卡片并同步维护 ID / URI 索引。
-    pub fn insert_card_shared(
-        &mut self,
-        path: PathBuf,
-        card: MemoryCard,
-        status: CardEmbeddingStatus,
-    ) {
-        self.id_to_path.insert(card.card_id, path.clone());
-        self.uri_to_path.insert(card.uri.clone(), path.clone());
-        let entry = Arc::new((card, status));
-        self.by_id.insert(entry.0.card_id, Arc::clone(&entry));
-        self.by_uri.insert(entry.0.uri.clone(), Arc::clone(&entry));
-        self.cards_by_path.insert(path, entry);
-    }
-
-    /// 移除指定路径卡片并同步清理索引。
-    pub fn remove_card_shared(&mut self, path: &Path) {
-        if let Some(entry) = self.cards_by_path.remove(path) {
-            let (card, _) = entry.as_ref();
-            if self.id_to_path.get(&card.card_id).map(PathBuf::as_path) == Some(path) {
-                self.id_to_path.remove(&card.card_id);
-            }
-            if self.uri_to_path.get(&card.uri).map(PathBuf::as_path) == Some(path) {
-                self.uri_to_path.remove(&card.uri);
-            }
-            if self
-                .by_id
-                .get(&card.card_id)
-                .is_some_and(|e| Arc::ptr_eq(e, &entry))
-            {
-                self.by_id.remove(&card.card_id);
-            }
-            if self
-                .by_uri
-                .get(&card.uri)
-                .is_some_and(|e| Arc::ptr_eq(e, &entry))
-            {
-                self.by_uri.remove(&card.uri);
-            }
-        }
-    }
-
-    /// 判断卡片是否已被其它活跃卡替代。
-    pub fn is_superseded(&self, card: &MemoryCard) -> bool {
-        self.superseded_uri_map.contains_key(&card.uri)
-    }
-
-    /// 返回替代该卡的最新活跃卡。
-    pub fn superseding_card(&self, card: &MemoryCard) -> Option<&MemoryCard> {
-        let path = self.superseded_uri_map.get(&card.uri)?;
-        self.cards_by_path.get(path).map(|entry| &entry.0)
-    }
-
-    /// 重建替代关系索引。
-    pub fn rebuild_relations(&mut self) {
-        self.superseded_uri_map.clear();
-        let active_cards: Vec<(&Path, &MemoryCard)> = self
-            .cards_by_path
-            .iter()
-            .filter(|(_, entry)| !entry.0.archived)
-            .map(|(p, entry)| (p.as_path(), &entry.0))
-            .collect();
-        for (path, card) in active_cards {
-            for old_uri in &card.supersedes {
-                let should_replace = self
-                    .superseded_uri_map
-                    .get(old_uri)
-                    .and_then(|existing_path| self.cards_by_path.get(existing_path))
-                    .map(|entry| &entry.0)
-                    .is_none_or(|existing_card| card.updated_at_ms >= existing_card.updated_at_ms);
-                if should_replace {
-                    self.superseded_uri_map
-                        .insert(old_uri.clone(), path.to_path_buf());
-                }
-            }
-        }
-    }
-}
+pub use crate::library_table::CardTableSnapshot;
 
 /// 单库运行态。
 pub struct LibraryRuntime {
@@ -165,8 +46,16 @@ pub struct LibraryRuntime {
     pub(crate) self_weak: OnceLock<Weak<LibraryRuntime>>,
     pub(crate) table_revision: AtomicU64,
     pub(crate) sidecar_epoch: AtomicU64,
+    pub(crate) vector_revision: AtomicU64,
+    pub(crate) palace_revision: AtomicU64,
+    pub(crate) last_write_ms: AtomicU64,
     pub(crate) reconciled_key: AtomicU64,
+    pub(crate) model_fingerprint: RwLock<String>,
+    pub(crate) personal_snapshot_cache: RwLock<(u64, u64, usize, Arc<Vec<String>>)>,
+    pub(crate) sync_wake: (Mutex<bool>, Condvar),
+    pub(crate) has_watcher: AtomicBool,
     pub(crate) sidecar_check: Mutex<crate::library_refresh::SidecarCheckState>,
+    pub(crate) sidecar_check_inflight: AtomicBool,
     pub(crate) refresh_in_progress: AtomicBool,
 }
 
@@ -212,8 +101,16 @@ impl LibraryRuntime {
             self_weak: OnceLock::new(),
             table_revision: AtomicU64::new(1),
             sidecar_epoch: AtomicU64::new(1),
+            vector_revision: AtomicU64::new(1),
+            palace_revision: AtomicU64::new(1),
+            last_write_ms: AtomicU64::new(0),
             reconciled_key: AtomicU64::new(u64::MAX),
+            model_fingerprint: RwLock::new("disabled".to_owned()),
+            personal_snapshot_cache: RwLock::new((0, 0, 0, Arc::new(Vec::new()))),
+            sync_wake: (Mutex::new(false), Condvar::new()),
+            has_watcher: AtomicBool::new(false),
             sidecar_check: Mutex::new(crate::library_refresh::SidecarCheckState::default()),
+            sidecar_check_inflight: AtomicBool::new(false),
             refresh_in_progress: AtomicBool::new(false),
         });
 
@@ -230,13 +127,17 @@ impl LibraryRuntime {
         }
 
         let weak_rt = Arc::downgrade(&runtime);
-        if let Ok(watcher) = ExternalCardWatcher::start(&library_root, move |upserts, _, diags| {
+        if let Ok(watcher) = ExternalCardWatcher::start(&library_root, move |palace_dirty| {
             if let Some(rt) = weak_rt.upgrade() {
-                rt.apply_watcher_delta(upserts, diags);
+                if palace_dirty {
+                    rt.bump_palace_revision();
+                }
+                rt.schedule_disk_refresh();
             }
         }) && let Ok(mut slot) = runtime.watcher.lock()
         {
             *slot = Some(watcher);
+            runtime.has_watcher.store(true, Ordering::Release);
         }
         crate::library_refresh::spawn_background_sync(&runtime);
         Ok(runtime)
@@ -245,7 +146,8 @@ impl LibraryRuntime {
     pub(crate) fn current_overlay_key(&self) -> u64 {
         let rev = self.table_revision.load(Ordering::Acquire);
         let epoch = self.sidecar_epoch.load(Ordering::Acquire);
-        (rev << 32) | (epoch & 0xFFFF_FFFF)
+        let vrev = self.vector_revision.load(Ordering::Acquire);
+        (rev << 32) ^ (vrev.rotate_left(17)) ^ (epoch & 0xFFFF_FFFF)
     }
 
     pub(crate) fn bump_table_revision(&self) {
@@ -256,6 +158,54 @@ impl LibraryRuntime {
     pub(crate) fn bump_sidecar_epoch(&self) {
         self.sidecar_epoch.fetch_add(1, Ordering::AcqRel);
         self.reconciled_key.store(u64::MAX, Ordering::Release);
+    }
+
+    pub(crate) fn bump_vector_revision(&self) {
+        self.vector_revision.fetch_add(1, Ordering::AcqRel);
+        self.reconciled_key.store(u64::MAX, Ordering::Release);
+    }
+
+    pub(crate) fn bump_palace_revision(&self) {
+        self.palace_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 设置当前库关联的向量模型指纹。
+    pub fn set_model_fingerprint(&self, fingerprint: &str) {
+        if let Ok(mut guard) = self.model_fingerprint.write() {
+            guard.clear();
+            guard.push_str(fingerprint);
+        }
+    }
+
+    /// 读取当前库关联的向量模型指纹。
+    #[must_use]
+    pub fn model_fingerprint(&self) -> String {
+        self.model_fingerprint
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "disabled".to_owned())
+    }
+
+    /// 当前挂载侧车代际 ID（若未生成返回 `None`）。
+    #[must_use]
+    pub fn current_generation_id(&self) -> Option<String> {
+        self.sidecar
+            .load_full()
+            .map(|snap| snap.manifest.generation_id.clone())
+    }
+
+    /// 记录一条库级诊断（去重）。
+    pub(crate) fn record_diagnostic(&self, relative_path: String, message: String) {
+        if let Ok(mut d) = self.diagnostics.write()
+            && !d
+                .iter()
+                .any(|item| item.relative_path == relative_path && item.message == message)
+        {
+            d.push(CardDiagnostic {
+                relative_path,
+                message,
+            });
+        }
     }
 
     /// 当前只读卡片表快照（纯内存读取，不在搜索热路径做文件系统扫描）。
@@ -279,32 +229,56 @@ impl LibraryRuntime {
         }
     }
 
+    /// 零阻塞查找同命名空间/同类型的近似重复活跃卡（仅读取内存缓存与侧车向量）。
+    #[must_use]
+    pub fn find_similar_existing_card(
+        &self,
+        new_card: &MemoryCard,
+        new_vec: &[f32],
+        vector_store: &MemoryVectorStore,
+        threshold: f32,
+    ) -> Option<crate::card::types::SimilarExistingCard> {
+        let table = self.read_snapshot();
+        let mut best: Option<(f32, &MemoryCard)> = None;
+        for entry in table.cards_by_path.values() {
+            let card = &entry.0;
+            if card.card_id == new_card.card_id
+                || card.namespace_ref != new_card.namespace_ref
+                || card.kind != new_card.kind
+                || card.archived
+                || table.is_superseded(card)
+            {
+                continue;
+            }
+            let Some(existing_vec) = self.vector_for_card(card, vector_store) else {
+                continue;
+            };
+            if existing_vec.len() != new_vec.len() {
+                continue;
+            }
+            let sim = axon_memory_simd::cosine_similarity(new_vec, &existing_vec);
+            if sim > threshold && best.is_none_or(|(b, _)| sim > b) {
+                best = Some((sim, card));
+            }
+        }
+        best.map(|(sim, card)| crate::card::types::SimilarExistingCard {
+            card_id: card.card_id,
+            uri: card.uri.clone(),
+            summary: card.summary.clone(),
+            similarity_bp: (sim * 10_000.0).round().clamp(0.0, 10_000.0) as u16,
+        })
+    }
+
     pub(crate) fn replace_table(&self, snapshot: CardTableSnapshot) {
         if let Ok(mut guard) = self.table.write() {
             *guard = Arc::new(snapshot);
         }
         self.index_dirty.store(true, Ordering::Relaxed);
+        self.last_write_ms
+            .store(crate::now_unix_ms(), Ordering::Release);
         self.bump_table_revision();
         self.reconcile_overlay_if_needed_fast();
-        self.maybe_spawn_background_compact(64);
-    }
-
-    fn apply_watcher_delta(
-        &self,
-        upserts: Vec<(PathBuf, MemoryCard, CardEmbeddingStatus)>,
-        diagnostics: Vec<CardDiagnostic>,
-    ) {
-        let _ = upserts;
-        if let Ok(mut d) = self.diagnostics.write() {
-            for diag in diagnostics {
-                if !d.iter().any(|item| {
-                    item.relative_path == diag.relative_path && item.message == diag.message
-                }) {
-                    d.push(diag);
-                }
-            }
-        }
-        self.schedule_disk_refresh();
+        self.maybe_spawn_background_compact(16);
     }
 
     /// 写入新卡（含同 summary 合并与 `supersedes_ids` 替代）。
@@ -408,6 +382,18 @@ impl LibraryRuntime {
                     .map(|s| s.trim().to_owned())
                     .filter(|s| s.starts_with("mem://"))
                     .collect(),
+                derived_from: draft
+                    .derived_from
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| s.starts_with("mem://"))
+                    .collect(),
+                caused_by: draft
+                    .caused_by
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| s.starts_with("mem://"))
+                    .collect(),
                 evidence: draft.evidence.trim().to_owned(),
                 body: draft
                     .body
@@ -474,6 +460,7 @@ impl LibraryRuntime {
             merged_existing,
             embedding_status: initial_status,
             embedding_reason: None,
+            similar_existing: None,
         })
     }
 
@@ -611,40 +598,27 @@ impl LibraryRuntime {
         Ok(updated)
     }
 
+    /// 仅在内存中更新 embedding 状态并触发 overlay/压实同步（绝不改写 `.md` 破坏 Prompt Cache）。
     pub(crate) fn update_embedding_status(&self, card_id: u64, status: CardEmbeddingStatus) {
-        let Ok(_guard) = FileWriteLock::acquire(&self.library_root.join(".index"), "write") else {
-            return;
-        };
-        let _ = self.refresh_from_disk(true);
-        let mut next = self.read_snapshot().shallow_clone();
-        if let Some(path) = next.id_to_path.get(&card_id).cloned()
-            && let Some((card, cur)) = next.find_by_id(card_id)
-            && *cur != status
-        {
-            let _ = atomic_write_bytes(&path, serialize_card_markdown(card, status).as_bytes());
-            self.update_known_stamp(&path);
-            next.insert_card_shared(path, card.clone(), status);
-            self.replace_table(next);
-        }
-    }
-
-    /// 清理超过 30 天的 `.trash/` 文件。
-    pub fn maintain(&self, now_ms: u64) -> usize {
-        let _ = now_ms;
-        const TRASH_TTL_MS: u64 = 30 * 24 * 3_600 * 1_000;
-        let mut removed = 0usize;
-        if let Ok(entries) = std::fs::read_dir(self.library_root.join(".trash")) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata()
-                    && let Ok(modified) = meta.modified()
-                    && let Ok(elapsed) = modified.elapsed()
-                    && elapsed.as_millis() as u64 > TRASH_TTL_MS
-                    && std::fs::remove_file(entry.path()).is_ok()
-                {
-                    removed += 1;
-                }
+        let changed = if let Ok(mut guard) = self.table.write() {
+            let mut next = (**guard).shallow_clone();
+            if let Some(path) = next.id_to_path.get(&card_id).cloned()
+                && let Some((card, cur)) = next.find_by_id(card_id)
+                && *cur != status
+            {
+                next.insert_card_shared(path, card.clone(), status);
+                *guard = Arc::new(next);
+                true
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if changed {
+            self.bump_vector_revision();
+            self.reconcile_overlay_if_needed_fast();
+            self.maybe_spawn_background_compact(16);
         }
-        removed
     }
 }

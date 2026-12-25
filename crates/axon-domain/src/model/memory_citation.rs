@@ -1,6 +1,6 @@
 //! Memory citation 解析。
 
-use axon_domain::MemoryId;
+use crate::MemoryId;
 
 /// Memory citation 起始标签。
 pub const MEMORY_CITATION_START_TAG: &str = "<oai-mem-citation>";

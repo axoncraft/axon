@@ -549,17 +549,9 @@ fn doctor_persona_check() -> DoctorCheck {
     )
 }
 
-fn doctor_memory_check() -> DoctorCheck {
-    let names = registered_command_names();
-    if names.contains(&"memory".to_owned()) {
-        DoctorCheck::ok(
-            DOCTOR_CHECK_MEMORY,
-            "memory 命令已注册，memory recall/write 边界就绪",
-        )
-    } else {
-        DoctorCheck::failed(DOCTOR_CHECK_MEMORY, "memory 命令注册表不可用")
-    }
-}
+#[path = "doctor_memory_check.rs"]
+mod doctor_memory_check;
+use doctor_memory_check::doctor_memory_check;
 
 fn doctor_lsp_check() -> DoctorCheck {
     let catalog = LspCatalogRuntime::catalog();

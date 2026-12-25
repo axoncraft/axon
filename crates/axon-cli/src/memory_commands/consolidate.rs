@@ -13,6 +13,9 @@ pub struct MemoryConsolidateCommand {
     /// 只预览，不修改卡片。
     #[arg(long)]
     pub dry_run: bool,
+    /// 输出语义相似（cosine > 0.88）的合并建议簇（仅建议，不自动改写）。
+    #[arg(long)]
+    pub propose: bool,
 }
 
 pub(super) fn run_memory_consolidate(
@@ -35,6 +38,11 @@ pub(super) fn run_memory_consolidate(
     } else {
         context.orchestrator.compact_all_libraries()
     };
+    let merge_proposals = if command.propose {
+        propose_similar_clusters(&context.orchestrator)
+    } else {
+        Vec::new()
+    };
     match result {
         Ok(report) => render_value(
             format,
@@ -48,6 +56,7 @@ pub(super) fn run_memory_consolidate(
                 "activeRecords": report.active_records,
                 "refOnly": report.ref_only,
                 "remoteWriteAllowed": report.remote_write_allowed,
+                "mergeProposals": merge_proposals,
                 "explanations": report.explanations.iter().map(|e| json!({
                     "action": e.action,
                     "affectedRecords": e.affected_records,
@@ -57,4 +66,47 @@ pub(super) fn run_memory_consolidate(
         ),
         Err(error) => cli_error(error.to_string()),
     }
+}
+
+fn propose_similar_clusters(hub: &axon_memory::MemoryHub) -> Vec<serde_json::Value> {
+    let mut clusters = Vec::new();
+    let vs = hub.vector_store();
+    for lib in hub.all_libraries_including_registered() {
+        let snap = lib.snapshot();
+        let active: Vec<_> = snap
+            .cards_by_path
+            .values()
+            .map(|e| &e.0)
+            .filter(|c| !c.archived && !snap.is_superseded(c))
+            .filter_map(|c| lib.vector_for_card(c, vs).map(|v| (c, v)))
+            .collect();
+        let mut used = vec![false; active.len()];
+        for i in 0..active.len() {
+            if used[i] {
+                continue;
+            }
+            let mut group = vec![i];
+            for j in (i + 1)..active.len() {
+                if used[j] || active[i].1.len() != active[j].1.len() {
+                    continue;
+                }
+                let dist = axon_memory::embedding::cosine_distance(&active[i].1, &active[j].1);
+                if (1.0 - dist) > 0.88 {
+                    group.push(j);
+                    used[j] = true;
+                }
+            }
+            if group.len() > 1 {
+                used[i] = true;
+                clusters.push(json!({
+                    "cards": group.iter().map(|&idx| json!({
+                        "memoryId": active[idx].0.card_id.to_string(),
+                        "uri": active[idx].0.uri,
+                        "summary": active[idx].0.summary,
+                    })).collect::<Vec<_>>(),
+                }));
+            }
+        }
+    }
+    clusters
 }

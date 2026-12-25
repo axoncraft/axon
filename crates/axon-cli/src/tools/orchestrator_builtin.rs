@@ -299,6 +299,7 @@ pub(super) fn execute_memory_search(
         },
     };
 
+    let search_timeout = std::time::Duration::from_millis(1_500).min(context.timeout);
     match context.memory_write_runtime.search_with_budget(
         AgentMemorySearchInput {
             config_path,
@@ -306,7 +307,7 @@ pub(super) fn execute_memory_search(
             query,
             limit,
             now_ms: now_ms(),
-            timeout: context.timeout,
+            timeout: search_timeout,
             is_root_agent: context.current_agent_path.is_root(),
             time_range,
         },
@@ -454,25 +455,38 @@ pub(super) fn execute_memory_write(
             } else {
                 "Memory 未通过准入"
             };
+            let mut payload = serde_json::json!({
+                "kind": "memory_write",
+                "memoryId": memory_id,
+                "uri": report.uri,
+                "cardPath": report.card_path,
+                "mergedExisting": report.merged_existing,
+                "supersededMemoryIds": report
+                    .superseded_memory_ids
+                    .iter()
+                    .map(|memory_id| memory_id.0.to_string())
+                    .collect::<Vec<_>>(),
+                "embeddingStatus": report.embedding_status,
+                "admissionAccepted": report.admission_accepted,
+                "admissionReason": report.admission_reason,
+            });
+            if let Some(similar) = &report.similar_existing
+                && let Some(obj) = payload.as_object_mut()
+            {
+                obj.insert(
+                    "similarExisting".to_owned(),
+                    serde_json::json!({
+                        "memoryId": similar.card_id.to_string(),
+                        "uri": similar.uri,
+                        "summary": similar.summary,
+                        "similarityBasisPoints": similar.similarity_bp,
+                    }),
+                );
+            }
             completed_tool_receipt(
                 tool_call,
                 format!("{status}：{}", report.admission_reason),
-                Some(serde_json::json!({
-                    "kind": "memory_write",
-                    "memoryId": memory_id,
-                    "uri": report.uri,
-                    "cardPath": report.card_path,
-                    "mergedExisting": report.merged_existing,
-                    "supersededMemoryIds": report
-                        .superseded_memory_ids
-                        .iter()
-                        .map(|memory_id| memory_id.0)
-                        .collect::<Vec<_>>(),
-                    "embeddingStatus": report.embedding_status,
-                    "admissionAccepted": report.admission_accepted,
-                    "admissionReason": report.admission_reason,
-                    "needsRepair": report.needs_repair,
-                })),
+                Some(payload),
                 false,
             )
         }

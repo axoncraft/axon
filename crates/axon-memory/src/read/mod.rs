@@ -7,13 +7,9 @@ use std::time::Duration;
 use axon_config::AxonConfig;
 use axon_domain::MemorySourceOrigin;
 
-use crate::hub::{MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryHub, init_memory_orchestrator};
+use crate::hub::{MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryHub};
 use crate::retrieval::{MemoryHybridHit, MemoryHybridScope};
 
-pub use crate::citation::{
-    MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
-    MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
-};
 pub use crate::embedding::{
     MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_FALLBACK,
     MEMORY_QUERY_EMBEDDING_GENERATED,
@@ -22,8 +18,11 @@ pub use crate::embedding::{
     memory_query_embedding_with_images, parse_memory_embedding_response, plan_memory_embedding,
     plan_memory_embedding_multimodal, prewarm_memory_embedding,
 };
-pub use crate::hub::MemoryOrchestrator;
 pub use crate::scope::MEMORY_GLOBAL_NAMESPACE_REF;
+pub use axon_domain::{
+    MEMORY_CITATION_END_TAG, MEMORY_CITATION_START_TAG, MemoryCitation, MemoryCitationParseIssue,
+    MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
+};
 
 /// 已准备的 Memory 查询。
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +99,7 @@ pub fn memory_root(axon_root: impl AsRef<Path>) -> PathBuf {
 /// 有效 embedding 维度。
 #[must_use]
 pub fn memory_embedding_dimension(config: &AxonConfig) -> usize {
-    if config.memory.embedding.enabled {
+    if config.memory.embedding.enabled && config.memory.embedding.dimension > 0 {
         config.memory.embedding.dimension
     } else {
         MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
@@ -121,7 +120,7 @@ pub fn memory_query_embedding(
 #[must_use]
 pub fn hybrid_query_memory(
     config: &AxonConfig,
-    orchestrator: &MemoryOrchestrator,
+    hub: &MemoryHub,
     prompt: &str,
     limit: usize,
     now_ms: u64,
@@ -131,7 +130,7 @@ pub fn hybrid_query_memory(
 ) -> PreparedMemoryQuery {
     hybrid_query_memory_with_images(
         config,
-        orchestrator,
+        hub,
         prompt,
         &[],
         limit,
@@ -146,7 +145,7 @@ pub fn hybrid_query_memory(
 #[must_use]
 pub fn hybrid_query_memory_with_images(
     config: &AxonConfig,
-    orchestrator: &MemoryOrchestrator,
+    hub: &MemoryHub,
     prompt: &str,
     image_urls: &[String],
     limit: usize,
@@ -156,21 +155,13 @@ pub fn hybrid_query_memory_with_images(
     time_range: Option<(i64, i64)>,
 ) -> PreparedMemoryQuery {
     let embedding = memory_query_embedding_with_images(config, prompt, image_urls, timeout);
-    hybrid_query_memory_with_embedding(
-        orchestrator,
-        prompt,
-        &embedding,
-        limit,
-        now_ms,
-        scope,
-        time_range,
-    )
+    hybrid_query_memory_with_embedding(hub, prompt, &embedding, limit, now_ms, scope, time_range)
 }
 
 /// 用已预计算的 query embedding 执行 hybrid 检索（避免多作用域重复请求远端）。
 #[must_use]
 pub fn hybrid_query_memory_with_embedding(
-    orchestrator: &MemoryOrchestrator,
+    hub: &MemoryHub,
     prompt: &str,
     embedding: &QueryEmbeddingReport,
     limit: usize,
@@ -188,7 +179,7 @@ pub fn hybrid_query_memory_with_embedding(
     // 复用 hub 的合并逻辑；若传入预计算向量则直接对每个库调用 search 后按分数合并，尊重调用方给的 embedding。
     let mut all_hits = Vec::new();
     for sc in &scopes {
-        for lib in libraries_matching_scope(orchestrator, sc) {
+        for lib in libraries_matching_scope(hub, sc) {
             all_hits.extend(lib.search(
                 &crate::retrieval::MemoryHybridQuery {
                     query_text: prompt.to_owned(),
@@ -201,7 +192,7 @@ pub fn hybrid_query_memory_with_embedding(
                     max_tokens: None,
                 },
                 embedding.embedding.as_deref(),
-                orchestrator.vector_store(),
+                hub.vector_store(),
             ));
         }
     }
@@ -304,8 +295,8 @@ pub fn memory_query_summary_for_scopes(
     if limit == 0 {
         return Err("memory_search limit 必须为正整数".to_owned());
     }
-    let orchestrator = init_memory_orchestrator(config_path, config)?;
-    let (hits_vec, embedding_status, embedding_reason) = orchestrator.search_scopes_with_budget(
+    let hub = MemoryHub::shared_for_config(config_path, config)?;
+    let (hits_vec, embedding_status, embedding_reason) = hub.search_scopes_with_budget(
         config,
         prompt,
         &[],
@@ -317,11 +308,7 @@ pub fn memory_query_summary_for_scopes(
         time_range,
         max_tokens.filter(|budget| *budget >= 64),
     );
-    let token_budget = max_tokens.filter(|budget| *budget >= 64);
-    let mut used_chars = 0usize;
-    let max_chars = token_budget.map(|tokens| tokens.saturating_mul(2));
-    let mut truncated = false;
-    let mut hits = Vec::new();
+    let mut hits = Vec::with_capacity(hits_vec.len());
     for hit in &hits_vec {
         let summary_text = hit
             .record
@@ -330,7 +317,7 @@ pub fn memory_query_summary_for_scopes(
             .as_ref()
             .map(|source| source.summary.trim())
             .unwrap_or("");
-        let projected = serde_json::json!({
+        hits.push(serde_json::json!({
             "memoryId": hit.record.record.id.0.to_string(),
             "uri": hit.record.uri,
             "scoreBasisPoints": hit.score_basis_points,
@@ -341,17 +328,9 @@ pub fn memory_query_summary_for_scopes(
             "title": hit.record.title,
             "summary": summary_text,
             "contentRef": hit.record.record.content_ref,
-        });
-        if let Some(cap) = max_chars {
-            let line_chars = summary_text.len() + hit.record.uri.len() + 64;
-            if used_chars + line_chars > cap && !hits.is_empty() {
-                truncated = true;
-                break;
-            }
-            used_chars += line_chars;
-        }
-        hits.push(projected);
+        }));
     }
+    let truncated = max_tokens.is_some() && hits_vec.len() >= limit;
     let scoped = !(scopes.len() == 1 && scopes[0].namespace_ref == MEMORY_GLOBAL_NAMESPACE_REF);
     Ok(serde_json::json!({
         "scope": if scoped { "scoped" } else { "all" },
@@ -492,7 +471,7 @@ pub fn record_read_usage(
     Ok(())
 }
 
-/// 异步记录 usage（投入进程内后台队列，绝不阻塞主线程返回）。
+/// 异步记录 usage（投递至独立 `axon-mem-wal-worker` 队列，与 HTTP embedding 解耦）。
 pub fn record_read_usage_async(
     hub: Arc<MemoryHub>,
     events: Vec<crate::storage::stats_wal::MemoryUsageEvent>,
@@ -500,8 +479,25 @@ pub fn record_read_usage_async(
     if events.is_empty() {
         return Ok(());
     }
-    let grouped = group_usage_events_by_library(&hub, &events);
-    hub.enqueue_embedding_task(move || {
+    let hub_for_worker = Arc::clone(&hub);
+    hub.enqueue_wal_task(move || {
+        let mut grouped: std::collections::BTreeMap<
+            PathBuf,
+            Vec<crate::storage::stats_wal::MemoryUsageEvent>,
+        > = std::collections::BTreeMap::new();
+        for event in events {
+            let root = hub_for_worker
+                .find_library_root_for_card_fast(event.memory_id.0)
+                .or_else(|| {
+                    hub_for_worker
+                        .personal_library()
+                        .ok()
+                        .map(|lib| lib.library_root.clone())
+                });
+            if let Some(root) = root {
+                grouped.entry(root).or_default().push(event);
+            }
+        }
         for (root, group) in grouped {
             let _ = crate::storage::stats_wal::global_stats().record_events(&root, &group);
         }

@@ -30,7 +30,7 @@ pub const MEMORY_QUERY_EMBEDDING_DISABLED: &str = "disabled";
 /// 查询向量降级（返回关键词检索并附原因）。
 pub const MEMORY_QUERY_EMBEDDING_FALLBACK: &str = "fallback";
 const PREWARM_INPUT: &str = "axon connection prewarm";
-const LRU_CAPACITY: usize = 256;
+const LRU_CAPACITY: usize = 2_048;
 
 /// 查询向量生成报告。
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +105,7 @@ pub fn prewarm_memory_embedding(config: &AxonConfig, timeout: Duration) -> Resul
         .map_err(|error| format!("Memory embedding prewarm failed: {error}"))
 }
 
-/// 生成查询向量（带进程内 256 条 LRU 缓存）。
+/// 生成查询向量（带进程内 2048 条 LRU 缓存与 singleflight）。
 #[must_use]
 pub fn memory_query_embedding_with_images(
     config: &AxonConfig,
@@ -125,11 +125,11 @@ pub fn memory_query_embedding_with_images(
     if trimmed.is_empty() {
         return fallback_report("query text is empty", None);
     }
-    let cache_key = format!(
-        "{}:{}:{}",
-        config.memory.embedding.model,
-        prompt_hash(trimmed),
-        image_urls.first().map_or("", |s| s.as_str()).len()
+    let cache_key = query_embedding_cache_key(
+        &config.memory.embedding.model,
+        config.memory.embedding.dimension,
+        trimmed,
+        image_urls,
     );
     if image_urls.is_empty()
         && let Some(cached) = lru_get(&cache_key)
@@ -142,8 +142,25 @@ pub fn memory_query_embedding_with_images(
         };
     }
 
+    // 进程内 singleflight：相同 query 并发请求合并为 1 次远端 HTTP；leader 使用 RAII 保证任何早退都不死锁。
+    let leader = if image_urls.is_empty() {
+        match acquire_flight(&cache_key) {
+            FlightGuard::Waiter(result) => return result,
+            FlightGuard::Leader(guard) => Some(guard),
+        }
+    } else {
+        None
+    };
+
+    let finish = |report: QueryEmbeddingReport| -> QueryEmbeddingReport {
+        if let Some(guard) = leader {
+            guard.finish(report.clone());
+        }
+        report
+    };
+
     let Some((model, provider)) = resolve_embedding_model(config) else {
-        return fallback_report("memory embedding model missing", None);
+        return finish(fallback_report("memory embedding model missing", None));
     };
     let images: &[String] = if image_urls.iter().any(|url| !url.trim().is_empty()) {
         if multimodal_embedding_provider_supported(&provider.protocol) {
@@ -181,16 +198,21 @@ pub fn memory_query_embedding_with_images(
         })
     };
     let Ok(plan) = plan else {
-        return fallback_report("embedding request plan invalid", None);
+        return finish(fallback_report("embedding request plan invalid", None));
     };
     let body = match send_post(&plan, timeout) {
         Ok(body) => body,
-        Err(error) => return fallback_report("embedding provider unavailable", Some(error)),
+        Err(error) => {
+            return finish(fallback_report(
+                "embedding provider unavailable",
+                Some(error),
+            ));
+        }
     };
-    match parse_memory_embedding_vectors(&body, config.memory.embedding.dimension) {
+    let report = match parse_memory_embedding_vectors(&body, config.memory.embedding.dimension) {
         Ok(vectors) => {
             if images.is_empty() {
-                lru_put(cache_key, vectors.primary.clone());
+                lru_put(cache_key.clone(), vectors.primary.clone());
             }
             QueryEmbeddingReport {
                 embedding: Some(vectors.primary),
@@ -200,10 +222,30 @@ pub fn memory_query_embedding_with_images(
             }
         }
         Err(error) => fallback_report("embedding response invalid", Some(format!("{error:?}"))),
-    }
+    };
+    finish(report)
 }
 
-/// 生成单段文档向量（写入后台异步任务调用）。
+/// 非阻塞查询进程 LRU 缓存中的向量（不触发远端 HTTP）。
+#[must_use]
+pub fn peek_cached_embedding(config: &AxonConfig, text: &str) -> Option<Vec<f32>> {
+    if !config.memory.embedding.enabled {
+        return None;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = query_embedding_cache_key(
+        &config.memory.embedding.model,
+        config.memory.embedding.dimension,
+        trimmed,
+        &[],
+    );
+    lru_get(&key)
+}
+
+/// 生成单段文档向量（写入后台异步任务调用；不污染查询 LRU 缓存）。
 pub fn embed_document_text(
     config: &AxonConfig,
     text: &str,
@@ -212,12 +254,26 @@ pub fn embed_document_text(
     if !config.memory.embedding.enabled {
         return Err("embedding disabled".to_owned());
     }
-    let report = memory_query_embedding_with_images(config, text, &[], timeout);
-    report.embedding.ok_or_else(|| {
-        report
-            .reason
-            .unwrap_or_else(|| "embedding fallback".to_owned())
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("document text is empty".to_owned());
+    }
+    let (model, provider) = resolve_embedding_model(config)
+        .ok_or_else(|| "memory embedding model missing".to_owned())?;
+    let plan = plan_memory_embedding(&MemoryEmbeddingRequestInput {
+        provider_protocol: provider.protocol.clone(),
+        base_url: provider.base_url.clone(),
+        model_id: model.id.clone(),
+        input_text: trimmed.to_owned(),
+        api_key_env: provider.api_key_env.clone(),
+        api_key: resolve_api_key(provider),
+        expected_dimension: config.memory.embedding.dimension,
     })
+    .map_err(|e| format!("embedding request plan invalid: {e:?}"))?;
+    let body = send_post(&plan, timeout)?;
+    let vectors = parse_memory_embedding_vectors(&body, config.memory.embedding.dimension)
+        .map_err(|e| format!("embedding response invalid: {e:?}"))?;
+    Ok(vectors.primary)
 }
 
 /// 预热用的模型解析（检查 enabled、supports_embedding 与配置名匹配）。
@@ -304,31 +360,159 @@ fn prompt_hash(text: &str) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(text.as_bytes()))
 }
 
-type LruEntries = Vec<(String, Vec<f32>)>;
+fn query_embedding_cache_key(
+    model: &str,
+    dimension: usize,
+    prompt: &str,
+    image_urls: &[String],
+) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let img_hash = if image_urls.is_empty() {
+        0_u64
+    } else {
+        let mut h = xxhash_rust::xxh3::Xxh3::new();
+        for url in image_urls {
+            h.update(url.as_bytes());
+            h.update(b"\x1f");
+        }
+        h.digest()
+    };
+    format!(
+        "{model}:{dimension}:{}:{img_hash:016x}",
+        prompt_hash(&normalized)
+    )
+}
 
-fn lru_map() -> &'static Mutex<LruEntries> {
-    static MAP: OnceLock<Mutex<LruEntries>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(Vec::new()))
+#[derive(Default)]
+struct LruCache {
+    map: std::collections::HashMap<String, (Vec<f32>, u64)>,
+    tick: u64,
+}
+
+fn lru_map() -> &'static Mutex<LruCache> {
+    static MAP: OnceLock<Mutex<LruCache>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(LruCache::default()))
 }
 
 fn lru_get(key: &str) -> Option<Vec<f32>> {
     let mut guard = lru_map().lock().ok()?;
-    let pos = guard.iter().position(|(k, _)| k == key)?;
-    let item = guard.remove(pos);
-    let value = item.1.clone();
-    guard.insert(0, item);
-    Some(value)
+    let next_tick = guard.tick.wrapping_add(1);
+    guard.tick = next_tick;
+    let entry = guard.map.get_mut(key)?;
+    entry.1 = next_tick;
+    Some(entry.0.clone())
 }
 
 fn lru_put(key: String, value: Vec<f32>) {
     if let Ok(mut guard) = lru_map().lock() {
-        if let Some(pos) = guard.iter().position(|(k, _)| k == &key) {
-            guard.remove(pos);
+        let next_tick = guard.tick.wrapping_add(1);
+        guard.tick = next_tick;
+        guard.map.insert(key, (value, next_tick));
+        if guard.map.len() > LRU_CAPACITY {
+            let evict_n = (LRU_CAPACITY / 10).max(1);
+            let mut order: Vec<(String, u64)> = guard
+                .map
+                .iter()
+                .map(|(k, (_, t))| (k.clone(), *t))
+                .collect();
+            order.sort_by_key(|(_, t)| *t);
+            for (k, _) in order.into_iter().take(evict_n) {
+                guard.map.remove(&k);
+            }
         }
-        guard.insert(0, (key, value));
-        if guard.len() > LRU_CAPACITY {
-            guard.truncate(LRU_CAPACITY);
+    }
+}
+
+struct InFlightSlot {
+    done: std::sync::Condvar,
+    result: Mutex<Option<QueryEmbeddingReport>>,
+}
+
+type FlightMap = std::collections::HashMap<String, std::sync::Arc<InFlightSlot>>;
+
+fn flight_map() -> &'static Mutex<FlightMap> {
+    static MAP: OnceLock<Mutex<FlightMap>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+struct FlightLeaderGuard {
+    key: String,
+    finished: bool,
+}
+
+impl FlightLeaderGuard {
+    fn finish(mut self, report: QueryEmbeddingReport) {
+        self.finished = true;
+        finish_flight(&self.key, report);
+    }
+}
+
+impl Drop for FlightLeaderGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            finish_flight(&self.key, fallback_report("singleflight aborted", None));
         }
+    }
+}
+
+enum FlightGuard {
+    Leader(FlightLeaderGuard),
+    Waiter(QueryEmbeddingReport),
+}
+
+fn acquire_flight(key: &str) -> FlightGuard {
+    let slot = {
+        let mut map = flight_map()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = map.get(key) {
+            Some(std::sync::Arc::clone(existing))
+        } else {
+            map.insert(
+                key.to_owned(),
+                std::sync::Arc::new(InFlightSlot {
+                    done: std::sync::Condvar::new(),
+                    result: Mutex::new(None),
+                }),
+            );
+            None
+        }
+    };
+    let Some(existing) = slot else {
+        return FlightGuard::Leader(FlightLeaderGuard {
+            key: key.to_owned(),
+            finished: false,
+        });
+    };
+    let mut guard = existing
+        .result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while guard.is_none() {
+        guard = existing
+            .done
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    FlightGuard::Waiter(
+        guard
+            .clone()
+            .unwrap_or_else(|| fallback_report("singleflight canceled", None)),
+    )
+}
+
+fn finish_flight(key: &str, report: QueryEmbeddingReport) {
+    let slot = {
+        let mut map = flight_map()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(key)
+    };
+    if let Some(slot) = slot {
+        if let Ok(mut res) = slot.result.lock() {
+            *res = Some(report);
+        }
+        slot.done.notify_all();
     }
 }
 
@@ -398,5 +582,39 @@ impl MemoryVectorStore {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_cache_key_normalizes_whitespace_and_includes_dimension() {
+        let a = query_embedding_cache_key("m1", 1024, "hello   world", &[]);
+        let b = query_embedding_cache_key("m1", 1024, "hello world", &[]);
+        let c = query_embedding_cache_key("m1", 512, "hello world", &[]);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn singleflight_leader_drop_unblocks_waiters_without_deadlock() {
+        let key = format!("sf-drop-test-{}", crate::now_unix_ms());
+        let leader = match acquire_flight(&key) {
+            FlightGuard::Leader(g) => g,
+            FlightGuard::Waiter(_) => panic!("expected leader"),
+        };
+        let key_w = key.clone();
+        let waiter = std::thread::spawn(move || acquire_flight(&key_w));
+        std::thread::sleep(Duration::from_millis(30));
+        drop(leader);
+        let res = waiter.join().expect("waiter must unblock on leader drop");
+        match res {
+            FlightGuard::Waiter(report) => {
+                assert_eq!(report.status, MEMORY_QUERY_EMBEDDING_FALLBACK);
+            }
+            FlightGuard::Leader(_) => panic!("expected waiter to receive abort fallback"),
+        }
     }
 }

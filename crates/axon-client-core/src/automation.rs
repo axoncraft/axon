@@ -227,6 +227,11 @@ pub fn memory_unarchive(memory_id: String) -> Result<Value, String> {
     gateway::post_json(&format!("/memory/{memory_id}/unarchive"), &json!({}))
 }
 
+/// 立即整理记忆索引（清理超期回收站、自然归档、强压实侧车与回补待生成向量）。
+pub fn memory_consolidate() -> Result<Value, String> {
+    gateway::post_json("/memory/consolidate", &json!({}))
+}
+
 /// 物理删除记忆。
 pub fn memory_remove(memory_id: String) -> Result<Value, String> {
     gateway::delete_json(&format!("/memory/{memory_id}"))

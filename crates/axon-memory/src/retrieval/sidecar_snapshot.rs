@@ -40,12 +40,12 @@ pub struct IndexSnapshot {
     pub gen_dir: PathBuf,
     /// 自描述清单（含维度、水位线与各文件偏移）。
     pub manifest: SidecarManifest,
+    pub(crate) effective_wal_offset: u64,
     pub(crate) record_count: usize,
     pub(crate) dim: usize,
     pub(crate) stride: usize,
     pub(crate) m_sq8: MappedBytes,
     pub(crate) m_f16: MappedBytes,
-    pub(crate) _backing_maps: Vec<MappedBytes>,
     pub(crate) doc_lens: Vec<u32>,
     pub(crate) updated_arr: Vec<u64>,
     pub(crate) postings_cache: HashMap<String, Vec<Posting>>,
@@ -117,7 +117,7 @@ impl IndexSnapshot {
     /// 基线统计对应的 WAL 字节水位。
     #[must_use]
     pub fn wal_offset(&self) -> u64 {
-        self.manifest.wal_offset
+        self.effective_wal_offset
     }
 
     pub(crate) fn hot_metas(&self) -> &[CardHotMeta] {
@@ -358,7 +358,13 @@ impl IndexSnapshot {
         if self.dim == 0 || q_sq8.len() != self.dim || self.record_count == 0 {
             return Vec::new();
         }
-        let matrix: &[i8] = bytemuck::cast_slice(self.m_sq8.as_slice());
+        let Some(data_bytes) = self.record_count.checked_mul(self.stride) else {
+            return Vec::new();
+        };
+        let Some(raw) = self.m_sq8.as_slice().get(64..64 + data_bytes) else {
+            return Vec::new();
+        };
+        let matrix: &[i8] = bytemuck::cast_slice(raw);
         axon_memory_simd::topk_sq8_words(
             q_sq8,
             matrix,

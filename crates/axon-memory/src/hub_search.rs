@@ -181,7 +181,7 @@ impl MemoryHub {
         if let Ok(personal) = self.personal_library() {
             out.push(personal);
         }
-        if let Ok(guard) = self.registry.lock() {
+        if let Ok(guard) = self.registry.read() {
             for lib in guard.libs.values() {
                 if !out
                     .iter()
@@ -216,7 +216,7 @@ impl MemoryHub {
                 out.push(lib);
             }
         }
-        if let Ok(guard) = self.registry.lock() {
+        if let Ok(guard) = self.registry.read() {
             for lib in guard.libs.values() {
                 if seen.insert(lib.library_root.clone()) {
                     out.push(Arc::clone(lib));
@@ -255,6 +255,28 @@ impl MemoryHub {
         ok
     }
 
+    /// 强制压实所有已知库侧车（用于管理面「立即整理索引」快捷操作）。
+    pub fn compact_all_libraries_force(&self) -> usize {
+        let libs = self.all_libraries_including_registered();
+        let mut ok = 0;
+        for lib in libs {
+            if lib.compact_now(true).unwrap_or(false) {
+                ok += 1;
+            }
+        }
+        ok
+    }
+
+    /// 汇总所有已知库中活跃且已有有效向量（RAM 或侧车）的卡片数。
+    #[must_use]
+    pub fn embedding_ready_count(&self) -> usize {
+        let vs = self.vector_store();
+        self.all_libraries_including_registered()
+            .into_iter()
+            .map(|lib| lib.embedding_ready_count(vs))
+            .sum()
+    }
+
     /// 校验所有已知库侧车代际完整性，返回 `(checked_count, broken_count)`。
     pub fn verify_sidecars(&self) -> (usize, usize) {
         let mut checked = 0;
@@ -279,13 +301,16 @@ impl MemoryHub {
         repaired
     }
 
-    /// 后台维护（清理超 30 天 `.trash/`）。
+    /// 后台维护（清理超 30 天 `.trash/` 并自然归档低置信陈旧非锚点卡）。
     pub fn run_background_maintenance(&self, now_ms: u64) -> (usize, usize) {
         let mut trash_cleaned = 0;
+        let mut auto_archived = 0;
         for lib in self.all_libraries_including_registered() {
-            trash_cleaned += lib.maintain(now_ms);
+            let (cleaned, archived) = lib.maintain(now_ms);
+            trash_cleaned += cleaned;
+            auto_archived += archived;
         }
-        (trash_cleaned, 0)
+        (trash_cleaned, auto_archived)
     }
 
     /// 库诊断汇总。
@@ -425,51 +450,60 @@ impl MemoryHub {
         map.into_values().collect()
     }
 
-    /// 个人快照（读取 `palace/` + Personal `profile`/`preference` 卡片摘要，按稳定顺序排列）。
+    /// 个人快照（读取 `palace/` + Personal `profile`/`preference` 卡片摘要）。
+    ///
+    /// 按 `(table_revision, palace_revision, max_records)` 内存缓存，且活跃卡按 `(created_at_ms ASC, card_id ASC)`
+    /// 严格追加稳定排序，确保新增卡片永远追加在末尾，不平移既有 Prompt Cache 前缀行。
     #[must_use]
     pub fn personal_snapshot_lines(&self, max_records: usize) -> Vec<String> {
         let Ok(lib) = self.personal_library() else {
             return Vec::new();
         };
+        let trev = lib
+            .table_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let prev = lib
+            .palace_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        if let Ok(cache) = lib.personal_snapshot_cache.read()
+            && cache.0 == trev
+            && cache.1 == prev
+            && cache.2 == max_records
+        {
+            return (*cache.3).clone();
+        }
         let mut lines = lib.palace_documents();
-        let mut cards: Vec<MemoryCardRecord> = lib
-            .list_timeline(TimelineFilter {
-                kind: None,
-                status: MemoryArchiveStatus::Active,
-                namespace_ref: None,
-                visibility: MemoryVisibility::All,
-                cursor: None,
-                limit: 500,
-                query_text: None,
-            })
-            .into_iter()
-            .filter(|rec| {
-                rec.memory_kind == MemoryKind::Profile || rec.memory_kind == MemoryKind::Preference
+        let snap = lib.read_snapshot();
+        let mut cards: Vec<&crate::card::types::MemoryCard> = snap
+            .cards_by_path
+            .values()
+            .map(|entry| &entry.0)
+            .filter(|card| {
+                !card.archived
+                    && !snap.is_superseded(card)
+                    && (card.kind == MemoryKind::Profile || card.kind == MemoryKind::Preference)
             })
             .collect();
         cards.sort_by(|a, b| {
-            a.memory_kind
-                .as_str()
-                .cmp(b.memory_kind.as_str())
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-                .then_with(|| b.record.id.cmp(&a.record.id))
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.card_id.cmp(&b.card_id))
         });
-        for rec in cards.into_iter().take(max_records) {
-            let summary = rec
-                .record
-                .source_trace
-                .as_ref()
-                .map(|s| s.summary.trim())
-                .unwrap_or("");
+        for card in cards.into_iter().take(max_records) {
+            let summary = card.summary.trim();
             if !summary.is_empty() {
-                let line = match rec.title.as_deref() {
-                    Some(title) => format!("{title}：{summary}"),
-                    None => summary.to_owned(),
+                let line = if card.title.trim().is_empty() {
+                    summary.to_owned()
+                } else {
+                    format!("{}：{summary}", card.title.trim())
                 };
                 if !lines.contains(&line) {
                     lines.push(line);
                 }
             }
+        }
+        if let Ok(mut cache) = lib.personal_snapshot_cache.write() {
+            *cache = (trev, prev, max_records, Arc::new(lines.clone()));
         }
         lines
     }

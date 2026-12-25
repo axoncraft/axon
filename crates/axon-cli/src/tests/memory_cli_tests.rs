@@ -184,7 +184,10 @@ fn personal_and_workspace_cards_flow_through_cli_commands() {
 
     let (code, consolidated, stderr) = run_cmd(
         &fixture,
-        MemorySubcommand::Consolidate(MemoryConsolidateCommand { dry_run: true }),
+        MemorySubcommand::Consolidate(MemoryConsolidateCommand {
+            dry_run: true,
+            propose: false,
+        }),
     );
     assert_eq!(code, 0, "consolidate --dry-run 失败: {stderr}");
     assert!(consolidated["status"].is_string());
@@ -277,6 +280,8 @@ fn seed_personal_card(fixture: &CliFixture) -> String {
                 source_session: Some("test-personal-session".to_owned()),
                 palace_anchor: false,
                 depends_on: Vec::new(),
+                derived_from: Vec::new(),
+                caused_by: Vec::new(),
             },
             axon_time::unix_now_ms(),
             None,
@@ -313,6 +318,8 @@ fn seed_workspace_card(fixture: &CliFixture, ws_str: &str) -> String {
                 source_session: Some("test-workspace-session".to_owned()),
                 palace_anchor: false,
                 depends_on: Vec::new(),
+                derived_from: Vec::new(),
+                caused_by: Vec::new(),
             },
             axon_time::unix_now_ms(),
             Some(Path::new(ws_str)),

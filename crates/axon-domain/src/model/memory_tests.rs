@@ -29,8 +29,8 @@ fn agent_verified_strong_candidate_writes_without_user_review() {
         MemoryAdmissionPolicy::default(),
     );
 
-    assert_eq!(decision.decision, MemoryWriteDecision::WriteStrong);
-    assert_eq!(decision.reason, MemoryAdmissionReason::StrongAllowed);
+    assert_eq!(decision.decision, MemoryWriteDecision::Write);
+    assert_eq!(decision.reason, MemoryAdmissionReason::Allowed);
     assert!(decision.strong_memory_allowed);
 }
 
@@ -44,7 +44,7 @@ fn unverified_strong_candidate_requires_user_review() {
         MemoryAdmissionPolicy::default(),
     );
 
-    assert_eq!(decision.decision, MemoryWriteDecision::NeedsUserReview);
+    assert_eq!(decision.decision, MemoryWriteDecision::Reject);
     assert_eq!(decision.reason, MemoryAdmissionReason::LocalReviewRequired);
     assert!(!decision.strong_memory_allowed);
 }
@@ -59,7 +59,7 @@ fn remote_upload_still_requires_user_review() {
         MemoryAdmissionPolicy::default(),
     );
 
-    assert_eq!(decision.decision, MemoryWriteDecision::NeedsUserReview);
+    assert_eq!(decision.decision, MemoryWriteDecision::Reject);
     assert_eq!(
         decision.reason,
         MemoryAdmissionReason::RemoteSourceRequiresReview
@@ -67,7 +67,7 @@ fn remote_upload_still_requires_user_review() {
 }
 
 #[test]
-fn secret_content_is_rejected_and_secret_adjacent_is_quarantined() {
+fn secret_and_secret_adjacent_content_are_rejected() {
     let mut secret = candidate(
         MemorySourceOrigin::AgentProcedure,
         MemoryVerification::AgentVerified,
@@ -89,10 +89,10 @@ fn secret_content_is_rejected_and_secret_adjacent_is_quarantined() {
         secret_decision.reason,
         MemoryAdmissionReason::SecretRejected
     );
-    assert_eq!(adjacent_decision.decision, MemoryWriteDecision::Quarantine);
+    assert_eq!(adjacent_decision.decision, MemoryWriteDecision::Reject);
     assert_eq!(
         adjacent_decision.reason,
-        MemoryAdmissionReason::SecretAdjacentQuarantined
+        MemoryAdmissionReason::SecretRejected
     );
 }
 

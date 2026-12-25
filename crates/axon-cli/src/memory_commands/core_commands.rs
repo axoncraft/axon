@@ -10,7 +10,6 @@ use super::{
     MEMORY_STATUS_READY, MemoryCliContext, MemoryKindFilter, MemoryTypeFilter, OutputFormat,
     bounded_limit, display_path, now_ms, records_json,
 };
-use axon_memory::TimelineQuery;
 
 /// `axon memory list` 参数。
 #[derive(Debug, Clone, Args, PartialEq, Eq)]
@@ -74,22 +73,13 @@ pub(super) fn run_memory_stats(format: OutputFormat, context: &MemoryCliContext)
     ]
     .into_iter()
     .map(|kind| {
-        let active = context
-            .orchestrator
-            .list_timeline_filtered(TimelineQuery {
-                kind: Some(kind),
-                status: MemoryArchiveStatus::Active,
-                namespace_ref: None,
-                visibility: MemoryVisibility::All,
-                cursor: None,
-                limit: 50_000,
-                query_text: None,
-            })
-            .len();
+        let active = summary.by_kind.get(&kind).copied().unwrap_or(0);
         json!({ "memoryKind": kind.as_str(), "count": active })
     })
     .collect();
-    let scopes = context.orchestrator.scope_facets("local");
+    let owner = crate::memory_http_scope::owner_id_for_root(&context.orchestrator.axon_root)
+        .unwrap_or_else(|_| "local".to_owned());
+    let scopes = context.orchestrator.scope_facets(&owner);
     let diagnostics = context.orchestrator.all_diagnostics();
     render_value(
         format,
@@ -105,7 +95,6 @@ pub(super) fn run_memory_stats(format: OutputFormat, context: &MemoryCliContext)
             "memoryKindCounts": kind_counts,
             "scopeCount": scopes.len(),
             "diagnosticsCount": diagnostics.len(),
-            "needsRepair": false,
         }),
     )
 }
@@ -117,15 +106,15 @@ pub(super) fn run_memory_doctor(
 ) -> CliRunResult {
     let diagnostics = context.orchestrator.all_diagnostics();
     let (mut sidecars_checked, mut sidecars_broken) = context.orchestrator.verify_sidecars();
-    let (maintenance, repaired_sidecars) = if command.repair {
-        let cleaned = context.orchestrator.run_background_maintenance(now_ms()).0;
-        context.orchestrator.repair_all_indexes();
+    let (maintenance, auto_archived, repaired_sidecars) = if command.repair {
+        let (cleaned, archived) = context.orchestrator.run_background_maintenance(now_ms());
+        let repaired = context.orchestrator.repair_all_indexes();
         let (checked, broken) = context.orchestrator.verify_sidecars();
         sidecars_checked = checked;
         sidecars_broken = broken;
-        (cleaned, 0)
+        (cleaned, archived, repaired)
     } else {
-        (0, 0)
+        (0, 0, 0)
     };
     render_value(
         format,
@@ -139,6 +128,7 @@ pub(super) fn run_memory_doctor(
                 "message": d.message,
             })).collect::<Vec<_>>(),
             "trashCleaned": maintenance,
+            "autoArchived": auto_archived,
             "checked": true,
             "needsRepair": !command.repair && (sidecars_broken > 0 || !diagnostics.is_empty()),
             "sidecarsChecked": sidecars_checked,
@@ -210,7 +200,7 @@ pub(super) fn run_memory_search(
         }],
         None => vec![axon_memory::MemoryHybridScope {
             user_ref: None,
-            namespace_ref: axon_memory::MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+            namespace_ref: String::new(),
         }],
     };
     let image_refs: Vec<String> = command
@@ -224,64 +214,11 @@ pub(super) fn run_memory_search(
         &image_refs,
         limit,
         now_ms(),
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(1_500),
         &scopes,
-        kinds.clone(),
+        kinds,
         None,
     );
-    if command.namespace.is_none() {
-        // 默认检索覆盖所有已打开 Personal 与 Workspace 库（不设 namespace 过滤）。
-        let mut all_hits = Vec::new();
-        for lib in context.orchestrator.all_libraries_including_registered() {
-            all_hits.extend(lib.search(
-                &axon_memory::MemoryHybridQuery {
-                    query_text: command.query.clone(),
-                    query_embedding: None,
-                    limit,
-                    now_ms: now_ms(),
-                    scope: None,
-                    kinds: kinds.clone(),
-                    time_range: None,
-                    max_tokens: None,
-                },
-                None,
-                context.orchestrator.vector_store(),
-            ));
-        }
-        all_hits.sort_by_key(|hit| std::cmp::Reverse(hit.score_basis_points));
-        all_hits.truncate(limit);
-        let items: Vec<Value> = all_hits
-            .iter()
-            .map(|hit| {
-                json!({
-                    "memoryId": hit.record.record.id.0.to_string(),
-                    "uri": hit.record.uri,
-                    "scope": hit.record.scope,
-                    "memoryKind": hit.record.memory_kind.as_str(),
-                    "scoreBasisPoints": hit.score_basis_points,
-                    "summary": hit.record.record.source_trace.as_ref().map(|t| t.summary.as_str()),
-                    "title": hit.record.title,
-                })
-            })
-            .collect();
-        return match format {
-            OutputFormat::Json => render_value(
-                format,
-                &json!({
-                    "status": MEMORY_STATUS_READY,
-                    "query": command.query,
-                    "embeddingStatus": embedding_status,
-                    "embeddingReason": embedding_reason,
-                    "hits": items,
-                }),
-            ),
-            OutputFormat::Text => CliRunResult {
-                exit_code: 0,
-                stdout: render_search_text(&items),
-                stderr: String::new(),
-            },
-        };
-    }
     let items: Vec<Value> = hits
         .iter()
         .map(|hit| {
@@ -296,14 +233,21 @@ pub(super) fn run_memory_search(
             })
         })
         .collect();
-    render_value(
-        format,
-        &json!({
-            "status": MEMORY_STATUS_READY,
-            "query": command.query,
-            "embeddingStatus": embedding_status,
-            "embeddingReason": embedding_reason,
-            "hits": items,
-        }),
-    )
+    match format {
+        OutputFormat::Json => render_value(
+            format,
+            &json!({
+                "status": MEMORY_STATUS_READY,
+                "query": command.query,
+                "embeddingStatus": embedding_status,
+                "embeddingReason": embedding_reason,
+                "hits": items,
+            }),
+        ),
+        OutputFormat::Text => CliRunResult {
+            exit_code: 0,
+            stdout: render_search_text(&items),
+            stderr: String::new(),
+        },
+    }
 }

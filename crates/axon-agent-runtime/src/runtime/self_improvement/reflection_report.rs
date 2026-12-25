@@ -31,6 +31,15 @@ pub struct ReflectionCandidateDraft {
     /// 淘汰或归档的目标记忆；仅当判定既有记忆失效时给出。
     #[serde(default)]
     pub target_memory_id: Option<i64>,
+    /// 可选卡片标题。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 可选触发场景线索。
+    #[serde(default)]
+    pub trigger_cue: Option<String>,
+    /// 可选标签列表。
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// 一条被明确跳过的候选。
@@ -208,6 +217,9 @@ mod tests {
                 evidence: "证据".to_owned(),
                 evidence_refs: Vec::new(),
                 target_memory_id: None,
+                title: None,
+                trigger_cue: None,
+                tags: Vec::new(),
             });
         }
         candidates.push(ReflectionCandidateDraft {
@@ -216,6 +228,9 @@ mod tests {
             evidence: "证据".to_owned(),
             evidence_refs: Vec::new(),
             target_memory_id: None,
+            title: None,
+            trigger_cue: None,
+            tags: Vec::new(),
         });
         let report = ReflectionReportDraft {
             candidates,

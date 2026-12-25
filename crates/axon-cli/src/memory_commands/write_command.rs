@@ -129,6 +129,8 @@ pub(super) fn run_memory_write(
         source_session: None,
         palace_anchor: command.palace_anchor,
         depends_on: Vec::new(),
+        derived_from: Vec::new(),
+        caused_by: Vec::new(),
     };
     let cwd = command.workspace_path.as_deref();
     match context.orchestrator.write_card_for_scope(

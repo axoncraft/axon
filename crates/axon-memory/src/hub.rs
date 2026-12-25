@@ -2,14 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use axon_config::AxonConfig;
 use axon_domain::{AxonError, AxonResult, MemoryKind};
 
 use crate::card::types::{CardWriteDraft, CardWriteOutcome, MemoryCardRecord, is_personal_kind};
-use crate::embedding::embed_document_text;
 use crate::library::LibraryRuntime;
 use crate::retrieval::MemoryHybridScope;
 use crate::scope::{
@@ -18,11 +16,13 @@ use crate::scope::{
     resolve_workspace_location,
 };
 
+#[path = "hub_embedding.rs"]
+pub(crate) mod hub_embedding;
 #[path = "hub_search.rs"]
 pub(crate) mod hub_search;
 
 /// 默认 embedding 维度。
-pub const MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION: usize = 1_536;
+pub const MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION: usize = 384;
 
 /// 列表归档过滤状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,11 +140,16 @@ pub struct MemoryHub {
     pub embedding_enabled: bool,
     /// 默认维度。
     pub dimension: usize,
-    pub(crate) registry: Mutex<LibraryRegistry>,
+    /// 当前向量模型指纹（`<model>:<dim>` 或 `"disabled"`）。
+    pub model_fingerprint: String,
+    pub(crate) registry: RwLock<LibraryRegistry>,
     pub(crate) vectors: Arc<crate::embedding::MemoryVectorStore>,
     /// 反向发现的工作区库路径。
     pub(crate) known_workspace_roots: RwLock<HashSet<PathBuf>>,
     pub(crate) catalog_sync_ms: std::sync::atomic::AtomicU64,
+    pub(crate) catalog_file_stamp: std::sync::Mutex<Option<crate::library_refresh::FileStamp>>,
+    pub(crate) config_path: RwLock<Option<PathBuf>>,
+    pub(crate) inflight_embeddings: std::sync::Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for MemoryHub {
@@ -156,9 +161,6 @@ impl std::fmt::Debug for MemoryHub {
     }
 }
 
-/// 兼容旧 `MemoryOrchestrator` 名称的别名（底层已是新 `MemoryHub`）。
-pub type MemoryOrchestrator = MemoryHub;
-
 impl MemoryHub {
     /// 为指定 Axon 根目录构造（供测试与显式上下文使用）。
     pub fn for_axon_root(
@@ -166,48 +168,134 @@ impl MemoryHub {
         embedding_enabled: bool,
         dimension: usize,
     ) -> Arc<Self> {
+        let fingerprint = if embedding_enabled {
+            format!("dim:{dimension}")
+        } else {
+            "disabled".to_owned()
+        };
+        Self::for_axon_root_with_fingerprint(axon_root, embedding_enabled, dimension, fingerprint)
+    }
+
+    /// 带显式模型指纹构造。
+    pub fn for_axon_root_with_fingerprint(
+        axon_root: PathBuf,
+        embedding_enabled: bool,
+        dimension: usize,
+        model_fingerprint: String,
+    ) -> Arc<Self> {
         Arc::new(Self {
             axon_root,
             embedding_enabled,
             dimension,
-            registry: Mutex::new(LibraryRegistry::default()),
+            model_fingerprint,
+            registry: RwLock::new(LibraryRegistry::default()),
             vectors: Arc::new(crate::embedding::MemoryVectorStore::default()),
             known_workspace_roots: RwLock::new(HashSet::new()),
             catalog_sync_ms: std::sync::atomic::AtomicU64::new(0),
+            catalog_file_stamp: std::sync::Mutex::new(None),
+            config_path: RwLock::new(None),
+            inflight_embeddings: std::sync::Mutex::new(HashSet::new()),
         })
+    }
+
+    /// 进程级按 `axon_root` 共享 Hub（CLI 与 HTTP 适配器共用同一份实例）。
+    pub fn shared_for_axon_root(
+        axon_root: PathBuf,
+        embedding_enabled: bool,
+        dimension: usize,
+        model_fingerprint: String,
+    ) -> Arc<Self> {
+        type HubCache = HashMap<(PathBuf, bool, String), Arc<MemoryHub>>;
+        static CACHE: OnceLock<RwLock<HubCache>> = OnceLock::new();
+        let canonical = axon_root
+            .canonicalize()
+            .unwrap_or_else(|_| axon_root.clone());
+        let key = (canonical, embedding_enabled, model_fingerprint.clone());
+        let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        if let Ok(guard) = cache.read()
+            && let Some(existing) = guard.get(&key)
+        {
+            return Arc::clone(existing);
+        }
+        let mut guard = cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = guard.get(&key) {
+            return Arc::clone(existing);
+        }
+        let hub = Self::for_axon_root_with_fingerprint(
+            axon_root,
+            embedding_enabled,
+            dimension,
+            model_fingerprint,
+        );
+        guard.insert(key, Arc::clone(&hub));
+        hub
     }
 
     /// 从配置路径构造。
     pub fn from_config_path(config_path: &Path, config: &AxonConfig) -> Result<Arc<Self>, String> {
         let axon_root = resolve_memory_axon_root(config_path)
             .map_err(|_| "无法解析用户级 Axon 目录".to_owned())?;
-        let dimension = if config.memory.embedding.enabled {
+        let dimension = if config.memory.embedding.enabled && config.memory.embedding.dimension > 0
+        {
             config.memory.embedding.dimension
         } else {
             MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
         };
-        Ok(Self::for_axon_root(
+        let fingerprint = if config.memory.embedding.enabled {
+            format!("{}:{}", config.memory.embedding.model.trim(), dimension)
+        } else {
+            "disabled".to_owned()
+        };
+        let hub = Self::for_axon_root_with_fingerprint(
             axon_root,
             config.memory.embedding.enabled,
             dimension,
-        ))
+            fingerprint,
+        );
+        hub.set_config_path(config_path);
+        Ok(hub)
     }
 
     /// 进程级共享 Hub 缓存（同一 axon_root 只扫描一次磁盘）。
     pub fn shared_for_config(config_path: &Path, config: &AxonConfig) -> Result<Arc<Self>, String> {
-        type HubCache = HashMap<(PathBuf, bool), Arc<MemoryHub>>;
-        static CACHE: OnceLock<Mutex<HubCache>> = OnceLock::new();
-        let probe = Self::from_config_path(config_path, config)?;
-        let key = (probe.axon_root.clone(), probe.embedding_enabled);
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut guard = cache
-            .lock()
-            .map_err(|_| "memory hub cache poisoned".to_owned())?;
-        if let Some(existing) = guard.get(&key) {
-            return Ok(Arc::clone(existing));
+        let axon_root = resolve_memory_axon_root(config_path)
+            .map_err(|_| "无法解析用户级 Axon 目录".to_owned())?;
+        let dimension = if config.memory.embedding.enabled && config.memory.embedding.dimension > 0
+        {
+            config.memory.embedding.dimension
+        } else {
+            MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION
+        };
+        let fingerprint = if config.memory.embedding.enabled {
+            format!("{}:{}", config.memory.embedding.model.trim(), dimension)
+        } else {
+            "disabled".to_owned()
+        };
+        let hub = Self::shared_for_axon_root(
+            axon_root,
+            config.memory.embedding.enabled,
+            dimension,
+            fingerprint,
+        );
+        hub.set_config_path(config_path);
+        Ok(hub)
+    }
+
+    /// 更新本 Hub 关联的真实配置文件路径（供异步向量回补读取）。
+    pub fn set_config_path(&self, path: &Path) {
+        if let Ok(mut guard) = self.config_path.write() {
+            *guard = Some(path.to_path_buf());
         }
-        guard.insert(key, Arc::clone(&probe));
-        Ok(probe)
+    }
+
+    pub(crate) fn resolved_config_path(&self) -> PathBuf {
+        self.config_path
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .unwrap_or_else(|| self.axon_root.join("config.toml"))
     }
 
     /// 向量存储访问器。
@@ -247,12 +335,18 @@ impl MemoryHub {
         root: PathBuf,
         is_personal: bool,
     ) -> AxonResult<Arc<LibraryRuntime>> {
+        if let Ok(guard) = self.registry.read()
+            && let Some(lib) = guard.libs.get(&root)
+        {
+            return Ok(Arc::clone(lib));
+        }
         let mut guard = self
             .registry
-            .lock()
+            .write()
             .map_err(|_| AxonError::memory_persistence("library registry lock poisoned"))?;
         let lib = guard.get_or_open(root, is_personal)?;
         lib.attach_vector_store(Arc::clone(&self.vectors));
+        lib.set_model_fingerprint(&self.model_fingerprint);
         Ok(lib)
     }
 
@@ -281,7 +375,7 @@ impl MemoryHub {
         self.ensure_catalog_synced(false);
         let guard = self
             .registry
-            .lock()
+            .read()
             .map_err(|_| AxonError::memory_persistence("library registry lock poisoned"))?;
         for lib in guard.libs.values() {
             if lib.is_personal {
@@ -397,70 +491,44 @@ impl MemoryHub {
             self.embedding_enabled,
         )?;
         let lib = target.lib;
+        let mut outcome = outcome;
         if self.embedding_enabled && outcome.embedding_status != crate::CardEmbeddingStatus::Ready {
-            let hub = Arc::clone(self);
-            let lib_ref = Arc::clone(&lib);
-            let card_id = outcome.card.card_id;
-            let uri = outcome.card.uri.clone();
             let text = format!(
                 "{}\n{}\n{}",
                 outcome.card.title, outcome.card.summary, outcome.card.trigger_cue
             );
-            let config_path_hint = self.axon_root.join("config.toml");
-            self.enqueue_embedding_task(move || {
-                let loaded = axon_config::ConfigLoader::load_from_path(&config_path_hint).ok();
-                if let Some(loaded) = loaded {
-                    match embed_document_text(&loaded.config, &text, Duration::from_secs(12)) {
-                        Ok(vec) => {
-                            hub.vectors.put(&uri, vec);
-                            lib_ref.update_embedding_status(
-                                card_id,
-                                crate::CardEmbeddingStatus::Ready,
-                            );
-                        }
-                        Err(_) => {
-                            lib_ref.update_embedding_status(
-                                card_id,
-                                crate::CardEmbeddingStatus::Failed,
-                            );
-                        }
-                    }
-                } else {
-                    lib_ref.update_embedding_status(card_id, crate::CardEmbeddingStatus::Failed);
-                }
-            });
+            self.enqueue_card_embedding(
+                Arc::clone(&lib),
+                outcome.card.card_id,
+                outcome.card.uri.clone(),
+                text,
+            );
+        }
+        if !outcome.merged_existing
+            && self.embedding_enabled
+            && let Some(new_vec) = self.vectors.get(&outcome.card.uri)
+            && !new_vec.is_empty()
+        {
+            outcome.similar_existing =
+                lib.find_similar_existing_card(&outcome.card, &new_vec, &self.vectors, 0.96);
         }
         Ok(outcome)
     }
 
-    /// 后台异步 embedding 任务调度（进程内单线程队列）。
-    pub fn enqueue_embedding_task<F>(&self, job: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        static TX: OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
-        let sender = TX.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            std::thread::Builder::new()
-                .name("axon-mem-embed-worker".to_owned())
-                .spawn(move || {
-                    while let Ok(task) = rx.recv() {
-                        task();
-                    }
-                })
-                .ok();
-            tx
-        });
-        let _ = sender.send(Box::new(job));
-    }
-
-    /// 按 card_id 在所有已加载库中查找。
+    /// 按 card_id 在所有已加载库中查找（先纯内存快路径，未命中再触发目录同步）。
     #[must_use]
     pub fn find_card_anywhere(
         &self,
         card_id: u64,
         now_ms: u64,
     ) -> Option<(Arc<LibraryRuntime>, MemoryCardRecord)> {
+        if let Ok(guard) = self.registry.read() {
+            for lib in guard.libs.values() {
+                if let Some(rec) = lib.record_by_id_fast(card_id, now_ms) {
+                    return Some((Arc::clone(lib), rec));
+                }
+            }
+        }
         self.ensure_catalog_synced(false);
         for force in [false, true] {
             if force {
@@ -475,13 +543,20 @@ impl MemoryHub {
         None
     }
 
-    /// 按 uri 在所有已加载库中查找。
+    /// 按 uri 在所有已加载库中查找（先纯内存快路径，未命中再触发目录同步）。
     #[must_use]
     pub fn find_card_by_uri_anywhere(
         &self,
         uri: &str,
         now_ms: u64,
     ) -> Option<(Arc<LibraryRuntime>, MemoryCardRecord)> {
+        if let Ok(guard) = self.registry.read() {
+            for lib in guard.libs.values() {
+                if let Some(rec) = lib.record_by_uri_fast(uri, now_ms) {
+                    return Some((Arc::clone(lib), rec));
+                }
+            }
+        }
         self.ensure_catalog_synced(false);
         for force in [false, true] {
             if force {
@@ -516,11 +591,12 @@ impl MemoryHub {
             .ok_or_else(|| AxonError::memory_persistence("取消归档后读取失败"))
     }
 
-    /// 遗忘（移入 `.trash/`）。
+    /// 遗忘（移入 `.trash/`，并同步清理内存向量）。
     pub fn forget_card(&self, card_id: u64, now_ms: u64) -> AxonResult<()> {
-        let (lib, _) = self
+        let (lib, rec) = self
             .find_card_anywhere(card_id, now_ms)
             .ok_or_else(|| AxonError::memory_persistence(format!("未找到记忆卡片: {card_id}")))?;
+        self.vectors.remove(&rec.uri);
         lib.forget_card(card_id, now_ms)
     }
 
@@ -533,9 +609,9 @@ impl MemoryHub {
         lib.delete_card(card_id)
     }
 
-    /// 原地修订卡片（保持同 card_id）。
+    /// 原地修订卡片（保持同 card_id；失效旧向量并异步重算，带退避重试与真实配置路径）。
     pub fn revise_card(
-        &self,
+        self: &Arc<Self>,
         card_id: u64,
         draft: &CardWriteDraft,
         now_ms: u64,
@@ -543,7 +619,16 @@ impl MemoryHub {
         let (lib, _) = self
             .find_card_anywhere(card_id, now_ms)
             .ok_or_else(|| AxonError::memory_persistence(format!("未找到记忆卡片: {card_id}")))?;
-        lib.revise_card(card_id, draft, now_ms)?;
+        let updated = lib.revise_card(card_id, draft, now_ms)?;
+        self.vectors.remove(&updated.uri);
+        if self.embedding_enabled {
+            lib.update_embedding_status(card_id, crate::CardEmbeddingStatus::Queued);
+            let text = format!(
+                "{}\n{}\n{}",
+                updated.title, updated.summary, updated.trigger_cue
+            );
+            self.enqueue_card_embedding(Arc::clone(&lib), card_id, updated.uri.clone(), text);
+        }
         lib.record_by_id(card_id, now_ms)
             .ok_or_else(|| AxonError::memory_persistence("修订后读取失败"))
     }
@@ -568,14 +653,6 @@ pub(crate) fn normalize_ns(raw: &str) -> String {
         return AXON_HOME_MEMORY_NAMESPACE.to_owned();
     }
     crate::scope::normalize_namespace_ref(trimmed)
-}
-
-/// 兼容旧导出：`init_memory_orchestrator`。
-pub fn init_memory_orchestrator(
-    config_path: &Path,
-    config: &AxonConfig,
-) -> Result<Arc<MemoryHub>, String> {
-    MemoryHub::shared_for_config(config_path, config)
 }
 
 /// 兼容旧导出：`memory_scope_refs` 指定 axon_root 的桥接。

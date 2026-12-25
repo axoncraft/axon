@@ -1,5 +1,6 @@
 //! `MemoryHub` 已注册 Workspace 卡片库发现与挂载。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hub::MemoryHub;
 use crate::library::LibraryRuntime;
-use crate::registry_catalog::registered_workspace_roots;
+use crate::library_refresh::file_stamp_of;
 use crate::scope::{
     AXON_HOME_MEMORY_NAMESPACE, AXON_HOME_WORKSPACE_LIBRARY_DIR_NAME, WorkspaceMemoryLocation,
     resolve_workspace_location,
@@ -37,34 +38,62 @@ fn read_catalog_entries(axon_root: &std::path::Path) -> Vec<WorkspaceCatalogEntr
 }
 
 impl MemoryHub {
-    /// 按周期同步控制面已注册的 Workspace 卡片库（只挂载已存在 `cards/` 的库）。
+    /// 按周期同步已登记的 Workspace 卡片库（只挂载已存在 `cards/` 的库）。
     pub fn sync_registered_workspace_libraries(&self) -> Vec<Arc<LibraryRuntime>> {
         self.ensure_catalog_synced(false);
         self.all_non_personal_libraries()
     }
 
-    pub(crate) fn ensure_catalog_synced(&self, force: bool) {
-        let now = crate::now_unix_ms();
-        let last = self.catalog_sync_ms.load(Ordering::Relaxed);
-        if !force && now.saturating_sub(last) < CATALOG_SYNC_INTERVAL_MS {
-            return;
-        }
-        self.catalog_sync_ms.store(now, Ordering::Relaxed);
-        for entry in read_catalog_entries(&self.axon_root) {
-            let lib_root = std::path::PathBuf::from(&entry.library_root);
-            if lib_root.join("cards").is_dir() {
-                let _ = self.get_or_open_lib(lib_root, false);
-            }
-        }
-        for ws_root in registered_workspace_roots(&self.axon_root) {
-            let Ok(location) = resolve_workspace_location(&ws_root, &self.axon_root) else {
+    /// 显式注册由调用方控制面提供的已注册工作区根目录（仅对存在 `cards/` 的库挂载并登记）。
+    pub fn register_workspace_roots(&self, roots: &[PathBuf]) {
+        for ws_root in roots {
+            let Ok(location) = resolve_workspace_location(ws_root, &self.axon_root) else {
                 continue;
             };
             if location.is_axon_home_bucket {
                 continue;
             }
             if location.library_root.join("cards").is_dir() {
-                let _ = self.get_or_open_lib(location.library_root, false);
+                let _ = self.get_or_open_lib(location.library_root.clone(), false);
+                self.persist_workspace_catalog_entry(&location);
+                self.remember_ws_root(location.library_root);
+            }
+        }
+    }
+
+    pub(crate) fn ensure_catalog_synced(&self, force: bool) {
+        let now = crate::now_unix_ms();
+        let last = self.catalog_sync_ms.load(Ordering::Acquire);
+        if !force {
+            if now.saturating_sub(last) < CATALOG_SYNC_INTERVAL_MS {
+                return;
+            }
+            if self
+                .catalog_sync_ms
+                .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+        } else {
+            self.catalog_sync_ms.store(now, Ordering::Release);
+        }
+
+        let catalog_path = catalog_file_path(&self.axon_root);
+        let stamp = file_stamp_of(&catalog_path);
+        if !force
+            && let Ok(guard) = self.catalog_file_stamp.lock()
+            && *guard == stamp
+        {
+            return;
+        }
+        if let Ok(mut guard) = self.catalog_file_stamp.lock() {
+            *guard = stamp;
+        }
+        for entry in read_catalog_entries(&self.axon_root) {
+            let lib_root = PathBuf::from(&entry.library_root);
+            if lib_root.join("cards").is_dir() {
+                let _ = self.get_or_open_lib(lib_root, false);
             }
         }
     }
@@ -104,7 +133,7 @@ impl MemoryHub {
     /// 当前所有非 Personal 库（含已挂载的 Axon Home 桶库，按路径去重）。
     pub fn all_non_personal_libraries(&self) -> Vec<Arc<LibraryRuntime>> {
         let mut out: Vec<Arc<LibraryRuntime>> = Vec::new();
-        if let Ok(guard) = self.registry.lock() {
+        if let Ok(guard) = self.registry.read() {
             for lib in guard.libs.values() {
                 if !lib.is_personal
                     && !out

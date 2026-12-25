@@ -10,12 +10,14 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use arc_swap::ArcSwap;
 use axon_domain::{AxonError, AxonResult};
 use serde::{Deserialize, Serialize};
 
 use crate::card::types::CardLiveStats;
+use crate::storage::fs_atomic::{FileWriteLock, atomic_write_bytes};
 
 /// 统计事件类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +71,7 @@ struct SignedFeedbackRecord {
 }
 
 #[derive(Debug, Clone, Default)]
-struct LibraryWalState {
+struct LiveWalSnapshot {
     /// 当前内存 `deltas` 对应的代际水位。
     base_watermark: u64,
     /// 上次读取 WAL 文件尾部字节长度（用于增量追加新写入行）。
@@ -80,22 +82,43 @@ struct LibraryWalState {
     deltas: HashMap<u64, CardLiveStats>,
 }
 
-/// 统计累加器：内存增量表 + 按库追加写 `stats-wal.jsonl`。
+/// 单库 WAL 句柄：读路径无锁读取 `ArcSwap`，写/重放路径串行持有 `sync_lock`。
+#[derive(Debug)]
+struct LibraryWalHandle {
+    snapshot: ArcSwap<LiveWalSnapshot>,
+    sync_lock: Mutex<()>,
+}
+
+impl Default for LibraryWalHandle {
+    fn default() -> Self {
+        Self {
+            snapshot: ArcSwap::from_pointee(LiveWalSnapshot::default()),
+            sync_lock: Mutex::new(()),
+        }
+    }
+}
+
+/// 统计累加器：内存无锁快照表 + 按库追加写 `stats-wal.jsonl`。
 #[derive(Debug, Default)]
 pub struct StatsWal {
-    inner: Mutex<HashMap<PathBuf, Arc<Mutex<LibraryWalState>>>>,
+    inner: RwLock<HashMap<PathBuf, Arc<LibraryWalHandle>>>,
 }
 
 impl StatsWal {
-    fn state_handle(&self, library_root: &Path) -> Arc<Mutex<LibraryWalState>> {
-        let mut outer = match self.inner.lock() {
+    fn state_handle(&self, library_root: &Path) -> Arc<LibraryWalHandle> {
+        if let Ok(outer) = self.inner.read()
+            && let Some(existing) = outer.get(library_root)
+        {
+            return Arc::clone(existing);
+        }
+        let mut outer = match self.inner.write() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         if let Some(existing) = outer.get(library_root) {
             return Arc::clone(existing);
         }
-        let created = Arc::new(Mutex::new(LibraryWalState::default()));
+        let created = Arc::new(LibraryWalHandle::default());
         outer.insert(library_root.to_path_buf(), Arc::clone(&created));
         created
     }
@@ -176,8 +199,14 @@ pub fn replay_wal_range(
         return map;
     };
     let file_len = file.metadata().map_or(0, |m| m.len());
+    // 若在 WAL 截断与 CURRENT 水位归零之间崩溃，from_offset 可能大于当前文件长度，自动归零避免丢数。
+    let effective_from = if from_offset > file_len {
+        0
+    } else {
+        from_offset
+    };
     let end = to_offset.min(file_len);
-    let start = from_offset.min(end);
+    let start = effective_from.min(end);
     if file.seek(SeekFrom::Start(start)).is_err() {
         return map;
     }
@@ -259,36 +288,58 @@ impl StatsWal {
     /// 以 `base_watermark` 为代际基线对齐内存增量表：仅重放 `[start..EOF]` 的新增字节后缀（O(增量)）。
     fn sync_state_locked(
         &self,
-        state: &mut LibraryWalState,
+        handle: &LibraryWalHandle,
         library_root: &Path,
         base_watermark: u64,
-    ) {
+        force_probe: bool,
+    ) -> LiveWalSnapshot {
         let now = crate::now_unix_ms();
-        // 只有未加载、代际基线水位变化（压实推进）或距上次跨进程尾部探测超过 2s 时才触碰文件元数据；
-        // 热路径查询在其余时间 0 syscall。
-        if !state.loaded
-            || state.base_watermark != base_watermark
-            || now.saturating_sub(state.last_probe_ms) >= 2_000
+        let current = handle.snapshot.load_full();
+        if !force_probe
+            && current.loaded
+            && current.base_watermark == base_watermark
+            && now.saturating_sub(current.last_probe_ms) < 2_000
         {
-            let file_len = wal_file_len(library_root);
-            if !state.loaded
-                || state.base_watermark != base_watermark
-                || state.replayed_file_len > file_len
-            {
-                state.deltas = replay_wal_range(library_root, base_watermark, file_len);
-                state.base_watermark = base_watermark;
-                state.replayed_file_len = file_len;
-            } else if file_len > state.replayed_file_len {
-                let more = replay_wal_range(library_root, state.replayed_file_len, file_len);
-                merge_delta_map(&mut state.deltas, &more);
-                state.replayed_file_len = file_len;
-            }
-            state.last_probe_ms = now;
-            state.loaded = true;
+            return (*current).clone();
         }
+        let file_len = wal_file_len(library_root);
+        let effective_base = if base_watermark > file_len {
+            0
+        } else {
+            base_watermark
+        };
+        let next = if !current.loaded
+            || current.base_watermark != effective_base
+            || current.replayed_file_len > file_len
+        {
+            LiveWalSnapshot {
+                base_watermark: effective_base,
+                replayed_file_len: file_len,
+                last_probe_ms: now,
+                loaded: true,
+                deltas: replay_wal_range(library_root, effective_base, file_len),
+            }
+        } else if file_len > current.replayed_file_len {
+            let more = replay_wal_range(library_root, current.replayed_file_len, file_len);
+            let mut deltas = current.deltas.clone();
+            merge_delta_map(&mut deltas, &more);
+            LiveWalSnapshot {
+                base_watermark: effective_base,
+                replayed_file_len: file_len,
+                last_probe_ms: now,
+                loaded: true,
+                deltas,
+            }
+        } else {
+            let mut updated = (*current).clone();
+            updated.last_probe_ms = now;
+            updated
+        };
+        handle.snapshot.store(Arc::new(next.clone()));
+        next
     }
 
-    /// 检索打分路径专用：传入当前挂载代际的 `wal_offset`（`stats.bin` 已合并到的水位），零 HashMap 克隆直接借用引用。
+    /// 检索打分路径专用：无锁读取 `ArcSwap` 快照，热路径 0 锁 0 syscall。
     pub(crate) fn with_live_deltas<R>(
         &self,
         library_root: &Path,
@@ -296,11 +347,19 @@ impl StatsWal {
         f: impl FnOnce(&HashMap<u64, CardLiveStats>) -> R,
     ) -> R {
         let handle = self.state_handle(library_root);
-        if let Ok(mut state) = handle.lock() {
-            self.sync_state_locked(&mut state, library_root, base_watermark);
-            return f(&state.deltas);
+        let now = crate::now_unix_ms();
+        let fast = handle.snapshot.load_full();
+        if fast.loaded
+            && fast.base_watermark == base_watermark
+            && now.saturating_sub(fast.last_probe_ms) < 2_000
+        {
+            return f(&fast.deltas);
         }
-        f(&HashMap::new())
+        if let Ok(_guard) = handle.sync_lock.lock() {
+            let _ = self.sync_state_locked(&handle, library_root, base_watermark, false);
+        }
+        let fresh = handle.snapshot.load_full();
+        f(&fresh.deltas)
     }
 
     /// 读取某卡在 `wal_offset` 之后的增量统计（完整统计请用 `merged`）。
@@ -334,7 +393,7 @@ impl StatsWal {
         })
     }
 
-    /// 对一批卡片 ID 应用使用事件并落 WAL（WAL 写入与内存增量在同一互斥锁内完成）。
+    /// 对一批卡片 ID 应用使用事件并落 WAL（持有跨进程文件锁并同步真实 EOF）。
     pub fn record_events(
         &self,
         library_root: &Path,
@@ -345,19 +404,19 @@ impl StatsWal {
         }
         let wal_path = wal_path_for(library_root);
         let handle = self.state_handle(library_root);
-        let mut state = handle
+        let _sync_guard = handle
+            .sync_lock
             .lock()
             .map_err(|_| AxonError::memory_persistence("stats lock poisoned"))?;
+        let _file_lock = FileWriteLock::acquire(&library_root.join(".index"), "stats-wal")?;
         let base = current_wal_offset(library_root);
-        self.sync_state_locked(&mut state, library_root, base);
+        let mut next = self.sync_state_locked(&handle, library_root, base, true);
         let mut file = open_wal_append(&wal_path)?;
-        let mut written_bytes = 0_u64;
-        let state = &mut *state;
         for event in events {
             if event.memory_id.0 == 0 {
                 continue;
             }
-            let entry = state.deltas.entry(event.memory_id.0).or_default();
+            let entry = next.deltas.entry(event.memory_id.0).or_default();
             let mut rec = WalRecord {
                 card_id: event.memory_id.0,
                 delta_recall: 0,
@@ -369,9 +428,7 @@ impl StatsWal {
             match event.kind {
                 UsageEventKind::Cited => {
                     entry.cited_count = entry.cited_count.saturating_add(1);
-                    entry.success_count = entry.success_count.saturating_add(1);
                     rec.delta_cited = 1;
-                    rec.delta_success = 1;
                     entry.last_active_ms = entry.last_active_ms.max(event.occurred_at_ms);
                 }
                 UsageEventKind::Stale => {
@@ -385,14 +442,18 @@ impl StatsWal {
                 }
             }
             if let Ok(line) = serde_json::to_string(&rec) {
-                written_bytes += line.len() as u64 + 1;
                 let _ = writeln!(file, "{line}");
             }
         }
         file.flush().map_err(|error| {
             AxonError::memory_persistence(format!("flush stats WAL 失败: {error}"))
         })?;
-        state.replayed_file_len = state.replayed_file_len.saturating_add(written_bytes);
+        next.replayed_file_len = file
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or(next.replayed_file_len);
+        next.last_probe_ms = crate::now_unix_ms();
+        handle.snapshot.store(Arc::new(next));
         Ok(())
     }
 
@@ -407,11 +468,13 @@ impl StatsWal {
     ) -> AxonResult<()> {
         let wal_path = wal_path_for(library_root);
         let handle = self.state_handle(library_root);
-        let mut state = handle
+        let _sync_guard = handle
+            .sync_lock
             .lock()
             .map_err(|_| AxonError::memory_persistence("stats lock poisoned"))?;
+        let _file_lock = FileWriteLock::acquire(&library_root.join(".index"), "stats-wal")?;
         let base = current_wal_offset(library_root);
-        self.sync_state_locked(&mut state, library_root, base);
+        let mut next = self.sync_state_locked(&handle, library_root, base, true);
         let mut file = open_wal_append(&wal_path)?;
         let signed_rec = SignedFeedbackRecord {
             kind: "feedback".to_owned(),
@@ -420,15 +483,16 @@ impl StatsWal {
             fail_delta,
             last_active_ms: now_ms,
         };
-        let mut written = 0_u64;
         if let Ok(line) = serde_json::to_string(&signed_rec) {
-            written = line.len() as u64 + 1;
             let _ = writeln!(file, "{line}");
             let _ = file.flush();
         }
-        let state = &mut *state;
-        state.replayed_file_len = state.replayed_file_len.saturating_add(written);
-        let entry = state.deltas.entry(card_id).or_default();
+        next.replayed_file_len = file
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or(next.replayed_file_len);
+        next.last_probe_ms = crate::now_unix_ms();
+        let entry = next.deltas.entry(card_id).or_default();
         if success_delta >= 0 {
             entry.success_count = entry.success_count.saturating_add(success_delta as u32);
         } else {
@@ -440,12 +504,88 @@ impl StatsWal {
             entry.fail_count = entry.fail_count.saturating_sub((-fail_delta) as u32);
         }
         entry.last_active_ms = entry.last_active_ms.max(now_ms);
+        handle.snapshot.store(Arc::new(next));
         Ok(())
+    }
+
+    /// 在 `CURRENT` 已切换至 `gen-{gen_id} {consumed_offset}` 之后安全裁剪已合并 WAL 前缀。
+    ///
+    /// 若 Windows 并发读者短暂占用句柄，重试后仍失败则优雅跳过截断并返回 `Ok(consumed_offset)`，
+    /// 保证零报错、零丢数。
+    pub(crate) fn truncate_consumed_wal_after_publish(
+        &self,
+        library_root: &Path,
+        gen_id: &str,
+        consumed_offset: u64,
+    ) -> AxonResult<u64> {
+        let wal_path = wal_path_for(library_root);
+        let index_dir = library_root.join(".index");
+        let handle = self.state_handle(library_root);
+        let _sync_guard = handle
+            .sync_lock
+            .lock()
+            .map_err(|_| AxonError::memory_persistence("stats lock poisoned"))?;
+        let _file_lock = FileWriteLock::acquire(&index_dir, "stats-wal")?;
+        let tail = if let Ok(mut f) = fs::File::open(&wal_path) {
+            let file_len = f.metadata().map_or(0, |m| m.len());
+            let start = consumed_offset.min(file_len);
+            let mut buf = vec![0_u8; (file_len - start) as usize];
+            if !buf.is_empty() && f.seek(SeekFrom::Start(start)).is_ok() {
+                let _ = f.read_exact(&mut buf);
+            }
+            buf
+        } else {
+            Vec::new()
+        };
+        if tail.len() as u64 >= consumed_offset && consumed_offset > 0 {
+            return Ok(consumed_offset);
+        }
+        let mut truncated = false;
+        for attempt in 0..8_u32 {
+            match atomic_write_bytes(&wal_path, &tail) {
+                Ok(()) => {
+                    truncated = true;
+                    break;
+                }
+                Err(err) if attempt < 7 => {
+                    let msg = err.to_string();
+                    if msg.contains("Permission denied")
+                        || msg.contains("os error 32")
+                        || msg.contains("os error 5")
+                        || msg.contains("being used by another process")
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        continue;
+                    }
+                    return Ok(consumed_offset);
+                }
+                Err(_) => return Ok(consumed_offset),
+            }
+        }
+        if !truncated {
+            return Ok(consumed_offset);
+        }
+        atomic_write_bytes(
+            &index_dir.join("CURRENT"),
+            format!("gen-{gen_id} 0\n").as_bytes(),
+        )?;
+        let mut deltas = HashMap::new();
+        if let Ok(text) = std::str::from_utf8(&tail) {
+            apply_wal_text(text, &mut deltas);
+        }
+        handle.snapshot.store(Arc::new(LiveWalSnapshot {
+            base_watermark: 0,
+            replayed_file_len: tail.len() as u64,
+            last_probe_ms: crate::now_unix_ms(),
+            loaded: true,
+            deltas,
+        }));
+        Ok(0)
     }
 
     /// 清空指定库的统计缓存（下次读取按当前 `CURRENT` 水位线重新加载）。
     pub fn reset_library(&self, library_root: &Path) {
-        if let Ok(mut guard) = self.inner.lock() {
+        if let Ok(mut guard) = self.inner.write() {
             guard.remove(library_root);
         }
     }

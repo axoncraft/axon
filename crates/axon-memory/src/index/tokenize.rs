@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-/// 把文本切成检索词元：英文/数字整词（小写）+ CJK 单字与相邻二元组。
+/// 把文本切成检索词元：英文/数字整词（小写，保留 snake_case 整词并切分 `_` 与 CamelCase 子词）+ CJK 单字与相邻二元组。
 #[must_use]
 pub fn tokenize_text(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
@@ -10,8 +10,8 @@ pub fn tokenize_text(text: &str) -> Vec<String> {
     let mut prev_cjk: Option<char> = None;
 
     for ch in text.chars() {
-        if ch.is_alphanumeric() && !is_cjk(ch) {
-            ascii.extend(ch.to_lowercase());
+        if (ch.is_alphanumeric() || ch == '_') && !is_cjk(ch) {
+            ascii.push(ch);
             prev_cjk = None;
         } else if is_cjk(ch) {
             flush_ascii(&mut ascii, &mut tokens);
@@ -33,10 +33,41 @@ fn flush_ascii(buf: &mut String, out: &mut Vec<String>) {
     if buf.is_empty() {
         return;
     }
-    if buf.len() >= 2 {
-        out.push(std::mem::take(buf));
-    } else {
-        buf.clear();
+    let raw = std::mem::take(buf);
+    let trimmed = raw.trim_matches('_');
+    if trimmed.is_empty() {
+        return;
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.len() >= 2 {
+        out.push(lower.clone());
+    }
+    // 拆分 snake_case / CamelCase 子词，避免查询部分标识符时漏召回。
+    for part in trimmed.split('_') {
+        if part.is_empty() {
+            continue;
+        }
+        let pl = part.to_lowercase();
+        if pl.len() >= 2 && pl != lower {
+            out.push(pl.clone());
+        }
+        let mut sub = String::new();
+        let chars: Vec<char> = part.chars().collect();
+        for i in 0..chars.len() {
+            let ch = chars[i];
+            let prev_lower = i > 0 && chars[i - 1].is_ascii_lowercase();
+            let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+            if i > 0 && ch.is_ascii_uppercase() && (prev_lower || next_lower) && !sub.is_empty() {
+                if sub.len() >= 2 && sub != pl && sub != lower {
+                    out.push(sub.clone());
+                }
+                sub.clear();
+            }
+            sub.extend(ch.to_lowercase());
+        }
+        if sub.len() >= 2 && sub != pl && sub != lower {
+            out.push(sub);
+        }
     }
 }
 

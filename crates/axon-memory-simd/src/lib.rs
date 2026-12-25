@@ -2,7 +2,9 @@
 
 #[path = "arch_dispatch.rs"]
 mod arch_dispatch;
+mod neon_kernels;
 mod sym_i8;
+mod x86_topk;
 
 pub use sym_i8::{
     I8KernelTier, dot_i8, dot_i8_reference, dot_i8_with_tier, quantize_sym_i8, topk_sq8,
@@ -144,14 +146,15 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_code_is_confined_to_arch_dispatch() {
+    fn unsafe_code_is_confined_to_simd_kernel_modules() {
         let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let needle_block = concat!("unsafe", " {");
         let needle_fn = concat!("unsafe", " fn");
+        let allowed = ["arch_dispatch.rs", "x86_topk.rs", "neon_kernels.rs"];
         for entry in std::fs::read_dir(&src_dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name != "arch_dispatch.rs" && name != "lib.rs" {
+            if !name.ends_with(".rs") || allowed.contains(&name) {
                 continue;
             }
             let body = std::fs::read_to_string(&path).unwrap();
@@ -160,12 +163,10 @@ mod tests {
                 if trimmed.starts_with("//") || trimmed.starts_with("assert!(") {
                     continue;
                 }
-                if name != "arch_dispatch.rs" {
-                    assert!(
-                        !trimmed.contains(needle_block) && !trimmed.contains(needle_fn),
-                        "unsafe 只允许出现在 arch_dispatch.rs: {path:?}: {trimmed}"
-                    );
-                }
+                assert!(
+                    !trimmed.contains(needle_block) && !trimmed.contains(needle_fn),
+                    "unsafe 只允许出现在 SIMD 内核模块: {path:?}: {trimmed}"
+                );
             }
         }
     }

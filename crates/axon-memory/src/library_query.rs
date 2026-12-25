@@ -160,14 +160,28 @@ impl LibraryRuntime {
             .map(|(idx, c)| {
                 (
                     idx,
-                    format!("{} {} {} {}", c.title, c.summary, c.evidence, c.body),
+                    format!(
+                        "{} {} {} {} {}",
+                        c.title,
+                        c.tags.join(" "),
+                        c.summary,
+                        c.evidence,
+                        c.body
+                    ),
                     c.trigger_cue.clone(),
                 )
             })
             .collect();
         let lex_index = LexicalIndex::build(&lex_input);
 
-        let candidate_limit = (query.limit * 6).max(60);
+        let eff_limit = if query.max_tokens.is_some() {
+            query
+                .limit
+                .max(crate::retrieval::knapsack::TOKEN_BUDGET_CANDIDATE_POOL)
+        } else {
+            query.limit
+        };
+        let candidate_limit = (eff_limit * 6).clamp(64, 1_200);
         let mut lex_map: HashMap<usize, (usize, f32, bool)> = HashMap::new();
         for (rank, (idx, score, trig)) in lex_index
             .search(&query.query_text, candidate_limit, None)
@@ -205,37 +219,25 @@ impl LibraryRuntime {
                 continue;
             }
             let text_part = lr.map_or(0.0, |(_, s, _)| *s);
-            let vec_part = vr.map_or(0.0, |(_, d)| (1.0 - d).max(0.0) * 6.0);
-            let trig_bonus = if lr.is_some_and(|(_, _, t)| *t) {
-                2.5
-            } else {
-                0.0
-            };
+            let vec_dist = vr.map(|(_, d)| *d);
+            let trig_hit = lr.is_some_and(|(_, _, t)| *t);
             let stats =
                 self.card_stats_with_snapshot(active_cards[idx], self.sidecar.load().as_deref());
-            let view = crate::aging::CardAgingView {
-                kind: active_cards[idx].kind,
-                updated_at_ms: active_cards[idx].updated_at_ms,
-                last_active_at_ms: stats.last_active_ms.max(active_cards[idx].updated_at_ms),
-                confidence_bp: active_cards[idx].confidence_bp,
-                importance_bp: active_cards[idx].importance_bp,
-                archived: false,
-            };
-            let decay_factor = crate::aging::decayed_score_basis_points_view(&view, query.now_ms)
-                as f32
-                / (active_cards[idx].confidence_bp.min(10_000) as f32
-                    * active_cards[idx].importance_bp.min(10_000) as f32
-                    / 10_000.0)
-                    .max(1.0);
-            let fused =
-                (text_part + vec_part + trig_bonus) * (0.7 + 0.3 * decay_factor.clamp(0.4, 1.0));
+            let fused = crate::retrieval::pipeline_types::fused_score(
+                text_part,
+                vec_dist,
+                trig_hit,
+                active_cards[idx],
+                stats,
+                query.now_ms,
+            );
             candidates.push((fused, idx));
         }
         candidates.sort_by(|a, b| {
             b.0.total_cmp(&a.0).then_with(|| {
-                active_cards[a.1]
+                active_cards[b.1]
                     .updated_at_ms
-                    .cmp(&active_cards[b.1].updated_at_ms)
+                    .cmp(&active_cards[a.1].updated_at_ms)
                     .then_with(|| active_cards[a.1].card_id.cmp(&active_cards[b.1].card_id))
             })
         });
@@ -249,23 +251,29 @@ impl LibraryRuntime {
                 let card = active_cards[idx];
                 let stats = self.card_stats_with_snapshot(card, self.sidecar.load().as_deref());
                 let record = card.to_record(query.now_ms, None, stats);
+                let gov_bp = record.decayed_score_basis_points_for(query.now_ms);
                 let lr = lex_map.get(&idx);
                 let vr = vec_map.get(&idx);
                 MemoryHybridHit {
                     record,
-                    score_basis_points: (fused * 1_200.0).round().clamp(1.0, 10_000.0) as u16,
+                    score_basis_points: (fused * 10_000.0).round().clamp(1.0, 10_000.0) as u16,
                     text_score: lr.map(|(_, s, _)| *s),
                     vector_distance: vr.map(|(_, d)| *d),
                     text_rank: lr.map(|(r, _, _)| *r),
                     vector_rank: vr.map(|(r, _)| *r),
                     explain: MemoryHybridExplain {
-                        text_component_basis_points: lr
-                            .map_or(0, |(_, s, _)| (s * 500.0).clamp(0.0, 10_000.0) as u16),
+                        text_component_basis_points: lr.map_or(0, |(_, s, _)| {
+                            (s / (s + 4.0) * 10_000.0).clamp(0.0, 10_000.0) as u16
+                        }),
                         vector_component_basis_points: vr.map_or(0, |(_, d)| {
                             ((1.0 - d) * 10_000.0).clamp(0.0, 10_000.0) as u16
                         }),
-                        governance_component_basis_points: 1_000,
-                        weights: "bm25+vector+gentle_decay",
+                        governance_component_basis_points: gov_bp,
+                        weights: if vr.is_some() {
+                            "0.45*bm25+0.45*vector+0.10*governance"
+                        } else {
+                            "0.85*bm25+0.15*governance"
+                        },
                     },
                 }
             })
@@ -293,24 +301,27 @@ impl LibraryRuntime {
         let snap = self.read_snapshot();
         let now_ms = crate::now_unix_ms();
         let q_trimmed = query_text.map(str::trim).filter(|q| !q.is_empty());
-        let q_matched: Option<HashSet<u64>> = q_trimmed.map(|q| {
-            self.search(
-                &MemoryHybridQuery {
-                    query_text: q.to_owned(),
-                    query_embedding: None,
-                    limit: snap.cards_by_path.len().max(1),
-                    now_ms,
-                    scope: None,
-                    kinds: None,
-                    time_range: None,
-                    max_tokens: None,
-                },
-                None,
-                crate::shared_vector_store(),
-            )
-            .into_iter()
-            .map(|h| h.record.record.id.0)
-            .collect()
+        let q_lower = q_trimmed.map(|q| q.to_lowercase());
+        let q_matched: Option<HashSet<u64>> = q_trimmed.and_then(|q| {
+            (status == crate::MemoryArchiveStatus::Active).then(|| {
+                self.search(
+                    &MemoryHybridQuery {
+                        query_text: q.to_owned(),
+                        query_embedding: None,
+                        limit: snap.cards_by_path.len().max(1),
+                        now_ms,
+                        scope: None,
+                        kinds: None,
+                        time_range: None,
+                        max_tokens: None,
+                    },
+                    None,
+                    crate::shared_vector_store(),
+                )
+                .into_iter()
+                .map(|h| h.record.record.id.0)
+                .collect()
+            })
         });
 
         let mut matched: Vec<&MemoryCard> = snap
@@ -342,10 +353,24 @@ impl LibraryRuntime {
                     }
                     _ => {}
                 }
-                if let Some(ref ids) = q_matched
-                    && !ids.contains(&card.card_id)
-                {
-                    return false;
+                if let Some(ref ids) = q_matched {
+                    if !ids.contains(&card.card_id) {
+                        return false;
+                    }
+                } else if let Some(ref needle) = q_lower {
+                    let hay = format!(
+                        "{} {} {} {} {} {}",
+                        card.title,
+                        card.tags.join(" "),
+                        card.trigger_cue,
+                        card.summary,
+                        card.evidence,
+                        card.body
+                    )
+                    .to_lowercase();
+                    if !hay.contains(needle.as_str()) {
+                        return false;
+                    }
                 }
                 true
             })
@@ -396,6 +421,30 @@ impl LibraryRuntime {
                 supersedes,
                 superseded_by: superseding.cloned(),
             },
+        ))
+    }
+
+    /// 纯内存快路径按 ID 读取卡片记录视图（0 磁盘 IO）。
+    #[must_use]
+    pub fn record_by_id_fast(&self, card_id: u64, now_ms: u64) -> Option<MemoryCardRecord> {
+        let snap = self.read_snapshot();
+        let (card, _) = snap.find_by_id(card_id)?;
+        Some(card.to_record(
+            now_ms,
+            snap.superseding_card(card),
+            self.card_stats_with_snapshot(card, self.sidecar.load_full().as_deref()),
+        ))
+    }
+
+    /// 纯内存快路径按 URI 读取卡片记录视图（0 磁盘 IO）。
+    #[must_use]
+    pub fn record_by_uri_fast(&self, uri: &str, now_ms: u64) -> Option<MemoryCardRecord> {
+        let snap = self.read_snapshot();
+        let (card, _) = snap.find_by_uri(uri)?;
+        Some(card.to_record(
+            now_ms,
+            snap.superseding_card(card),
+            self.card_stats_with_snapshot(card, self.sidecar.load_full().as_deref()),
         ))
     }
 
@@ -509,14 +558,81 @@ impl LibraryRuntime {
             .collect()
     }
 
-    /// 常驻 `palace/` 文本（仅 Personal 库非空）。
+    /// 常驻 `palace/` 文本（Personal 库读 `palace/*.md`；Workspace 库若存在 `palace/routes.md` 则读取）。
     #[must_use]
     pub fn palace_documents(&self) -> Vec<String> {
         if self.is_personal {
             read_palace_documents(&self.library_root)
         } else {
+            let routes = self.library_root.join("palace").join("routes.md");
+            if routes.is_file()
+                && let Ok(text) = std::fs::read_to_string(&routes)
+            {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    if trimmed.len() > 4_096 {
+                        axon_logger::warning(&format!(
+                            "palace/routes.md 超过 4 KiB，已截断: {}",
+                            routes.display()
+                        ));
+                    }
+                    let mut end = trimmed.len().min(4_096);
+                    while end > 0 && !trimmed.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    return vec![trimmed[..end].to_owned()];
+                }
+            }
             Vec::new()
         }
+    }
+
+    /// 读取某卡当前可用的向量（优先内存 `MemoryVectorStore`，未命中回落侧车 `vectors_f16.bin`）。
+    #[must_use]
+    pub fn vector_for_card(
+        &self,
+        card: &MemoryCard,
+        vector_store: &MemoryVectorStore,
+    ) -> Option<Vec<f32>> {
+        if let Some(vec) = vector_store.get(&card.uri) {
+            return Some((*vec).clone());
+        }
+        let snap = self.sidecar.load_full()?;
+        let row = snap.row_for_uri(&card.uri)?;
+        if snap.hot_flags(row) & axon_memory_mmap::layout::FLAG_HAS_VECTOR == 0 {
+            return None;
+        }
+        if snap.stats_row(row).content_xxh3 != crate::card::types::card_content_hash(card) {
+            return None;
+        }
+        let mut out = Vec::new();
+        snap.fill_f16_row(row, &mut out).then_some(out)
+    }
+
+    /// 统计当前库中活跃且已有有效向量（RAM 或侧车 `vectors_f16.bin`）的卡片数。
+    #[must_use]
+    pub fn embedding_ready_count(&self, vector_store: &MemoryVectorStore) -> usize {
+        let snap = self.read_snapshot();
+        let sidecar = self.sidecar.load_full();
+        snap.cards_by_path
+            .values()
+            .filter(|entry| {
+                let card = &entry.0;
+                if card.archived || snap.is_superseded(card) {
+                    return false;
+                }
+                if vector_store.get(&card.uri).is_some() {
+                    return true;
+                }
+                sidecar.as_ref().is_some_and(|s| {
+                    s.row_for_uri(&card.uri).is_some_and(|row| {
+                        s.hot_flags(row) & axon_memory_mmap::layout::FLAG_HAS_VECTOR != 0
+                            && s.stats_row(row).content_xxh3
+                                == crate::card::types::card_content_hash(card)
+                    })
+                })
+            })
+            .count()
     }
 
     /// 解析诊断列表。

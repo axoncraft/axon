@@ -8,7 +8,7 @@ use std::{
 
 use ratatui::text::Line;
 
-use axon_memory::project_memory_citation_text;
+use axon_domain::project_memory_citation_text;
 
 use crate::r#loop::agent_tui::streaming::StreamState;
 use crate::r#loop::agent_tui::streaming::streaming_markdown_boundary::{

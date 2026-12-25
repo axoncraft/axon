@@ -27,18 +27,25 @@ pub struct CardAgingView {
     pub importance_bp: u16,
     /// 是否归档。
     pub archived: bool,
+    /// 是否为 Palace 强锚点（锚点衰减下限 0.85，普通卡 0.50）。
+    pub palace_anchor: bool,
 }
 
 /// 按 kind 半衰期计算温和衰减后的权重（basis points）。
 ///
 /// 时间衰减因子 `decay = exp(-ln2 * age_days / half_life_days)`，
-/// 排序权重只乘温和因子 `0.5 + 0.5 * decay`，避免半年前的事实被人为压成 0。
+/// 普通卡乘温和因子 `0.5 + 0.5 * decay`，Palace 锚点卡乘 `0.85 + 0.15 * decay`。
 #[must_use]
 pub fn decayed_score_basis_points_view(view: &CardAgingView, now_ms: u64) -> u16 {
     let age_ms = now_ms.saturating_sub(view.last_active_at_ms.max(view.updated_at_ms)) as f64;
     let half_life_ms = half_life_days_for_kind(view.kind) as f64 * MS_PER_DAY;
     let decay = (-std::f64::consts::LN_2 * age_ms / half_life_ms).exp();
-    let gentle = 0.5 + 0.5 * decay.clamp(0.0, 1.0);
+    let clamped = decay.clamp(0.0, 1.0);
+    let gentle = if view.palace_anchor {
+        0.85 + 0.15 * clamped
+    } else {
+        0.5 + 0.5 * clamped
+    };
     let base =
         f64::from(view.confidence_bp) * f64::from(view.importance_bp) / f64::from(MAX_BASIS_POINTS);
     (base * gentle)

@@ -4,8 +4,7 @@ use axon_domain::{
 };
 
 use super::{
-    LongRunningCellRuntime, LongRunningJobEvent, LongRunningJobStatus, MemoryAdmissionRuntime,
-    RuntimeCellRuntime,
+    LongRunningCellRuntime, LongRunningJobEvent, LongRunningJobStatus, RuntimeCellRuntime,
 };
 
 #[test]
@@ -247,11 +246,11 @@ fn memory_admission_requires_closed_completed_cell() {
     );
 
     runtime.start_cell(&mut cell).unwrap();
-    assert!(MemoryAdmissionRuntime::ensure_cell_extractable(&cell).is_err());
+    assert!(axon_domain::MemoryAdmissionGate::ensure_cell_extractable(&cell).is_err());
 
     runtime.close_cell(&mut cell, None).unwrap();
-    assert!(MemoryAdmissionRuntime::ensure_cell_extractable(&cell).is_err());
+    assert!(axon_domain::MemoryAdmissionGate::ensure_cell_extractable(&cell).is_err());
 
     runtime.complete_cell(&mut cell, "完成").unwrap();
-    assert!(MemoryAdmissionRuntime::ensure_cell_extractable(&cell).is_ok());
+    assert!(axon_domain::MemoryAdmissionGate::ensure_cell_extractable(&cell).is_ok());
 }

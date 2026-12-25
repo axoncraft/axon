@@ -219,7 +219,7 @@ impl AgentTuiTranscriptPart {
         match self {
             Self::Message(message) => match message.role {
                 AgentTuiMessagePartRole::Assistant => {
-                    let text = axon_memory::project_memory_citation_text(&message.text);
+                    let text = axon_domain::project_memory_citation_text(&message.text);
                     (!text.trim().is_empty())
                         .then(|| RenderCellRecord::agent_message(message.id, text))
                 }

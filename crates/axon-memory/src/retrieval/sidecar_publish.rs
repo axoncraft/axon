@@ -12,10 +12,14 @@ use crate::card::types::MemoryCard;
 use crate::library::LibraryRuntime;
 use crate::storage::fs_atomic::{FileWriteLock, atomic_write_bytes};
 
+const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 64 * 1024;
+
 pub(super) fn write_staging_and_publish(
     library_root: &Path,
     built: BuiltFiles,
-) -> AxonResult<PathBuf> {
+) -> AxonResult<(PathBuf, u64)> {
+    let consumed_wal = built.manifest.wal_offset;
+    let should_truncate_wal = consumed_wal >= WAL_TRUNCATE_THRESHOLD_BYTES;
     let index_dir = library_root.join(".index");
     fs::create_dir_all(&index_dir)
         .map_err(|e| AxonError::memory_persistence(format!("创建索引目录失败: {e}")))?;
@@ -57,15 +61,23 @@ pub(super) fn write_staging_and_publish(
         let _ = fs::remove_dir_all(&staging);
         AxonError::memory_persistence(format!("staging 原子改名为 gen 失败: {e}"))
     })?;
+    // 严格先切换 CURRENT 到新代际与 consumed_wal，确保任何崩溃窗口都不会丢失 WAL 尾部统计。
     atomic_write_bytes(
         &index_dir.join("CURRENT"),
-        format!(
-            "gen-{} {}\n",
-            built.manifest.generation_id, built.manifest.wal_offset
-        )
-        .as_bytes(),
+        format!("gen-{} {consumed_wal}\n", built.manifest.generation_id).as_bytes(),
     )?;
-    Ok(gen_dir)
+    let effective_wal = if should_truncate_wal {
+        crate::storage::stats_wal::global_stats()
+            .truncate_consumed_wal_after_publish(
+                library_root,
+                &built.manifest.generation_id,
+                consumed_wal,
+            )
+            .unwrap_or(consumed_wal)
+    } else {
+        consumed_wal
+    };
+    Ok((gen_dir, effective_wal))
 }
 
 pub(super) fn cleanup_stale_generations(library_root: &Path, keep_gen_name: &str) {
@@ -82,10 +94,28 @@ pub(super) fn cleanup_stale_generations(library_root: &Path, keep_gen_name: &str
     }
 }
 
-fn current_wal_file_len(library_root: &Path) -> u64 {
-    fs::metadata(library_root.join(".index").join("stats-wal.jsonl"))
-        .map(|m| m.len())
-        .unwrap_or(0)
+fn current_wal_committed_offset(library_root: &Path) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = library_root.join(".index").join("stats-wal.jsonl");
+    let Ok(mut f) = fs::File::open(&path) else {
+        return 0;
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return 0;
+    }
+    let window = len.min(64 * 1024);
+    let start = len - window;
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return 0;
+    }
+    let mut buf = vec![0_u8; window as usize];
+    if f.read_exact(&mut buf).is_err() {
+        return 0;
+    }
+    buf.iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |pos| start + pos as u64 + 1)
 }
 
 impl LibraryRuntime {
@@ -116,7 +146,7 @@ impl LibraryRuntime {
         // 多进程下极易形成「等待 compact_lock + 等待 write.lock」循环）。改为只读当前已同步的内存表快照做构建，
         // 期间磁盘新增卡片自然留在 Overlay 中继续可召回，不丢一致性。
         let table = self.read_snapshot();
-        let wal_offset = current_wal_file_len(&self.library_root);
+        let wal_offset = current_wal_committed_offset(&self.library_root);
         let gen_id = format!(
             "{:x}{:x}",
             crate::now_unix_ms(),
@@ -129,19 +159,21 @@ impl LibraryRuntime {
             .and_then(|g| g.clone())
             .unwrap_or_else(|| Arc::new(crate::embedding::MemoryVectorStore::default()));
         let vectors = |card: &MemoryCard| vector_store.get(&card.uri);
+        let model_fingerprint = self.model_fingerprint();
         let built = build_blobs(
             &table,
             &self.library_root,
             &gen_id,
             wal_offset,
             &vectors,
-            "default".to_owned(),
+            model_fingerprint,
         )?;
-        write_staging_and_publish(&self.library_root, built)?;
-        let snap = crate::retrieval::sidecar_snapshot::IndexSnapshot::open(
+        let (_, effective_wal_offset) = write_staging_and_publish(&self.library_root, built)?;
+        let mut snap = crate::retrieval::sidecar_snapshot::IndexSnapshot::open(
             &self.library_root,
             &format!("gen-{gen_id}"),
         )?;
+        snap.effective_wal_offset = effective_wal_offset;
         self.sidecar.store(Some(Arc::new(snap)));
         if let Ok(mut g) = self.sidecar_check.lock() {
             g.last_current_stamp =

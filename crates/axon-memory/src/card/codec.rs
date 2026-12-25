@@ -101,6 +101,8 @@ pub fn parse_card_markdown(
         archived: fm.archived,
         palace_anchor: fm.palace_anchor,
         depends_on: fm.depends_on,
+        derived_from: fm.derived_from,
+        caused_by: fm.caused_by,
         confidence_bp: fm.confidence_bp.min(10_000),
         importance_bp: fm.importance_bp.min(10_000),
         supersedes: fm.supersedes,
@@ -169,12 +171,12 @@ fn parse_positive_u64(value: &str, field: &str) -> AxonResult<u64> {
 }
 
 fn split_evidence_body(text: &str) -> (String, String) {
-    let marker = "## 证据\n";
     let mut evidence = String::new();
     let mut rest_lines = Vec::new();
     let mut in_evidence = false;
     for line in text.lines() {
-        if line.trim_end() == "## 证据" {
+        let heading = line.trim_end();
+        if heading == "## 证据" || heading.eq_ignore_ascii_case("## Evidence") {
             in_evidence = true;
             continue;
         }
@@ -188,7 +190,6 @@ fn split_evidence_body(text: &str) -> (String, String) {
             rest_lines.push(line);
         }
     }
-    let _ = marker;
     (
         evidence.trim().to_owned(),
         rest_lines.join("\n").trim_matches('\n').to_owned(),
@@ -216,23 +217,38 @@ fn extract_supplement_body(body: &str) -> String {
         }
     }
     // 跳过序列化器写出的首段 summary 行（位于 `# title` 后、第一个 `## ` 标题前）。
-    while lines
+    if lines
         .first()
         .is_some_and(|line| !line.trim().is_empty() && !line.starts_with("## "))
     {
         lines.remove(0);
     }
     let mut kept = Vec::new();
-    let mut in_supplement = false;
+    let mut in_known_other = false;
     for line in lines {
-        if line.trim_end() == "## 补充正文" {
-            in_supplement = true;
+        let heading = line.trim_end();
+        if heading.starts_with("## ") {
+            if heading == "## 补充正文"
+                || heading == "## 正文"
+                || heading.eq_ignore_ascii_case("## Body")
+            {
+                in_known_other = false;
+                continue;
+            }
+            if heading == "## 触发场景"
+                || heading == "## 证据"
+                || heading.eq_ignore_ascii_case("## Evidence")
+            {
+                in_known_other = true;
+                continue;
+            }
+            // 保留自定义 `## ` 段落不丢弃。
+            in_known_other = false;
+            kept.push(line);
             continue;
         }
-        if in_supplement {
-            if line.starts_with("## ") {
-                break;
-            }
+        // 保留外部编辑器手写的无标题追加段落与补充正文段落。
+        if !in_known_other {
             kept.push(line);
         }
     }
@@ -269,6 +285,8 @@ pub fn serialize_card_markdown(
     push_bool(&mut out, "archived", card.archived);
     push_bool(&mut out, "palace_anchor", card.palace_anchor);
     push_list(&mut out, "depends_on", &card.depends_on);
+    push_list(&mut out, "derived_from", &card.derived_from);
+    push_list(&mut out, "caused_by", &card.caused_by);
     out.push_str(&format!("confidence_bp: {}\n", card.confidence_bp));
     out.push_str(&format!("importance_bp: {}\n", card.importance_bp));
     push_list(&mut out, "supersedes", &card.supersedes);
@@ -394,6 +412,8 @@ mod tests {
             archived: false,
             palace_anchor: true,
             depends_on: vec!["mem://w/abc12345/dep-card".to_owned()],
+            derived_from: vec!["mem://w/abc12345/src-card".to_owned()],
+            caused_by: vec!["mem://w/abc12345/cause-card".to_owned()],
             confidence_bp: 8500,
             importance_bp: 8000,
             supersedes: vec!["mem://w/abc12345/old-card".to_owned()],
@@ -423,6 +443,8 @@ mod tests {
         assert_eq!(parsed.evidence, card.evidence);
         assert_eq!(parsed.tags, card.tags);
         assert_eq!(parsed.supersedes, card.supersedes);
+        assert_eq!(parsed.derived_from, card.derived_from);
+        assert_eq!(parsed.caused_by, card.caused_by);
         assert_eq!(status, super::super::types::CardEmbeddingStatus::Ready);
     }
 

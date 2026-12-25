@@ -34,21 +34,28 @@ pub(super) fn execute_memory_read(
         Ok(ids) => ids,
         Err(msg) => return failed_tool_input_receipt(tool_call, msg),
     };
-    if uris.is_empty() && memory_ids.is_empty() {
+    let total_requested = uris.len().saturating_add(memory_ids.len());
+    if total_requested == 0 {
         return failed_tool_input_receipt(
             tool_call,
             "builtin.memory_read 必须至少提供 uris 或 memory_ids 之一",
         );
     }
+    if total_requested > 10 {
+        return failed_tool_input_receipt(tool_call, "builtin.memory_read 单次最多读取 10 张卡片");
+    }
     let loaded = match axon_config::ConfigLoader::load_from_path(config_path) {
         Ok(loaded) => loaded,
         Err(error) => return failed_tool_receipt(tool_call, format!("加载配置失败: {error:?}")),
     };
-    let Ok(hub) = axon_memory::init_memory_orchestrator(config_path, &loaded.config) else {
+    let Ok(hub) = axon_memory::MemoryHub::shared_for_config(config_path, &loaded.config) else {
         return failed_tool_receipt(tool_call, "初始化长期记忆库失败");
     };
     let now = now_ms();
     let is_root = context.current_agent_path.is_root();
+    let subagent_ws_ns = (!is_root).then(|| {
+        crate::run_commands::run_workspace_identity::memory_namespace_for(config_path, &context.cwd)
+    });
     let mut cards = Vec::new();
     let mut missing = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -69,7 +76,14 @@ pub(super) fn execute_memory_read(
             missing.push(label);
             continue;
         };
-        if (!is_root && rec.user_ref.is_some()) || !seen.insert(rec.record.id.0) {
+        let is_personal = axon_memory::is_personal_kind(rec.memory_kind)
+            || rec.scope == "personal"
+            || rec.user_ref.is_some();
+        let cross_workspace = subagent_ws_ns
+            .as_ref()
+            .and_then(|ns| ns.as_deref())
+            .is_some_and(|ws_ns| rec.namespace_ref.as_deref() != Some(ws_ns));
+        if (!is_root && (is_personal || cross_workspace)) || !seen.insert(rec.record.id.0) {
             if !seen.contains(&rec.record.id.0) {
                 missing.push(label);
             }

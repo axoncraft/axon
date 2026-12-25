@@ -5,12 +5,8 @@ use crate::{
     RuntimeCellState, SessionId,
 };
 
-/// strong memory 默认最低置信度，单位 basis point。
+/// 记忆默认最低置信度，单位 basis point。
 pub const MEMORY_STRONG_MIN_CONFIDENCE_BASIS_POINTS: u16 = 8_000;
-/// weak memory 默认最低置信度，单位 basis point。
-pub const MEMORY_WEAK_MIN_CONFIDENCE_BASIS_POINTS: u16 = 5_000;
-/// 默认遗忘墓碑原因，不包含原文。
-pub const MEMORY_DEFAULT_TOMBSTONE_REASON: &str = "用户显式遗忘或治理删除";
 
 /// 记忆候选。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,18 +188,10 @@ pub enum MemoryVerification {
 /// 记忆写入决策。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryWriteDecision {
-    /// 写入 strong memory。
-    WriteStrong,
-    /// 写入 weak memory。
-    WriteWeak,
-    /// 需要本机用户复核。
-    NeedsUserReview,
-    /// 进入隔离区。
-    Quarantine,
+    /// 允许写入记忆卡片。
+    Write,
     /// 拒绝写入。
     Reject,
-    /// 写入遗忘 tombstone。
-    ForgetTombstone,
 }
 
 /// 记忆准入原因。
@@ -215,22 +203,16 @@ pub enum MemoryAdmissionReason {
     EmptySourceSummary,
     /// content ref 为空。
     EmptyContentRef,
-    /// 置信度低于 weak 阈值。
+    /// 置信度低于写入阈值。
     ConfidenceTooLow,
-    /// 需要本机复核后才能 strong write。
+    /// 未通过验证，需要本机复核。
     LocalReviewRequired,
-    /// 远控来源只能进入本机复核。
+    /// 远控来源不允许自动写入。
     RemoteSourceRequiresReview,
-    /// secret-adjacent 内容进入隔离区。
-    SecretAdjacentQuarantined,
-    /// secret 内容被拒绝。
+    /// secret 或 secret-adjacent 内容被拒绝。
     SecretRejected,
-    /// 允许 weak memory。
-    WeakAllowed,
-    /// 用户画像默认只能进入 weak memory。
-    UserProfileDefaultsWeak,
-    /// 允许 strong memory。
-    StrongAllowed,
+    /// 允许写入。
+    Allowed,
 }
 
 /// 记忆准入结果。
@@ -240,30 +222,19 @@ pub struct MemoryAdmissionDecision {
     pub decision: MemoryWriteDecision,
     /// 决策原因。
     pub reason: MemoryAdmissionReason,
-    /// 是否允许形成 strong memory。
+    /// 是否允许写入。
     pub strong_memory_allowed: bool,
 }
 
-/// 记忆治理状态。
+/// 记忆治理状态（与 Markdown 卡片一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryState {
-    /// 弱记忆，只能作为低权重候选召回。
-    Weak,
-    /// 强记忆，可进入常规上下文召回。
-    Strong,
-    /// 隔离记忆，不得进入模型上下文。
-    Quarantined,
-    /// 遗忘墓碑，阻止旧摘要通过任意路径复活。
-    Tombstone,
-}
-
-/// 记忆墓碑。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryTombstone {
-    /// 被遗忘的内容引用或摘要 hash。
-    pub blocked_ref: String,
-    /// 遗忘原因，不包含原文。
-    pub reason: String,
+    /// 活跃卡片，可参与检索召回。
+    Active,
+    /// 已归档卡片，退出召回但保留文件。
+    Archived,
+    /// 已被新卡替代，退出召回但保留演化链。
+    Superseded,
 }
 
 /// 记忆记录，领域层只保存引用与治理元数据。
@@ -275,50 +246,23 @@ pub struct MemoryRecord {
     pub candidate_id: MemoryCandidateId,
     /// 治理状态。
     pub state: MemoryState,
-    /// 内容引用；quarantine/tombstone 不暴露原文。
+    /// 内容引用。
     pub content_ref: Option<String>,
     /// 来源追踪。
     pub source_trace: Option<MemorySourceTrace>,
-    /// 墓碑信息。
-    pub tombstone: Option<MemoryTombstone>,
-}
-
-/// 记忆召回路径。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryRecallPath {
-    /// 精确 ID 或引用召回。
-    Exact,
-    /// 向量召回。
-    Vector,
-    /// 冷存储召回。
-    Cold,
-}
-
-/// 记忆召回裁决。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryRecallDecision {
-    /// 允许进入模型上下文。
-    AllowContext,
-    /// 仅允许审计查看，不进入模型上下文。
-    AuditOnly,
-    /// 阻断召回。
-    Block,
 }
 
 /// 记忆准入策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryAdmissionPolicy {
-    /// strong memory 最低置信度。
+    /// 允许写入的最低置信度。
     pub strong_min_confidence_basis_points: u16,
-    /// weak memory 最低置信度。
-    pub weak_min_confidence_basis_points: u16,
 }
 
 impl Default for MemoryAdmissionPolicy {
     fn default() -> Self {
         Self {
             strong_min_confidence_basis_points: MEMORY_STRONG_MIN_CONFIDENCE_BASIS_POINTS,
-            weak_min_confidence_basis_points: MEMORY_WEAK_MIN_CONFIDENCE_BASIS_POINTS,
         }
     }
 }
@@ -374,16 +318,10 @@ impl MemoryAdmissionGate {
         }
 
         match candidate.sensitivity {
-            MemorySensitivity::Secret => {
+            MemorySensitivity::Secret | MemorySensitivity::SecretAdjacent => {
                 return memory_decision(
                     MemoryWriteDecision::Reject,
                     MemoryAdmissionReason::SecretRejected,
-                );
-            }
-            MemorySensitivity::SecretAdjacent => {
-                return memory_decision(
-                    MemoryWriteDecision::Quarantine,
-                    MemoryAdmissionReason::SecretAdjacentQuarantined,
                 );
             }
             MemorySensitivity::Public
@@ -393,42 +331,28 @@ impl MemoryAdmissionGate {
 
         if source_trace.origin == MemorySourceOrigin::RemoteUpload {
             return memory_decision(
-                MemoryWriteDecision::NeedsUserReview,
+                MemoryWriteDecision::Reject,
                 MemoryAdmissionReason::RemoteSourceRequiresReview,
             );
         }
 
-        if candidate.confidence_basis_points < policy.weak_min_confidence_basis_points {
+        if candidate.confidence_basis_points < policy.strong_min_confidence_basis_points {
             return memory_decision(
                 MemoryWriteDecision::Reject,
                 MemoryAdmissionReason::ConfidenceTooLow,
             );
         }
 
-        if candidate.confidence_basis_points < policy.strong_min_confidence_basis_points {
-            return memory_decision(
-                MemoryWriteDecision::WriteWeak,
-                MemoryAdmissionReason::WeakAllowed,
-            );
-        }
-
-        if user_profile_requires_weak(candidate) {
-            return memory_decision(
-                MemoryWriteDecision::WriteWeak,
-                MemoryAdmissionReason::UserProfileDefaultsWeak,
-            );
-        }
-
         if candidate.verification == MemoryVerification::Unverified {
             return memory_decision(
-                MemoryWriteDecision::NeedsUserReview,
+                MemoryWriteDecision::Reject,
                 MemoryAdmissionReason::LocalReviewRequired,
             );
         }
 
         MemoryAdmissionDecision {
-            decision: MemoryWriteDecision::WriteStrong,
-            reason: MemoryAdmissionReason::StrongAllowed,
+            decision: MemoryWriteDecision::Write,
+            reason: MemoryAdmissionReason::Allowed,
             strong_memory_allowed: true,
         }
     }
@@ -441,87 +365,15 @@ impl MemoryAdmissionGate {
         decision: MemoryAdmissionDecision,
     ) -> Option<MemoryRecord> {
         match decision.decision {
-            MemoryWriteDecision::WriteStrong => Some(memory_record(
+            MemoryWriteDecision::Write => Some(MemoryRecord {
                 id,
-                candidate,
-                MemoryState::Strong,
-                true,
-                None,
-            )),
-            MemoryWriteDecision::WriteWeak => {
-                Some(memory_record(id, candidate, MemoryState::Weak, true, None))
-            }
-            MemoryWriteDecision::Quarantine => Some(memory_record(
-                id,
-                candidate,
-                MemoryState::Quarantined,
-                false,
-                None,
-            )),
-            MemoryWriteDecision::ForgetTombstone => Some(memory_record(
-                id,
-                candidate,
-                MemoryState::Tombstone,
-                false,
-                Some(MemoryTombstone {
-                    blocked_ref: candidate.content_ref.clone(),
-                    reason: MEMORY_DEFAULT_TOMBSTONE_REASON.to_owned(),
-                }),
-            )),
-            MemoryWriteDecision::NeedsUserReview | MemoryWriteDecision::Reject => None,
+                candidate_id: candidate.id,
+                state: MemoryState::Active,
+                content_ref: Some(candidate.content_ref.clone()),
+                source_trace: candidate.source_trace.clone(),
+            }),
+            MemoryWriteDecision::Reject => None,
         }
-    }
-}
-
-fn user_profile_requires_weak(candidate: &MemoryCandidate) -> bool {
-    matches!(
-        candidate.candidate_kind,
-        MemoryCandidateKind::Profile | MemoryCandidateKind::UserPreference
-    ) && candidate
-        .source_trace
-        .as_ref()
-        .is_none_or(|trace| trace.origin != MemorySourceOrigin::ExplicitUserPreference)
-}
-
-/// 记忆召回门禁。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MemoryRecallGate;
-
-impl MemoryRecallGate {
-    /// 根据状态与召回路径裁决是否可进入模型上下文。
-    #[must_use]
-    pub fn evaluate_record(record: &MemoryRecord, path: MemoryRecallPath) -> MemoryRecallDecision {
-        match record.state {
-            MemoryState::Strong | MemoryState::Weak => {
-                if record.content_ref.is_some() {
-                    MemoryRecallDecision::AllowContext
-                } else {
-                    MemoryRecallDecision::Block
-                }
-            }
-            MemoryState::Quarantined => match path {
-                MemoryRecallPath::Exact => MemoryRecallDecision::AuditOnly,
-                MemoryRecallPath::Vector | MemoryRecallPath::Cold => MemoryRecallDecision::Block,
-            },
-            MemoryState::Tombstone => MemoryRecallDecision::Block,
-        }
-    }
-}
-
-fn memory_record(
-    id: MemoryId,
-    candidate: &MemoryCandidate,
-    state: MemoryState,
-    expose_content_ref: bool,
-    tombstone: Option<MemoryTombstone>,
-) -> MemoryRecord {
-    MemoryRecord {
-        id,
-        candidate_id: candidate.id,
-        state,
-        content_ref: expose_content_ref.then(|| candidate.content_ref.clone()),
-        source_trace: candidate.source_trace.clone(),
-        tombstone,
     }
 }
 
