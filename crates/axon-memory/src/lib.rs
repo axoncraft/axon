@@ -15,6 +15,7 @@ pub(crate) mod library_card_ops;
 pub(crate) mod library_maintain;
 pub mod library_query;
 pub(crate) mod library_refresh;
+mod library_similar;
 pub(crate) mod library_sync;
 pub(crate) mod library_table;
 pub mod query;
@@ -42,8 +43,9 @@ pub use axon_domain::{
 };
 pub use card::{
     CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
-    CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome, MemoryCard,
-    MemoryCardRecord, SimilarExistingCard, card_content_hash, estimate_l1_tokens,
+    CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome,
+    MEMORY_SIMILAR_BLOCK_BASIS_POINTS, MEMORY_SIMILAR_HINT_BASIS_POINTS, MEMORY_SUMMARY_MAX_TOKENS,
+    MemoryCard, MemoryCardRecord, SimilarExistingCard, card_content_hash, estimate_l1_tokens,
     half_life_days_for_kind, is_personal_kind, memory_origin_code, origin_for_kind,
 };
 pub use embedding::{

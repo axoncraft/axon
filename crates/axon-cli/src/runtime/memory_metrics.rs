@@ -44,6 +44,8 @@ pub(crate) enum MemoryMetricSample {
     Recall(MemoryRecallSample),
     /// 每轮自治反馈一条。
     Governance(MemoryGovernanceSample),
+    /// 每次写入一条。
+    Write(MemoryWriteSample),
 }
 
 /// 召回形状样本。
@@ -70,6 +72,24 @@ pub(crate) struct MemoryRecallSample {
     pub hit_ref_fingerprints: Vec<String>,
     /// 召回作用域命名空间。
     pub namespace: String,
+    /// 生效的召回 Token 预算；skipped 为 0。
+    #[serde(default)]
+    pub budget_tokens: u32,
+    /// 入选卡片的 L1 摘要 Token 合计。
+    #[serde(default)]
+    pub budget_used_tokens: u32,
+    /// 进入装箱的候选数（merge 去重、截断后）。
+    #[serde(default)]
+    pub candidate_count: u32,
+    /// 因预算被丢弃的候选数。
+    #[serde(default)]
+    pub dropped_by_budget: u32,
+    /// 被压缩摘要的候选数。
+    #[serde(default)]
+    pub compacted_count: u32,
+    /// 压缩省下的 Token 估算。
+    #[serde(default)]
+    pub saved_tokens: u32,
 }
 
 /// 自治反馈样本。
@@ -104,6 +124,39 @@ pub(crate) struct MemoryGovernanceSample {
     pub correction_reasons: Vec<String>,
 }
 
+/// 写入质量样本：只落长度、状态与计数，不落任何正文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MemoryWriteSample {
+    /// 采样时刻（毫秒时间戳）。
+    pub sampled_at_ms: u64,
+    /// 进程标识。
+    pub pid: u32,
+    /// 状态：accepted|merged|revised|rejected_validation|similar_blocked|admission_rejected|error。
+    pub status: String,
+    /// 写入类型（与样本判别标签 `kind` 区分，序列化为 `memoryKind`）。
+    pub memory_kind: String,
+    /// 摘要 Token 数（estimate_l1_tokens 口径）。
+    pub summary_tokens: u32,
+    /// 标题字符数。
+    pub title_chars: u32,
+    /// 触发线索字符数。
+    pub trigger_cue_chars: u32,
+    /// 标签个数。
+    pub tag_count: u32,
+    /// 是否合并了既有同内容卡。
+    pub merged_existing: bool,
+    /// 本次替代的旧卡数。
+    pub superseded_count: u32,
+    /// 最相似卡片的相似度（basis points，0 表示无）。
+    #[serde(default)]
+    pub similarity_bp: u16,
+    /// 命名空间。
+    pub namespace: String,
+    /// 写入耗时（毫秒）。
+    pub elapsed_ms: u64,
+}
+
 /// 登记一次召回样本；任何失败只告警。
 pub(crate) fn record_recall(config_path: &Path, sample: MemoryRecallSample) {
     write_sample(config_path, &MemoryMetricSample::Recall(sample));
@@ -112,6 +165,11 @@ pub(crate) fn record_recall(config_path: &Path, sample: MemoryRecallSample) {
 /// 登记一次自治反馈样本；任何失败只告警。
 pub(crate) fn record_governance(config_path: &Path, sample: MemoryGovernanceSample) {
     write_sample(config_path, &MemoryMetricSample::Governance(sample));
+}
+
+/// 登记一次写入质量样本；任何失败只告警。
+pub(crate) fn record_write(config_path: &Path, sample: MemoryWriteSample) {
+    write_sample(config_path, &MemoryMetricSample::Write(sample));
 }
 
 /// 把命中引用截成短指纹；保留尾部标识，便于与库内记录关联。
@@ -193,6 +251,7 @@ fn sample_time_ms(sample: &MemoryMetricSample) -> u64 {
     match sample {
         MemoryMetricSample::Recall(recall) => recall.sampled_at_ms,
         MemoryMetricSample::Governance(governance) => governance.sampled_at_ms,
+        MemoryMetricSample::Write(write) => write.sampled_at_ms,
     }
 }
 
@@ -265,6 +324,30 @@ mod tests {
             elapsed_ms: 37,
             hit_ref_fingerprints: vec!["6cb23e37a23a2893".to_owned()],
             namespace: "memory-scope:local".to_owned(),
+            budget_tokens: 1_024,
+            budget_used_tokens: 900,
+            candidate_count: 8,
+            dropped_by_budget: 2,
+            compacted_count: 3,
+            saved_tokens: 420,
+        }
+    }
+
+    fn write_sample() -> MemoryWriteSample {
+        MemoryWriteSample {
+            sampled_at_ms: 1_700_000_000_000,
+            pid: 42,
+            status: "accepted".to_owned(),
+            memory_kind: "knowledge".to_owned(),
+            summary_tokens: 88,
+            title_chars: 12,
+            trigger_cue_chars: 20,
+            tag_count: 2,
+            merged_existing: false,
+            superseded_count: 0,
+            similarity_bp: 6_500,
+            namespace: "memory-scope:local".to_owned(),
+            elapsed_ms: 5,
         }
     }
 
@@ -303,6 +386,33 @@ mod tests {
         assert!(line.contains("\"kind\":\"governance\""), "{line}");
         let decoded: MemoryMetricSample = serde_json::from_str(&line).expect("回读");
         assert_eq!(decoded, governance);
+
+        let write = MemoryMetricSample::Write(write_sample());
+        let line = serde_json::to_string(&write).expect("序列化");
+        assert!(
+            line.contains("\"kind\":\"write\"")
+                && line.contains("\"memoryKind\":\"knowledge\"")
+                && line.contains("\"summaryTokens\""),
+            "{line}"
+        );
+        let decoded: MemoryMetricSample = serde_json::from_str(&line).expect("回读");
+        assert_eq!(decoded, write);
+    }
+
+    /// 旧召回 JSON 缺少预算字段时应按 0 反序列化。
+    #[test]
+    fn legacy_recall_sample_defaults_budget_fields_to_zero() {
+        let legacy = r#"{"kind":"recall","sampledAtMs":1,"pid":2,"status":"hybrid","queryChars":3,"hitCount":4,"promptInjectedCount":4,"topScoreBasisPoints":5000,"elapsedMs":6,"hitRefFingerprints":[],"namespace":"n"}"#;
+        let decoded: MemoryMetricSample = serde_json::from_str(legacy).expect("旧样本兼容");
+        let MemoryMetricSample::Recall(recall) = decoded else {
+            panic!("kind 判别应为 recall");
+        };
+        assert_eq!(recall.budget_tokens, 0);
+        assert_eq!(recall.budget_used_tokens, 0);
+        assert_eq!(recall.candidate_count, 0);
+        assert_eq!(recall.dropped_by_budget, 0);
+        assert_eq!(recall.compacted_count, 0);
+        assert_eq!(recall.saved_tokens, 0);
     }
 
     /// 落盘路径按日期分片，避免单文件无限增长。

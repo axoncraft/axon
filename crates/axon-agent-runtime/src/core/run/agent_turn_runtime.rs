@@ -87,6 +87,7 @@ impl AgentTurnRuntime {
             TurnId,
         ) -> AxonResult<AgentTurnToolDecision<TReceipt>>,
     {
+        let mut turn_activity = crate::turn_activity::global_turn_activity().begin();
         let mut request_input = input.clone();
         let mut messages = request_input.messages.clone();
         let mut tool_receipts = Vec::new();
@@ -552,7 +553,9 @@ impl AgentTurnRuntime {
                     ..
                 } => {
                     tool_rounds = tool_rounds.saturating_add(1);
+                    turn_activity.set_tool_rounds(tool_rounds);
                     let mut next_messages = next_messages;
+                    turn_activity.add_tool_result_outputs(&next_messages);
                     if tool_rounds == AGENT_TOOL_ROUNDS_SOFT_LIMIT {
                         next_messages.push(AgentModelMessage::runtime_note(
                             AgentRuntimeNoteKind::ToolFeedback,

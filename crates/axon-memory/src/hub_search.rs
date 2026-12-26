@@ -492,10 +492,11 @@ impl MemoryHub {
         for card in cards.into_iter().take(max_records) {
             let summary = card.summary.trim();
             if !summary.is_empty() {
-                let line = if card.title.trim().is_empty() {
+                let title = card.title.trim();
+                let line = if title.is_empty() || title == summary {
                     summary.to_owned()
                 } else {
-                    format!("{}：{summary}", card.title.trim())
+                    format!("{title}：{summary}")
                 };
                 if !lines.contains(&line) {
                     lines.push(line);

@@ -242,6 +242,9 @@ fn schema_field(name: &str, kind: ToolSchemaFieldKind, description: &str) -> Too
 }
 
 #[cfg(test)]
+#[path = "agent_tools_memory_write_tests.rs"]
+mod memory_write_tests;
+#[cfg(test)]
 #[path = "agent_tools_tests.rs"]
 mod tests;
 

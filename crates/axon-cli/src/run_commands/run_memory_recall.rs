@@ -30,7 +30,7 @@ const MEMORY_RECALL_STATUS_SKIPPED: &str = "skipped";
 /// 单次自动召回最多注入的 Memory 条目数；后续仍受 Context Token Budget 约束。
 const MEMORY_HIT_LIMIT: usize = 8;
 /// 单次自动召回的 L1 摘要 Token 预算上限，避免未缓存尾部膨胀。
-const AUTO_RECALL_MAX_TOKENS: usize = 800;
+const AUTO_RECALL_MAX_TOKENS: usize = 1_024;
 /// `axon run` 的 Memory recall 准备结果。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedMemoryRecall {
@@ -117,6 +117,12 @@ pub(super) fn prepare_memory_recall_for_run(
                 elapsed_ms: u64::try_from(recall_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 hit_ref_fingerprints: Vec::new(),
                 namespace: "memory-scope:unknown".to_owned(),
+                budget_tokens: 0,
+                budget_used_tokens: 0,
+                candidate_count: 0,
+                dropped_by_budget: 0,
+                compacted_count: 0,
+                saved_tokens: 0,
             },
         );
         return skipped("memory orchestrator unavailable");
@@ -182,10 +188,9 @@ pub(super) fn prepare_memory_recall_for_run(
     };
     let embedding_status = global_query.embedding_status;
     let reason = global_query.reason.or(workspace_query.reason);
-    let hits = axon_memory::retrieval::pack_scored_hits_by_token_budget(
-        merge_scoped_hits(global_query.hits, workspace_query.hits),
-        AUTO_RECALL_MAX_TOKENS,
-    );
+    let merged_hits = merge_scoped_hits(global_query.hits, workspace_query.hits);
+    let (hits, budget) =
+        super::run_memory_recall_budget::pack_recall_hits(merged_hits, AUTO_RECALL_MAX_TOKENS);
     let scoped_records = hits
         .iter()
         .map(|hit| hit.record.clone())
@@ -224,6 +229,12 @@ pub(super) fn prepare_memory_recall_for_run(
             elapsed_ms: u64::try_from(recall_started.elapsed().as_millis()).unwrap_or(u64::MAX),
             hit_ref_fingerprints: crate::runtime_memory_metrics::limited_refs(&event.hit_refs),
             namespace: event.scope.namespace.clone(),
+            budget_tokens: u32::try_from(AUTO_RECALL_MAX_TOKENS).unwrap_or(u32::MAX),
+            budget_used_tokens: budget.budget_used_tokens,
+            candidate_count: budget.candidate_count,
+            dropped_by_budget: budget.dropped_by_budget,
+            compacted_count: budget.compacted_count,
+            saved_tokens: budget.saved_tokens,
         },
     );
 

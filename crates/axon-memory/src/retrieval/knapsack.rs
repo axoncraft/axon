@@ -1,7 +1,40 @@
 //! Token 预算贪心背包器（Palace 强锚点保底 + 按分数顺序贪心装箱，严格不超出 `max_tokens`）。
 
-use crate::card::types::{MemoryCardRecord, estimate_l1_tokens};
+use crate::card::types::{MEMORY_SUMMARY_MAX_TOKENS, MemoryCardRecord, estimate_l1_tokens};
 use crate::retrieval::MemoryHybridHit;
+
+/// 召回摘要压缩后的 Token 上限（与写入闸门共用同一值）。
+pub const RECALL_SUMMARY_MAX_TOKENS: u32 = MEMORY_SUMMARY_MAX_TOKENS;
+
+/// 把超过摘要上限的存量摘要按字符边界压到上限内（末尾补 `…`，只在内存副本生效）。
+///
+/// 口径与 [`estimate_l1_tokens`] 一致：CJK 单字 1 token，其余按 UTF-8 字节每 4 字节 1 token 上取整；
+/// 未超限时原样返回。
+#[must_use]
+pub fn compact_recall_summary(summary: &str) -> String {
+    if estimate_l1_tokens(summary) <= RECALL_SUMMARY_MAX_TOKENS {
+        return summary.to_owned();
+    }
+    let budget = RECALL_SUMMARY_MAX_TOKENS.saturating_sub(1) as usize;
+    let mut cjk = 0_usize;
+    let mut other_bytes = 0_usize;
+    let mut keep_bytes = 0_usize;
+    for (index, ch) in summary.char_indices() {
+        if crate::index::tokenize::is_cjk(ch) {
+            cjk += 1;
+        } else {
+            other_bytes += ch.len_utf8();
+        }
+        if cjk + other_bytes.div_ceil(4) > budget {
+            break;
+        }
+        keep_bytes = index + ch.len_utf8();
+    }
+    let mut compacted = String::with_capacity(keep_bytes + 3);
+    compacted.push_str(&summary[..keep_bytes]);
+    compacted.push('…');
+    compacted
+}
 
 /// 带预算检索时参与背包挑选的排序候选池上限（与调用方未截断对照窗口保持一致）。
 pub(crate) const TOKEN_BUDGET_CANDIDATE_POOL: usize = 200;
@@ -116,6 +149,63 @@ mod tests {
     use super::*;
     use axon_domain::MemorySourceOrigin;
 
+    #[test]
+    fn compact_recall_summary_keeps_short_and_bounds_long() {
+        assert_eq!(compact_recall_summary("短摘要"), "短摘要");
+        assert_eq!(compact_recall_summary(""), "");
+        let exact = "记".repeat(MEMORY_SUMMARY_MAX_TOKENS as usize);
+        assert_eq!(compact_recall_summary(&exact), exact);
+        let long = "记".repeat(400);
+        let compacted = compact_recall_summary(&long);
+        assert!(compacted.ends_with('…'));
+        assert!(estimate_l1_tokens(&compacted) <= RECALL_SUMMARY_MAX_TOKENS);
+        assert_eq!(
+            compacted.chars().filter(|ch| *ch == '记').count(),
+            RECALL_SUMMARY_MAX_TOKENS as usize - 1
+        );
+        let mixed = format!("{}abc{}", "中文".repeat(60), "x".repeat(400));
+        let compacted = compact_recall_summary(&mixed);
+        assert!(compacted.ends_with('…'));
+        assert!(estimate_l1_tokens(&compacted) <= RECALL_SUMMARY_MAX_TOKENS);
+    }
+
+    #[test]
+    fn compacted_long_cards_fit_at_least_four_into_1024_budget() {
+        let mut records = Vec::new();
+        for (index, tokens) in [300_usize, 340, 380, 420, 460, 480].into_iter().enumerate() {
+            let summary = "记".repeat(tokens);
+            let mut record = rec(index as u64 + 1, &summary, false, 7_000 - index as u16);
+            let compacted = compact_recall_summary(&summary);
+            assert!(estimate_l1_tokens(&compacted) <= RECALL_SUMMARY_MAX_TOKENS);
+            if let Some(trace) = record.record.source_trace.as_mut() {
+                trace.summary = compacted;
+            }
+            records.push(record);
+        }
+        let packed = pack_records_by_token_budget(records, 1_024);
+        assert!(
+            (4..=8).contains(&packed.len()),
+            "1024 预算应装下 4–8 张压缩后的长卡，实际 {}",
+            packed.len()
+        );
+        let total: u32 = packed
+            .iter()
+            .map(|record| {
+                let summary = record
+                    .record
+                    .source_trace
+                    .as_ref()
+                    .map_or("", |trace| trace.summary.as_str());
+                estimate_l1_tokens(&render_card_l1_text(
+                    record.memory_kind.as_str(),
+                    record.title.as_deref().unwrap_or(""),
+                    summary,
+                ))
+            })
+            .sum();
+        assert!(total <= 1_024, "压缩后装箱总 token {total} 不得超过预算");
+    }
+
     fn rec(id: u64, summary: &str, anchor: bool, score_bp: u16) -> MemoryCardRecord {
         let mut r = MemoryCardRecord::fixture(
             id,
@@ -125,6 +215,7 @@ mod tests {
         );
         r.palace_anchor = anchor;
         r.decayed_score_basis_points = score_bp;
+        r.title = Some(format!("卡{id}"));
         r
     }
 

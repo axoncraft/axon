@@ -19,6 +19,10 @@ use serde::Deserialize;
 
 use crate::run_commands::{AgentMemorySearchInput, AgentMemoryWriteInput};
 
+use super::orchestrator_memory_write_telemetry::{
+    MemoryWriteObservation, classify_write_error, parse_similarity_bp, record_write_observation,
+};
+
 use super::{
     ToolOrchestratorContext, ToolReceipt, completed_tool_receipt, failed_tool_input_receipt,
     failed_tool_receipt, failed_tool_receipt_from_axon_error, mark_tool_cancelled_by_user, now_ms,
@@ -355,6 +359,7 @@ pub(super) fn execute_memory_write(
     tool_call: &ProviderToolCall,
     context: &ToolOrchestratorContext,
 ) -> ToolReceipt {
+    let write_started = std::time::Instant::now();
     let Some(config_path) = context.config_path.as_deref() else {
         return failed_tool_receipt(tool_call, "builtin.memory_write 缺少本地配置路径");
     };
@@ -424,6 +429,34 @@ pub(super) fn execute_memory_write(
         .or_else(|| value.get("reviseInPlace"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let write_observation = MemoryWriteObservation::new(
+        config_path,
+        write_started,
+        kind,
+        summary,
+        title.as_deref(),
+        trigger_cue.as_deref(),
+        &tags,
+    );
+    if write_observation.summary_tokens > axon_memory::MEMORY_SUMMARY_MAX_TOKENS {
+        record_write_observation(
+            &write_observation,
+            "rejected_validation",
+            false,
+            0,
+            0,
+            "unknown",
+        );
+        return failed_tool_input_receipt(
+            tool_call,
+            format!(
+                "builtin.memory_write summary 约 {} tokens，超过 {}；请压进 {} 内，细节写 body",
+                write_observation.summary_tokens,
+                axon_memory::MEMORY_SUMMARY_MAX_TOKENS,
+                axon_memory::MEMORY_SUMMARY_MAX_TOKENS
+            ),
+        );
+    }
 
     match context.memory_write_runtime.trigger_with_options(
         AgentMemoryWriteInput {
@@ -483,6 +516,32 @@ pub(super) fn execute_memory_write(
                     }),
                 );
             }
+            let write_status = if report.record.is_none() {
+                "admission_rejected"
+            } else if report.merged_existing {
+                "merged"
+            } else if revise_in_place {
+                "revised"
+            } else {
+                "accepted"
+            };
+            let namespace = report
+                .record
+                .as_ref()
+                .and_then(|record| record.namespace_ref.clone())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let similarity_bp = report
+                .similar_existing
+                .as_ref()
+                .map_or(0, |similar| similar.similarity_bp);
+            record_write_observation(
+                &write_observation,
+                write_status,
+                report.merged_existing,
+                u32::try_from(report.superseded_memory_ids.len()).unwrap_or(u32::MAX),
+                similarity_bp,
+                &namespace,
+            );
             completed_tool_receipt(
                 tool_call,
                 format!("{status}：{}", report.admission_reason),
@@ -490,7 +549,17 @@ pub(super) fn execute_memory_write(
                 false,
             )
         }
-        Err(message) => failed_tool_input_receipt(tool_call, message),
+        Err(message) => {
+            record_write_observation(
+                &write_observation,
+                classify_write_error(&message),
+                false,
+                0,
+                parse_similarity_bp(&message).unwrap_or(0),
+                "unknown",
+            );
+            failed_tool_input_receipt(tool_call, message)
+        }
     }
 }
 

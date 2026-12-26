@@ -487,6 +487,7 @@ mod tool_result_compactor;
 mod tool_result_compactor_tests;
 #[path = "core/tools/tool_runtime_budget.rs"]
 mod tool_runtime_budget;
+mod turn_activity;
 mod turn_execution_ledger;
 #[path = "runtime/turn_metadata.rs"]
 mod turn_metadata;
@@ -575,6 +576,9 @@ pub use tool_name_resolution::{
 };
 pub use tool_runtime_budget::{
     ToolBudgetKind, ToolRuntimeBudget, ToolRuntimeBudgetError, tool_runtime_budget,
+};
+pub use turn_activity::{
+    AgentTurnActivity, AgentTurnActivitySnapshot, AgentTurnGuard, global_turn_activity,
 };
 pub use turn_execution_ledger::{
     EventLedgerDecision, ProjectionKey, ToolLedgerDecision, TurnExecutionLedger,

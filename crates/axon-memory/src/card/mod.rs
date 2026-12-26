@@ -11,6 +11,7 @@ pub use record_view::{
 };
 pub use types::{
     CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
-    CardEmbeddingStatus, CardWriteDraft, CardWriteOutcome, MemoryCard, SimilarExistingCard,
+    CardEmbeddingStatus, CardWriteDraft, CardWriteOutcome, MEMORY_SIMILAR_BLOCK_BASIS_POINTS,
+    MEMORY_SIMILAR_HINT_BASIS_POINTS, MEMORY_SUMMARY_MAX_TOKENS, MemoryCard, SimilarExistingCard,
     card_content_hash, estimate_l1_tokens,
 };

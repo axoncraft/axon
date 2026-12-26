@@ -8,7 +8,7 @@ use axon_domain::{
     MemoryKind, MemoryRetentionPolicy, MemorySensitivity, MemorySourceOrigin, MemorySourceTrace,
     MemoryVerification, SessionId,
 };
-use axon_memory::{CardWriteDraft, MemoryCardRecord};
+use axon_memory::{CardWriteDraft, MEMORY_SIMILAR_BLOCK_BASIS_POINTS, MemoryCardRecord};
 use sha2::{Digest, Sha256};
 
 use crate::memory_tool_dispatcher::{CanonicalMemoryWriteInput, MemoryToolScope};
@@ -188,6 +188,13 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         input.conversation_id,
         extra.confidence_bp,
     );
+    let similar_hint = precheck_similar_existing(
+        hub,
+        &scope,
+        &draft,
+        input.supersedes_memory_ids.is_empty(),
+        cwd,
+    )?;
     let cwd_buf = cwd.map(Path::to_path_buf);
     let outcome = hub
         .write_card_for_scope(
@@ -208,14 +215,58 @@ pub(crate) fn execute_write_in_cwd_on_hub(
     let record = outcome
         .card
         .to_record(input.now_ms, None, Default::default());
+    let similar_existing = if outcome.merged_existing {
+        None
+    } else {
+        similar_hint.or(outcome.similar_existing)
+    };
     Ok(build_write_report(
         Some(record),
         admission,
         outcome.merged_existing,
         superseded_ids,
         embedding_status,
-        outcome.similar_existing,
+        similar_existing,
     ))
+}
+
+fn precheck_similar_existing(
+    hub: &std::sync::Arc<axon_memory::MemoryHub>,
+    scope: &axon_memory::MemoryHybridScope,
+    draft: &CardWriteDraft,
+    enabled: bool,
+    cwd: Option<&Path>,
+) -> AxonResult<Option<axon_memory::SimilarExistingCard>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let Some(similar) = hub.find_similar_card_by_tokens(
+        draft.kind,
+        scope,
+        draft.title.as_deref().unwrap_or(""),
+        &draft.tags,
+        &draft.summary,
+        cwd,
+        cwd,
+    )?
+    else {
+        return Ok(None);
+    };
+    if similar.similarity_bp >= MEMORY_SIMILAR_BLOCK_BASIS_POINTS {
+        if similar.summary.trim() == draft.summary.trim() {
+            return Ok(None);
+        }
+        let preview = similar.summary.trim().chars().take(60).collect::<String>();
+        return Err(AxonError::tool_invalid_arguments(format!(
+            "检测到近似重复记忆（相似度 {:.1}%，similarityBp={}，memoryId={}，uri={}，摘要：{}）：请用 supersedes_memory_ids 替代旧卡或用 revise_in_place 原地修订，不要重复新写。",
+            f64::from(similar.similarity_bp) / 100.0,
+            similar.similarity_bp,
+            similar.card_id,
+            similar.uri,
+            preview
+        )));
+    }
+    Ok(Some(similar))
 }
 
 fn build_write_report(
@@ -253,12 +304,14 @@ fn make_draft(
     confidence_bp: Option<u16>,
 ) -> CardWriteDraft {
     let (title, trigger_cue, tags, body) = extra_fields;
+    let title = backfill_title(title, summary);
+    let trigger_cue = backfill_trigger_cue(trigger_cue, &title, &tags);
     CardWriteDraft {
         kind,
         summary: summary.to_owned(),
         evidence: evidence.to_owned(),
-        title,
-        trigger_cue,
+        title: Some(title),
+        trigger_cue: Some(trigger_cue),
         tags,
         body,
         supersedes_ids,
@@ -272,6 +325,43 @@ fn make_draft(
         derived_from: Vec::new(),
         caused_by: Vec::new(),
     }
+}
+
+fn backfill_title(title: Option<String>, summary: &str) -> String {
+    if let Some(value) = title {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(24).collect();
+        }
+    }
+    let first_sentence = summary
+        .trim()
+        .split(['。', '！', '？', '!', '?', '.', ';', '；', '\n'])
+        .map(str::trim)
+        .find(|part| !part.is_empty())
+        .unwrap_or(summary.trim());
+    let title = first_sentence.chars().take(20).collect::<String>();
+    if title.is_empty() {
+        "未命名记忆".to_owned()
+    } else {
+        title
+    }
+}
+
+fn backfill_trigger_cue(trigger_cue: Option<String>, title: &str, tags: &[String]) -> String {
+    if let Some(value) = trigger_cue {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(60).collect();
+        }
+    }
+    let mut parts = vec![title.trim().to_owned()];
+    parts.extend(
+        tags.iter()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty()),
+    );
+    parts.join(" ").chars().take(60).collect()
 }
 
 fn ensure_same_scope(
@@ -389,4 +479,53 @@ fn stable_id(value: &str) -> u64 {
 
 fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfills_missing_title_and_trigger_cue() {
+        let draft = make_draft(
+            MemoryKind::Knowledge,
+            "跨会话复用结论。第二句补充说明。",
+            "验证证据",
+            (None, None, vec!["记忆".to_owned(), "门禁".to_owned()], None),
+            Vec::new(),
+            "conv-1",
+            None,
+        );
+        assert_eq!(draft.title.as_deref(), Some("跨会话复用结论"));
+        assert_eq!(
+            draft.trigger_cue.as_deref(),
+            Some("跨会话复用结论 记忆 门禁")
+        );
+    }
+
+    #[test]
+    fn keeps_provided_title_and_trigger_cue_within_limits() {
+        let long_title = "标".repeat(30);
+        let long_cue = "场".repeat(80);
+        let draft = make_draft(
+            MemoryKind::Preference,
+            "摘要",
+            "证据",
+            (Some(long_title), Some(long_cue), Vec::new(), None),
+            Vec::new(),
+            "conv-2",
+            Some(7_000),
+        );
+        assert_eq!(
+            draft.title.as_deref().map(|text| text.chars().count()),
+            Some(24)
+        );
+        assert_eq!(
+            draft
+                .trigger_cue
+                .as_deref()
+                .map(|text| text.chars().count()),
+            Some(60)
+        );
+    }
 }

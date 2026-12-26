@@ -325,6 +325,11 @@ pub struct SimilarExistingCard {
     pub similarity_bp: u16,
 }
 
+/// 写入近似重复闸门：Token 集合 Jaccard 达到该值直接拒写（basis points）。
+pub const MEMORY_SIMILAR_BLOCK_BASIS_POINTS: u16 = 8_500;
+/// 写入近似重复提示阈值：达到该值仅在回执里提示相似卡（basis points）。
+pub const MEMORY_SIMILAR_HINT_BASIS_POINTS: u16 = 6_000;
+
 /// 卡片 L1 短摘要 token 估算（CJK 单字约 1 token，其余按约 4 字节 1 token 估算，至少为 1）。
 #[must_use]
 pub fn estimate_l1_tokens(text: &str) -> u32 {
@@ -339,6 +344,9 @@ pub fn estimate_l1_tokens(text: &str) -> u32 {
     }
     cjk.saturating_add(other_bytes.div_ceil(4)).max(1)
 }
+
+/// 摘要 Token 上限（口径同 [`estimate_l1_tokens`]）：写入闸门与召回压缩共用同一个值。
+pub const MEMORY_SUMMARY_MAX_TOKENS: u32 = 160;
 
 /// 卡片内容哈希（`kind | namespace | title | summary | trigger_cue | tags | evidence | body` 的 xxh3_64），
 /// 用于 overlay 与代际 compaction 内容指纹匹配及 `stats` 内容变更继承判定。

@@ -469,6 +469,8 @@ fn builtin_schema_validation_matches_conditional_runtime_contracts() {
                     "kind": "experience",
                     "summary": "稳定结论",
                     "evidence": "已验证",
+                    "title": "稳定结论",
+                    "trigger_cue": "复现同类问题时",
                     "supersedes_memory_ids": 7,
                     "intent": "固化稳定结论"
                 }))

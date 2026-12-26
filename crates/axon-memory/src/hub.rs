@@ -7,7 +7,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 use axon_config::AxonConfig;
 use axon_domain::{AxonError, AxonResult, MemoryKind};
 
-use crate::card::types::{CardWriteDraft, CardWriteOutcome, MemoryCardRecord, is_personal_kind};
+use crate::card::types::{
+    CardWriteDraft, CardWriteOutcome, MEMORY_SIMILAR_HINT_BASIS_POINTS, MemoryCardRecord,
+    SimilarExistingCard, is_personal_kind,
+};
 use crate::library::LibraryRuntime;
 use crate::retrieval::MemoryHybridScope;
 use crate::scope::{
@@ -509,6 +512,28 @@ impl MemoryHub {
                 lib.find_similar_existing_card(&outcome.card, &new_vec, &self.vectors, 0.96);
         }
         Ok(outcome)
+    }
+
+    /// 写入前按标题+标签+摘要 Token 集合 Jaccard 查找同 namespace、同 kind 的最相似活跃卡。
+    pub fn find_similar_card_by_tokens(
+        self: &Arc<Self>,
+        kind: MemoryKind,
+        scope: &MemoryHybridScope,
+        title: &str,
+        tags: &[String],
+        summary: &str,
+        cwd_hint: Option<&Path>,
+        workspace_root_hint: Option<&Path>,
+    ) -> AxonResult<Option<SimilarExistingCard>> {
+        let target = self.resolve_library_for_write(kind, scope, cwd_hint, workspace_root_hint)?;
+        Ok(target.lib.find_similar_card_by_tokens(
+            &target.namespace_ref,
+            kind,
+            title,
+            tags,
+            summary,
+            MEMORY_SIMILAR_HINT_BASIS_POINTS,
+        ))
     }
 
     /// 按 card_id 在所有已加载库中查找（先纯内存快路径，未命中再触发目录同步）。

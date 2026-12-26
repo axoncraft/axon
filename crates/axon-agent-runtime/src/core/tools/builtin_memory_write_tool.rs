@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_write tool 名称。
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
-/// memory_write tool schema version；新增必填 `intent` 后升到 6。
-pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 7;
+/// memory_write tool schema version；`title` / `trigger_cue` 列为必填后升到 8。
+pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 8;
 /// memory_write tool ID。
 pub const MEMORY_WRITE_TOOL_ID: ToolId = ToolId(19);
 /// memory_write 记忆类型字段。
@@ -17,9 +17,9 @@ pub const MEMORY_WRITE_TOOL_SUMMARY_FIELD: &str = "summary";
 pub const MEMORY_WRITE_TOOL_EVIDENCE_FIELD: &str = "evidence";
 /// memory_write 被替代 Memory ID 字段。
 pub const MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD: &str = "supersedes_memory_ids";
-/// 可选卡片短标题。
+/// 卡片短标题（必填，≤24 字）。
 pub const MEMORY_WRITE_TOOL_TITLE_FIELD: &str = "title";
-/// 可选触发场景线索。
+/// 触发场景线索（必填，≤60 字）。
 pub const MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD: &str = "trigger_cue";
 /// 可选分类标签列表。
 pub const MEMORY_WRITE_TOOL_TAGS_FIELD: &str = "tags";
@@ -41,6 +41,8 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
             MEMORY_WRITE_TOOL_KIND_FIELD,
             MEMORY_WRITE_TOOL_SUMMARY_FIELD,
             MEMORY_WRITE_TOOL_EVIDENCE_FIELD,
+            MEMORY_WRITE_TOOL_TITLE_FIELD,
+            MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD,
             crate::TOOL_INTENT_FIELD,
         ],
         vec![
@@ -57,7 +59,7 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
             ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_SUMMARY_FIELD,
                 ToolSchemaFieldKind::NonBlankString,
-                "非空、可跨会话复用的记忆正文；用户授权保存时可包含账号、密码、token 等敏感明文。",
+                "非空、可跨会话复用的记忆正文（≤160 tokens）；细节与证据写 evidence/body；用户授权保存时可包含账号、密码、token 等敏感明文。",
             ),
             ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_EVIDENCE_FIELD,
@@ -72,12 +74,12 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
             ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_TITLE_FIELD,
                 ToolSchemaFieldKind::NonBlankString,
-                "可选卡片短标题（10-24 字），便于浏览与检索命中展示。",
+                "必填卡片短标题（≤24 字），便于浏览与检索命中展示。",
             ),
             ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD,
                 ToolSchemaFieldKind::NonBlankString,
-                "可选触发场景线索：在什么任务、报错或语境下应该想到这条记忆。",
+                "必填触发场景线索（≤60 字）：在什么任务、报错或语境下应该想到这条记忆。",
             ),
             ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_TAGS_FIELD,
@@ -121,6 +123,8 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
         "kind": "preference",
         "summary": "并行改动必须隔离工作树，合并前跑全仓门禁",
         "evidence": "用户 2026-11-12 明确要求",
+        "title": "并行改动隔离工作树",
+        "trigger_cue": "多会话并行改同一仓库、准备合并或提交前",
     }]);
     ToolDefinition {
         id: MEMORY_WRITE_TOOL_ID,

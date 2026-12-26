@@ -2,6 +2,8 @@
 mod orchestrator_builtin;
 #[path = "orchestrator_memory.rs"]
 mod orchestrator_memory;
+#[path = "orchestrator_memory_write_telemetry.rs"]
+mod orchestrator_memory_write_telemetry;
 #[path = "orchestrator_models.rs"]
 mod orchestrator_models;
 #[path = "orchestrator_notes_history.rs"]

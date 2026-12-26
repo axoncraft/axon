@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use axon_agent_runtime::global_turn_activity;
 use axon_jsonl::ShardedJsonlStore;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -53,6 +54,18 @@ pub(crate) struct ResourceSample {
     pub high_water_bytes: u64,
     /// 常驻内存占物理内存的比例（百分比）。
     pub rss_ratio_percent: f32,
+    /// 当前正在执行的 Agent turn 数；旧样本缺失时为 0。
+    #[serde(default)]
+    pub active_turns: u32,
+    /// 最近结束的一轮 turn 累计工具轮次；旧样本缺失时为 0。
+    #[serde(default)]
+    pub last_turn_tool_rounds: u32,
+    /// 最近结束的一轮 turn 总耗时（毫秒）；旧样本缺失时为 0。
+    #[serde(default)]
+    pub last_turn_total_ms: u64,
+    /// 最近结束的一轮 turn 工具结果输出总字节数；旧样本缺失时为 0。
+    #[serde(default)]
+    pub last_turn_tool_result_bytes: u64,
 }
 
 impl ResourceSample {
@@ -124,6 +137,7 @@ fn take_sample(system: &mut System, pid: Pid) -> Option<ResourceSample> {
     let rss_bytes = process.memory();
     let cpu_percent = process.cpu_usage();
     let total_memory_bytes = system.total_memory();
+    let activity = global_turn_activity().snapshot();
     Some(ResourceSample {
         sampled_at_ms: current_ms(),
         pid: pid.as_u32(),
@@ -132,6 +146,10 @@ fn take_sample(system: &mut System, pid: Pid) -> Option<ResourceSample> {
         total_memory_bytes,
         high_water_bytes: memory_high_water(total_memory_bytes),
         rss_ratio_percent: ratio_percent(rss_bytes, total_memory_bytes),
+        active_turns: activity.active_turns,
+        last_turn_tool_rounds: activity.last_turn_tool_rounds,
+        last_turn_total_ms: activity.last_turn_total_ms,
+        last_turn_tool_result_bytes: activity.last_turn_tool_result_bytes,
     })
 }
 
@@ -238,6 +256,10 @@ mod tests {
             total_memory_bytes: 1024,
             high_water_bytes: 200,
             rss_ratio_percent: 9.8,
+            active_turns: 1,
+            last_turn_tool_rounds: 2,
+            last_turn_total_ms: 300,
+            last_turn_tool_result_bytes: 512,
         };
         assert!(!sample.rss_high() && !sample.cpu_high());
 
@@ -260,14 +282,36 @@ mod tests {
             total_memory_bytes: 16 * 1024 * 1024 * 1024,
             high_water_bytes: 2 * 1024 * 1024 * 1024,
             rss_ratio_percent: 3.1,
+            active_turns: 1,
+            last_turn_tool_rounds: 4,
+            last_turn_total_ms: 1234,
+            last_turn_tool_result_bytes: 4096,
         };
         let line = serde_json::to_string(&sample).expect("序列化");
         assert!(
             line.contains("\"rssBytes\""),
             "落盘字段为 camelCase：{line}"
         );
+        assert!(
+            line.contains("\"activeTurns\"")
+                && line.contains("\"lastTurnToolRounds\"")
+                && line.contains("\"lastTurnTotalMs\"")
+                && line.contains("\"lastTurnToolResultBytes\""),
+            "应落盘 turn 活性字段：{line}"
+        );
         let decoded: ResourceSample = serde_json::from_str(&line).expect("回读");
         assert_eq!(decoded, sample);
+    }
+
+    /// 旧样本缺 turn 字段时应按 0 反序列化，不破坏已有 JSONL 回放。
+    #[test]
+    fn legacy_sample_without_turn_fields_defaults_to_zero() {
+        let legacy = r#"{"sampledAtMs":1,"pid":2,"rssBytes":3,"cpuPercent":0.5,"totalMemoryBytes":4,"highWaterBytes":5,"rssRatioPercent":0.1}"#;
+        let decoded: ResourceSample = serde_json::from_str(legacy).expect("旧样本兼容");
+        assert_eq!(decoded.active_turns, 0);
+        assert_eq!(decoded.last_turn_tool_rounds, 0);
+        assert_eq!(decoded.last_turn_total_ms, 0);
+        assert_eq!(decoded.last_turn_tool_result_bytes, 0);
     }
 
     /// 落盘路径按日期分片，避免单文件无限增长。

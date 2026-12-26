@@ -9,7 +9,10 @@ pub mod sidecar_snapshot;
 mod sidecar_snapshot_loader;
 pub mod types;
 
-pub use knapsack::{pack_records_by_token_budget, pack_scored_hits_by_token_budget};
+pub use knapsack::{
+    compact_recall_summary, pack_records_by_token_budget, pack_scored_hits_by_token_budget,
+    render_card_l1_text,
+};
 pub use types::{
     MEMORY_HYBRID_CANDIDATE_MULTIPLIER, MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS,
     MEMORY_HYBRID_TEXT_WEIGHT_BASIS_POINTS, MEMORY_HYBRID_VECTOR_WEIGHT_BASIS_POINTS,
