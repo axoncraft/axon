@@ -236,18 +236,51 @@ pub(crate) fn spread_graph_candidates<'a, FL, FV, FS>(
     ranked.extend(spread);
 }
 
-/// 轻量软 MMR 多样性去重：仅对前 24 条候选检测同 kind 高度相似项（锚点豁免），降权 0.60 后重排。
+fn hashed_token_vec(title: &str, summary: &str) -> Vec<u64> {
+    let mut hashes = Vec::new();
+    for part in [title, summary] {
+        for tok in informative_tokens(part) {
+            hashes.push(xxhash_rust::xxh3::xxh3_64(tok.as_bytes()));
+        }
+    }
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes
+}
+
+fn sorted_jaccard(a: &[u64], b: &[u64]) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let (mut i, mut j, mut shared) = (0_usize, 0_usize, 0_usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let union = a.len() + b.len() - shared;
+    if union == 0 {
+        0.0
+    } else {
+        shared as f32 / union as f32
+    }
+}
+
+/// 轻量软 MMR 多样性去重：仅对前 12 条候选检测同 kind 高度相似项（锚点豁免），降权 0.60 后重排。
 pub(crate) fn diversify_ranked_candidates(ranked: &mut [RankedRef<'_>]) {
-    let inspect_n = ranked.len().min(24);
+    let inspect_n = ranked.len().min(12);
     if inspect_n < 2 {
         return;
     }
-    let token_sets: Vec<HashSet<String>> = ranked[..inspect_n]
+    let token_sets: Vec<Vec<u64>> = ranked[..inspect_n]
         .iter()
-        .map(|r| {
-            let text = format!("{} {}", r.card.title, r.card.summary);
-            informative_tokens(&text).into_iter().collect()
-        })
+        .map(|r| hashed_token_vec(&r.card.title, &r.card.summary))
         .collect();
     let mut kept_indices: Vec<usize> = Vec::with_capacity(inspect_n);
     for i in 0..inspect_n {
@@ -256,15 +289,9 @@ pub(crate) fn diversify_ranked_candidates(ranked: &mut [RankedRef<'_>]) {
             continue;
         }
         let redundant = kept_indices.iter().any(|&k| {
-            if ranked[k].card.kind != ranked[i].card.kind || token_sets[k].is_empty() {
-                return false;
-            }
-            let shared = token_sets[i]
-                .iter()
-                .filter(|t| token_sets[k].contains(*t))
-                .count();
-            let union = token_sets[i].len() + token_sets[k].len() - shared;
-            union > 0 && (shared as f32 / union as f32) >= 0.72
+            ranked[k].card.kind == ranked[i].card.kind
+                && !token_sets[k].is_empty()
+                && sorted_jaccard(&token_sets[i], &token_sets[k]) >= 0.72
         });
         if redundant {
             ranked[i].fused *= 0.60;

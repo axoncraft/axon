@@ -392,6 +392,7 @@ pub fn search_sidecar(
             .filter(|t| t.chars().count() >= 2)
             .count();
         let matched_routes = lib.matched_palace_routes(&query.query_text);
+        let intent = crate::index::tokenize::detect_query_intent(&query.query_text);
         let mut ranked: Vec<RankedRef> = Vec::with_capacity(cands.len());
         for &(id, lr, vr) in &cands {
             if lr.is_none() && vr.is_none_or(|(_, d)| d > 0.55) {
@@ -450,7 +451,6 @@ pub fn search_sidecar(
                 st,
                 query.now_ms,
             );
-            let intent = crate::index::tokenize::detect_query_intent(&query.query_text);
             let intent_mult = match intent {
                 crate::index::tokenize::QueryIntent::DebugFix
                     if card_ref.kind == axon_domain::MemoryKind::Experience

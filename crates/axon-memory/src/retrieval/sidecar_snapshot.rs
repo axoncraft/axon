@@ -20,12 +20,19 @@ thread_local! {
     static BM25_SCRATCH: RefCell<Bm25Scratch> = RefCell::new(Bm25Scratch::default());
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Bm25Acc {
+    score: f32,
+    matched_idf: f32,
+    info_hits: u16,
+    trig: u8,
+    _pad: u8,
+}
+
 #[derive(Default)]
 struct Bm25Scratch {
-    scores: Vec<f32>,
-    trig: Vec<bool>,
-    info_hits: Vec<u16>,
-    matched_idf: Vec<f32>,
+    acc: Vec<Bm25Acc>,
     touched: Vec<u32>,
     out: Vec<(u32, f32, bool, u16, f32)>,
 }
@@ -319,11 +326,8 @@ impl IndexSnapshot {
         BM25_SCRATCH.with(|cell| {
             let mut buf = cell.borrow_mut();
             buf.touched.clear();
-            if buf.scores.len() < self.record_count {
-                buf.scores.resize(self.record_count, 0.0);
-                buf.trig.resize(self.record_count, false);
-                buf.info_hits.resize(self.record_count, 0);
-                buf.matched_idf.resize(self.record_count, 0.0);
+            if buf.acc.len() < self.record_count {
+                buf.acc.resize(self.record_count, Bm25Acc::default());
             }
             let doc_lens = self.doc_lens();
             let inv_avg_scale = 2.2 * avg_doc_len;
@@ -382,29 +386,28 @@ impl IndexSnapshot {
                         continue;
                     }
                     let idx = row as usize;
-                    if buf.scores[idx] == 0.0 && !buf.trig[idx] {
-                        buf.touched.push(row);
+                    let Bm25Scratch { acc, touched, .. } = &mut *buf;
+                    let slot = &mut acc[idx];
+                    if slot.score == 0.0 && slot.trig == 0 {
+                        touched.push(row);
                     }
                     if trtf > 0.0 {
-                        buf.trig[idx] = true;
+                        slot.trig = 1;
                     }
                     if ttf > 0.0 {
                         let doc_len = doc_lens[idx] as f32;
                         let norm =
                             (ttf * inv_avg_scale) / (ttf * avg_doc_len + norm_bias + 0.9 * doc_len);
-                        buf.scores[idx] += idf * norm;
+                        slot.score += idf * norm;
                         if is_info_term {
-                            buf.info_hits[idx] = buf.info_hits[idx].saturating_add(1);
-                            buf.matched_idf[idx] += idf;
+                            slot.info_hits = slot.info_hits.saturating_add(1);
+                            slot.matched_idf += idf;
                         }
                     }
                 }
             }
             let Bm25Scratch {
-                scores,
-                trig,
-                info_hits,
-                matched_idf,
+                acc,
                 touched,
                 out: scratch_out,
             } = &mut *buf;
@@ -417,14 +420,9 @@ impl IndexSnapshot {
                 let mut min_kept: Option<(u32, f32)> = None;
                 for &r in touched.iter() {
                     let idx = r as usize;
-                    let sc = scores[idx];
-                    let tg = trig[idx];
-                    let ih = info_hits[idx];
-                    let mi = matched_idf[idx];
-                    scores[idx] = 0.0;
-                    trig[idx] = false;
-                    info_hits[idx] = 0;
-                    matched_idf[idx] = 0.0;
+                    let entry = acc[idx];
+                    acc[idx] = Bm25Acc::default();
+                    let sc = entry.score;
                     if sc <= 0.0 {
                         continue;
                     }
@@ -433,7 +431,7 @@ impl IndexSnapshot {
                     {
                         continue;
                     }
-                    scratch_out.push((r, sc, tg, ih, mi));
+                    scratch_out.push((r, sc, entry.trig != 0, entry.info_hits, entry.matched_idf));
                     if scratch_out.len() >= top_k * 2 {
                         scratch_out.select_nth_unstable_by(top_k - 1, cmp_score);
                         scratch_out.truncate(top_k);
@@ -444,16 +442,16 @@ impl IndexSnapshot {
                 scratch_out.reserve(touched.len());
                 for &r in touched.iter() {
                     let idx = r as usize;
-                    let sc = scores[idx];
-                    let tg = trig[idx];
-                    let ih = info_hits[idx];
-                    let mi = matched_idf[idx];
-                    scores[idx] = 0.0;
-                    trig[idx] = false;
-                    info_hits[idx] = 0;
-                    matched_idf[idx] = 0.0;
-                    if sc > 0.0 {
-                        scratch_out.push((r, sc, tg, ih, mi));
+                    let entry = acc[idx];
+                    acc[idx] = Bm25Acc::default();
+                    if entry.score > 0.0 {
+                        scratch_out.push((
+                            r,
+                            entry.score,
+                            entry.trig != 0,
+                            entry.info_hits,
+                            entry.matched_idf,
+                        ));
                     }
                 }
             }

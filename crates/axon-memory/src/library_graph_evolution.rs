@@ -501,7 +501,7 @@ fn find_link_candidates(
             let union = target_tokens.len() + ot.len() - shared;
             if shared >= 3 && union > 0 {
                 let jac = shared as f32 / union as f32;
-                if (0.38..0.72).contains(&jac) {
+                if (0.32..0.78).contains(&jac) {
                     best_score = jac;
                 }
             }
