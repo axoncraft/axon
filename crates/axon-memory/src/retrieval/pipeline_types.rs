@@ -95,6 +95,7 @@ pub(crate) fn bm25_norm(tf: f32, doc_len: f32, avg_doc_len: f32) -> f32 {
     tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * doc_len / avg_doc_len))
 }
 
+/// 统一尺度混合打分（消除单卡 `vec_dist.is_none()` 切换权重导致的排序倒挂）。
 pub(crate) fn fused_score(
     text_part: f32,
     vec_dist: Option<f32>,
@@ -103,12 +104,44 @@ pub(crate) fn fused_score(
     stats: CardLiveStats,
     now_ms: u64,
 ) -> f32 {
+    fused_score_with_ranks(
+        text_part,
+        None,
+        vec_dist,
+        None,
+        vec_dist.is_some(),
+        trig_hit,
+        false,
+        card,
+        stats,
+        now_ms,
+    )
+}
+
+/// 带排名、精确命中与宫殿路线标识的统一 RRF + 校准相似度融合打分。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fused_score_with_ranks(
+    text_part: f32,
+    lex_rank: Option<usize>,
+    vec_dist: Option<f32>,
+    vec_rank: Option<usize>,
+    has_query_embedding: bool,
+    exact_hit: bool,
+    route_hit: bool,
+    card: &MemoryCard,
+    stats: CardLiveStats,
+    now_ms: u64,
+) -> f32 {
+    let eff_conf = (i32::from(card.confidence_bp) + i32::from(stats.confidence_offset_bp))
+        .clamp(1_000, 10_000) as u16;
+    let eff_imp = (i32::from(card.importance_bp) + i32::from(stats.importance_offset_bp))
+        .clamp(1_000, 10_000) as u16;
     let view = crate::aging::CardAgingView {
         kind: card.kind,
         updated_at_ms: card.updated_at_ms,
         last_active_at_ms: stats.last_active_ms.max(card.updated_at_ms),
-        confidence_bp: card.confidence_bp,
-        importance_bp: card.importance_bp,
+        confidence_bp: eff_conf,
+        importance_bp: eff_imp,
         archived: false,
         palace_anchor: card.palace_anchor,
         success_count: stats.success_count,
@@ -119,21 +152,60 @@ pub(crate) fn fused_score(
     } else {
         0.0
     };
-    let trig_boost = if trig_hit { 0.15 } else { 0.0 };
-    let lex_score = (text_norm + trig_boost).min(1.0);
+    let lex_rrf = lex_rank.map_or(0.0, |r| 41.0 / (40.0 + r as f32));
+    let lex_cal = if lex_rank.is_some() {
+        (0.6 * text_norm + 0.4 * lex_rrf).min(1.0)
+    } else {
+        text_norm
+    };
+    let exact_bonus = if exact_hit { 0.12 } else { 0.0 };
+    let base_rel = if has_query_embedding {
+        let vec_cal = vec_dist.map_or(0.0, |d| {
+            let s = (1.0 - d).clamp(0.0, 1.0);
+            let rrf = vec_rank.map_or(0.0, |r| 41.0 / (40.0 + r as f32));
+            if vec_rank.is_some() {
+                (0.65 * s + 0.35 * rrf).min(1.0)
+            } else {
+                s
+            }
+        });
+        (0.48 * lex_cal + 0.52 * vec_cal + exact_bonus).min(0.92)
+    } else {
+        (lex_cal + exact_bonus).min(0.92)
+    };
+    let rel = (base_rel + if route_hit { 0.08 } else { 0.0 }).min(1.0);
     let gov_base = crate::aging::decayed_score_basis_points_view(&view, now_ms) as f32 / 10_000.0;
+    let exposure_penalty = if stats.unreferenced_streak >= 10 && stats.cited_count == 0 {
+        0.85
+    } else {
+        1.0
+    };
+    let disputed_mult = if !card.palace_anchor && eff_conf < 4_000 {
+        0.35
+    } else {
+        1.0
+    };
     let feedback_mult = (1.0
         + 0.06 * (stats.success_count.min(10) as f32)
         + 0.04 * (stats.cited_count.min(10) as f32)
         - 0.14 * (stats.fail_count.min(6) as f32))
-        .clamp(0.45, 1.35);
+        .clamp(0.45, 1.35)
+        * exposure_penalty
+        * disputed_mult;
     let gov_score = (gov_base * feedback_mult).clamp(0.0, 1.0);
-    if let Some(d) = vec_dist {
-        let vec_score = (1.0 - d).clamp(0.0, 1.0);
-        0.45 * lex_score + 0.45 * vec_score + 0.10 * gov_score
+    let floor = if card.palace_anchor
+        || matches!(
+            card.kind,
+            axon_domain::MemoryKind::Profile
+                | axon_domain::MemoryKind::Preference
+                | axon_domain::MemoryKind::Knowledge
+                | axon_domain::MemoryKind::Procedure
+        ) {
+        0.80
     } else {
-        0.85 * lex_score + 0.15 * gov_score
-    }
+        0.55
+    };
+    (rel * (floor + (1.0 - floor) * gov_score)).clamp(0.0, 1.0)
 }
 
 pub(crate) fn build_hit(
@@ -143,13 +215,17 @@ pub(crate) fn build_hit(
 ) -> MemoryHybridHit {
     let superseding = table.superseding_card(r.card);
     let record = r.card.to_record(now_ms, superseding, r.stat);
+    let eff_conf = (i32::from(r.card.confidence_bp) + i32::from(r.stat.confidence_offset_bp))
+        .clamp(1_000, 10_000) as u16;
+    let eff_imp = (i32::from(r.card.importance_bp) + i32::from(r.stat.importance_offset_bp))
+        .clamp(1_000, 10_000) as u16;
     let gov_bp = crate::aging::decayed_score_basis_points_view(
         &crate::aging::CardAgingView {
             kind: r.card.kind,
             updated_at_ms: r.card.updated_at_ms,
             last_active_at_ms: r.stat.last_active_ms.max(r.card.updated_at_ms),
-            confidence_bp: r.card.confidence_bp,
-            importance_bp: r.card.importance_bp,
+            confidence_bp: eff_conf,
+            importance_bp: eff_imp,
             archived: false,
             palace_anchor: r.card.palace_anchor,
             success_count: r.stat.success_count,
@@ -158,9 +234,9 @@ pub(crate) fn build_hit(
         now_ms,
     );
     let weights = if r.vr.is_some() {
-        "0.45*bm25+0.45*vector+0.10*governance"
+        "rrf+cal(0.48*lex+0.52*vec)*gov"
     } else {
-        "0.85*bm25+0.15*governance"
+        "rrf+cal(lex)*gov"
     };
     MemoryHybridHit {
         record,

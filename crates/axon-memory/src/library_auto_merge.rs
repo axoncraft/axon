@@ -368,6 +368,8 @@ mod tests {
             importance_bp: 8_000,
             source_session: Some("auto-merge-test".to_owned()),
             palace_anchor: false,
+            palace_loci: Vec::new(),
+            modality: None,
             depends_on: Vec::new(),
             derived_from: Vec::new(),
             caused_by: Vec::new(),

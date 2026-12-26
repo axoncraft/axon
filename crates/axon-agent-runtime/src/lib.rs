@@ -346,6 +346,8 @@ mod memory_consolidation;
 pub use axon_memory::{MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points};
 #[path = "memory/memory_quality.rs"]
 mod memory_quality;
+#[path = "memory/memory_secret_guard.rs"]
+pub(crate) mod memory_secret_guard;
 #[path = "memory/memory_tool_dispatcher.rs"]
 mod memory_tool_dispatcher;
 #[path = "memory/memory_tool_write.rs"]

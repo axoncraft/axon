@@ -44,6 +44,8 @@ use crate::user_question::UserQuestionAnswerService;
 
 #[path = "voice_front_brain_correction.rs"]
 mod correction;
+#[path = "voice_front_brain_memory.rs"]
+mod memory_recall;
 #[path = "voice_front_brain_question.rs"]
 mod question;
 use question::{map_spoken_answer_to_items, resolve_target_question};
@@ -227,7 +229,12 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             &request.persona_instructions,
             &request.tone_tags,
         );
-        let messages = build_model_messages(
+        let recalled_memory = memory_recall::recall_for_voice_turn(
+            &self.config_path,
+            &config,
+            &request.user_utterance,
+        );
+        let mut messages = build_model_messages(
             &static_system,
             &request.session_id,
             &request.workspace_terms,
@@ -237,6 +244,12 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             &request.active_handoffs,
             request.budget_warning.as_deref(),
         );
+        if let Some(mem) = recalled_memory {
+            messages.push(AgentModelMessage::injected_context(
+                "user",
+                format!("[长期记忆提示]\n{mem}"),
+            ));
+        }
         let transport_input =
             build_front_brain_transport_input(&balanced, messages, request.client_channel)?;
 

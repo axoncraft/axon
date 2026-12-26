@@ -1,10 +1,4 @@
-//! 高频访问统计增量与 append-only `stats-wal.jsonl`（不修改卡片 `.md`，也不重写 WAL 历史字节）。
-//!
-//! 一致性模型：
-//! - `stats.bin`（不可变代际内）存基线统计；`CURRENT` 指针文件记录 `wal_offset`，表示 `stats.bin` 已合并到的字节水位。
-//! - 运行期新事件向 WAL 尾部追加并刷新文件缓冲；进程内 `deltas` 缓存 `[已合并水位..当前]` 的增量映射。
-//! - 检索热路径通过 `with_live_deltas` 读取：仅当 WAL 文件长度较上次重放增长时重放新增后缀（O(增量)），
-//!   并维护 `merged_watermark`（代际水位）+ `tail_deltas`（本进程已写但可能高于外部压水位的事件）防止外部压实推进 `CURRENT` 时重复计数或丢计数。
+//! 高频访问统计增量与 append-only `telemetry/stats-wal.jsonl`（与 `.index/` 解耦，不修改卡片 `.md`）。
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -18,16 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::card::types::CardLiveStats;
 use crate::storage::fs_atomic::{FileWriteLock, atomic_write_bytes};
+use crate::storage::stats_wal_io::{
+    apply_wal_text, ensure_wal_migrated, merge_delta_map, replay_wal_range_io, wal_path_for,
+};
 
 /// 统计事件类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageEventKind {
-    /// 被检索召回。
+    /// 被检索召回（仅计曝光，不刷新活跃时间）。
     Recalled,
-    /// 被注入上下文。
+    /// 被注入上下文（仅计曝光，不刷新活跃时间）。
     Injected,
-    /// 被模型 citation 显式引用。
+    /// 被模型 citation 显式引用（刷新活跃时间并清零未引用连击）。
     Cited,
     /// 命中过期/低质信号。
     Stale,
@@ -47,6 +44,29 @@ pub struct MemoryUsageEvent {
     pub occurred_at_ms: u64,
 }
 
+/// 带符号增量统计（避免负向反馈在合并基线前被提前截断为 0）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignedStatsDelta {
+    /// 曝光/召回增量。
+    pub recall_delta: i64,
+    /// 正向采纳增量。
+    pub success_delta: i64,
+    /// 负向踩坑增量。
+    pub fail_delta: i64,
+    /// 被引用增量。
+    pub cited_delta: i64,
+    /// 置信度偏移增量（basis points）。
+    pub confidence_delta_bp: i32,
+    /// 重要度偏移增量（basis points）。
+    pub importance_delta_bp: i32,
+    /// 连续未引用曝光增量。
+    pub unreferenced_delta: i32,
+    /// 若本窗口内发生过 cited 或正反馈，则清零基线上的 `unreferenced_streak`。
+    pub reset_unreferenced: bool,
+    /// 最近有效活跃时间（仅 cited / 正反馈写入）。
+    pub last_active_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WalRecord {
     card_id: u64,
@@ -58,6 +78,10 @@ struct WalRecord {
     delta_fail: u32,
     #[serde(default)]
     delta_cited: u32,
+    #[serde(default)]
+    unreferenced_delta: i32,
+    #[serde(default)]
+    reset_unreferenced: bool,
     last_active_ms: u64,
 }
 
@@ -67,22 +91,22 @@ struct SignedFeedbackRecord {
     card_id: u64,
     success_delta: i32,
     fail_delta: i32,
+    #[serde(default)]
+    confidence_delta_bp: i32,
+    #[serde(default)]
+    importance_delta_bp: i32,
     last_active_ms: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 struct LiveWalSnapshot {
-    /// 当前内存 `deltas` 对应的代际水位。
     base_watermark: u64,
-    /// 上次读取 WAL 文件尾部字节长度（用于增量追加新写入行）。
     replayed_file_len: u64,
-    /// 上次跨进程 WAL 尾部长度探测时间（毫秒）。
     last_probe_ms: u64,
     loaded: bool,
-    deltas: HashMap<u64, CardLiveStats>,
+    deltas: HashMap<u64, SignedStatsDelta>,
 }
 
-/// 单库 WAL 句柄：读路径无锁读取 `ArcSwap`，写/重放路径串行持有 `sync_lock`。
 #[derive(Debug)]
 struct LibraryWalHandle {
     snapshot: ArcSwap<LiveWalSnapshot>,
@@ -98,7 +122,7 @@ impl Default for LibraryWalHandle {
     }
 }
 
-/// 统计累加器：内存无锁快照表 + 按库追加写 `stats-wal.jsonl`。
+/// 统计累加器：内存无锁快照表 + 按库追加写 `telemetry/stats-wal.jsonl`。
 #[derive(Debug, Default)]
 pub struct StatsWal {
     inner: RwLock<HashMap<PathBuf, Arc<LibraryWalHandle>>>,
@@ -156,136 +180,61 @@ pub fn parse_current_line(raw: &str) -> Option<(String, u64)> {
     Some((gen_name, offset))
 }
 
-/// 把 `CardStats` 基线与 `CardLiveStats` 增量合并为完整的卡片实时统计。
+/// 把 `CardStats` 基线与带符号 `SignedStatsDelta` 增量合并为完整的卡片实时统计。
 #[must_use]
 pub fn merge_card_stats(
     base: Option<axon_memory_mmap::layout::CardStats>,
-    delta: CardLiveStats,
+    delta: SignedStatsDelta,
     updated_at_ms: u64,
 ) -> CardLiveStats {
-    let mut out = CardLiveStats {
-        last_active_ms: updated_at_ms.max(delta.last_active_ms),
-        recall_count: delta.recall_count,
-        success_count: delta.success_count,
-        fail_count: delta.fail_count,
-        cited_count: delta.cited_count,
+    let b = base.unwrap_or_default();
+    let recall = (i64::from(b.access_count) + delta.recall_delta).max(0) as u32;
+    let success = (i64::from(b.useful_count) + delta.success_delta).max(0) as u32;
+    let fail = (i64::from(b.fail_count) + delta.fail_delta).max(0) as u32;
+    let cited = (i64::from(b.cited_count) + delta.cited_delta).max(0) as u32;
+    let conf_off = (i32::from(b.confidence_offset_bp) + delta.confidence_delta_bp)
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let imp_off = (i32::from(b.importance_offset_bp) + delta.importance_delta_bp)
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let base_streak = if delta.reset_unreferenced {
+        0
+    } else {
+        i32::from(b.unreferenced_streak)
     };
-    if let Some(b) = base {
-        out.last_active_ms = out.last_active_ms.max(b.last_active_ms);
-        out.recall_count = out.recall_count.saturating_add(b.access_count);
-        out.cited_count = out.cited_count.saturating_add(b.cited_count);
-        out.success_count = out.success_count.saturating_add(b.useful_count);
-        out.fail_count = out.fail_count.saturating_add(b.fail_count);
+    let unreferenced_streak =
+        (base_streak + delta.unreferenced_delta).clamp(0, i32::from(u16::MAX)) as u16;
+    CardLiveStats {
+        last_active_ms: updated_at_ms
+            .max(b.last_active_ms)
+            .max(delta.last_active_ms),
+        recall_count: recall,
+        success_count: success,
+        fail_count: fail,
+        cited_count: cited,
+        confidence_offset_bp: conf_off,
+        importance_offset_bp: imp_off,
+        unreferenced_streak,
     }
-    out
 }
 
 fn wal_file_len(library_root: &Path) -> u64 {
+    ensure_wal_migrated(library_root);
     fs::metadata(wal_path_for(library_root))
         .map(|m| m.len())
         .unwrap_or(0)
 }
 
-/// 重放指定字节区间 `[from_offset, to_offset)` 内的 WAL 记录为卡片增量映射。
+/// 重放指定字节区间 `[from_offset, to_offset)` 内的 WAL 记录为带符号增量映射。
 #[must_use]
 pub fn replay_wal_range(
     library_root: &Path,
     from_offset: u64,
     to_offset: u64,
-) -> HashMap<u64, CardLiveStats> {
-    let mut map = HashMap::new();
-    let wal_path = wal_path_for(library_root);
-    let Ok(mut file) = fs::File::open(&wal_path) else {
-        return map;
-    };
-    let file_len = file.metadata().map_or(0, |m| m.len());
-    // 若在 WAL 截断与 CURRENT 水位归零之间崩溃，from_offset 可能大于当前文件长度，自动归零避免丢数。
-    let effective_from = if from_offset > file_len {
-        0
-    } else {
-        from_offset
-    };
-    let end = to_offset.min(file_len);
-    let start = effective_from.min(end);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return map;
-    }
-    let mut buf = vec![0_u8; (end - start) as usize];
-    if file.read_exact(&mut buf).is_err() {
-        return map;
-    }
-    let Ok(text) = std::str::from_utf8(&buf) else {
-        return map;
-    };
-    apply_wal_text(text, &mut map);
-    map
-}
-
-fn apply_wal_text(text: &str, map: &mut HashMap<u64, CardLiveStats>) {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        let Some(card_id) = value.get("card_id").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let entry = map.entry(card_id).or_default();
-        if value.get("kind").and_then(|v| v.as_str()) == Some("feedback") {
-            let s = value
-                .get("success_delta")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let f = value
-                .get("fail_delta")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            entry.success_count = (i64::from(entry.success_count) + s).max(0) as u32;
-            entry.fail_count = (i64::from(entry.fail_count) + f).max(0) as u32;
-        } else {
-            let recall = value
-                .get("delta_recall")
-                .and_then(|v| v.as_u64())
-                .unwrap_or_else(|| {
-                    if value
-                        .get("delta_cited")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                        > 0
-                    {
-                        1
-                    } else {
-                        0
-                    }
-                }) as u32;
-            let s = value
-                .get("delta_success")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            let f = value
-                .get("delta_fail")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            let c = value
-                .get("delta_cited")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            entry.recall_count = entry.recall_count.saturating_add(recall);
-            entry.success_count = entry.success_count.saturating_add(s);
-            entry.fail_count = entry.fail_count.saturating_add(f);
-            entry.cited_count = entry.cited_count.saturating_add(c);
-        }
-        if let Some(ts) = value.get("last_active_ms").and_then(|v| v.as_u64()) {
-            entry.last_active_ms = entry.last_active_ms.max(ts);
-        }
-    }
+) -> HashMap<u64, SignedStatsDelta> {
+    replay_wal_range_io(library_root, from_offset, to_offset)
 }
 
 impl StatsWal {
-    /// 以 `base_watermark` 为代际基线对齐内存增量表：仅重放 `[start..EOF]` 的新增字节后缀（O(增量)）。
     fn sync_state_locked(
         &self,
         handle: &LibraryWalHandle,
@@ -344,7 +293,7 @@ impl StatsWal {
         &self,
         library_root: &Path,
         base_watermark: u64,
-        f: impl FnOnce(&HashMap<u64, CardLiveStats>) -> R,
+        f: impl FnOnce(&HashMap<u64, SignedStatsDelta>) -> R,
     ) -> R {
         let handle = self.state_handle(library_root);
         let now = crate::now_unix_ms();
@@ -380,20 +329,20 @@ impl StatsWal {
         merge_card_stats(base, delta, 0)
     }
 
-    pub(crate) fn delta_only(&self, library_root: &Path, card_id: u64) -> CardLiveStats {
+    pub(crate) fn delta_only(&self, library_root: &Path, card_id: u64) -> SignedStatsDelta {
         self.with_live_deltas(library_root, current_wal_offset(library_root), |m| {
             m.get(&card_id).copied().unwrap_or_default()
         })
     }
 
     /// 一次性读取当前增量快照（非热路径管理接口使用）。
-    pub fn delta_snapshot(&self, library_root: &Path) -> HashMap<u64, CardLiveStats> {
+    pub fn delta_snapshot(&self, library_root: &Path) -> HashMap<u64, SignedStatsDelta> {
         self.with_live_deltas(library_root, current_wal_offset(library_root), |m| {
             m.clone()
         })
     }
 
-    /// 对一批卡片 ID 应用使用事件并落 WAL（持有跨进程文件锁并同步真实 EOF）。
+    /// 对一批卡片 ID 应用使用事件并落 WAL（曝光不刷新 `last_active_ms`）。
     pub fn record_events(
         &self,
         library_root: &Path,
@@ -402,6 +351,7 @@ impl StatsWal {
         if events.is_empty() {
             return Ok(());
         }
+        ensure_wal_migrated(library_root);
         let wal_path = wal_path_for(library_root);
         let handle = self.state_handle(library_root);
         let _sync_guard = handle
@@ -423,22 +373,29 @@ impl StatsWal {
                 delta_success: 0,
                 delta_fail: 0,
                 delta_cited: 0,
-                last_active_ms: event.occurred_at_ms,
+                unreferenced_delta: 0,
+                reset_unreferenced: false,
+                last_active_ms: 0,
             };
             match event.kind {
                 UsageEventKind::Cited => {
-                    entry.cited_count = entry.cited_count.saturating_add(1);
-                    rec.delta_cited = 1;
+                    entry.cited_delta += 1;
+                    entry.reset_unreferenced = true;
+                    entry.unreferenced_delta = 0;
                     entry.last_active_ms = entry.last_active_ms.max(event.occurred_at_ms);
+                    rec.delta_cited = 1;
+                    rec.reset_unreferenced = true;
+                    rec.last_active_ms = event.occurred_at_ms;
                 }
                 UsageEventKind::Stale => {
-                    entry.fail_count = entry.fail_count.saturating_add(1);
+                    entry.fail_delta += 1;
                     rec.delta_fail = 1;
                 }
                 UsageEventKind::Recalled | UsageEventKind::Injected => {
-                    entry.recall_count = entry.recall_count.saturating_add(1);
+                    entry.recall_delta += 1;
+                    entry.unreferenced_delta = entry.unreferenced_delta.saturating_add(1);
                     rec.delta_recall = 1;
-                    entry.last_active_ms = entry.last_active_ms.max(event.occurred_at_ms);
+                    rec.unreferenced_delta = 1;
                 }
             }
             if let Ok(line) = serde_json::to_string(&rec) {
@@ -457,7 +414,7 @@ impl StatsWal {
         Ok(())
     }
 
-    /// 合并应用自治反馈统计（增减样本数并刷新活跃时间）。
+    /// 合并应用自治反馈统计（含置信度/重要度偏移 delta）。
     pub fn apply_feedback_delta(
         &self,
         library_root: &Path,
@@ -466,6 +423,30 @@ impl StatsWal {
         fail_delta: i32,
         now_ms: u64,
     ) -> AxonResult<()> {
+        self.apply_feedback_delta_with_scores(
+            library_root,
+            card_id,
+            success_delta,
+            fail_delta,
+            0,
+            0,
+            now_ms,
+        )
+    }
+
+    /// 完整自治反馈落账（同时持久化 success/fail 与 confidence/importance 偏移）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_feedback_delta_with_scores(
+        &self,
+        library_root: &Path,
+        card_id: u64,
+        success_delta: i32,
+        fail_delta: i32,
+        confidence_delta_bp: i32,
+        importance_delta_bp: i32,
+        now_ms: u64,
+    ) -> AxonResult<()> {
+        ensure_wal_migrated(library_root);
         let wal_path = wal_path_for(library_root);
         let handle = self.state_handle(library_root);
         let _sync_guard = handle
@@ -481,7 +462,9 @@ impl StatsWal {
             card_id,
             success_delta,
             fail_delta,
-            last_active_ms: now_ms,
+            confidence_delta_bp,
+            importance_delta_bp,
+            last_active_ms: if success_delta > 0 { now_ms } else { 0 },
         };
         if let Ok(line) = serde_json::to_string(&signed_rec) {
             let _ = writeln!(file, "{line}");
@@ -493,31 +476,30 @@ impl StatsWal {
             .unwrap_or(next.replayed_file_len);
         next.last_probe_ms = crate::now_unix_ms();
         let entry = next.deltas.entry(card_id).or_default();
-        if success_delta >= 0 {
-            entry.success_count = entry.success_count.saturating_add(success_delta as u32);
-        } else {
-            entry.success_count = entry.success_count.saturating_sub((-success_delta) as u32);
+        entry.success_delta += i64::from(success_delta);
+        entry.fail_delta += i64::from(fail_delta);
+        entry.confidence_delta_bp = entry
+            .confidence_delta_bp
+            .saturating_add(confidence_delta_bp);
+        entry.importance_delta_bp = entry
+            .importance_delta_bp
+            .saturating_add(importance_delta_bp);
+        if success_delta > 0 {
+            entry.reset_unreferenced = true;
+            entry.unreferenced_delta = 0;
+            entry.last_active_ms = entry.last_active_ms.max(now_ms);
         }
-        if fail_delta >= 0 {
-            entry.fail_count = entry.fail_count.saturating_add(fail_delta as u32);
-        } else {
-            entry.fail_count = entry.fail_count.saturating_sub((-fail_delta) as u32);
-        }
-        entry.last_active_ms = entry.last_active_ms.max(now_ms);
         handle.snapshot.store(Arc::new(next));
         Ok(())
     }
 
-    /// 在 `CURRENT` 已切换至 `gen-{gen_id} {consumed_offset}` 之后安全裁剪已合并 WAL 前缀。
-    ///
-    /// 若 Windows 并发读者短暂占用句柄，重试后仍失败则优雅跳过截断并返回 `Ok(consumed_offset)`，
-    /// 保证零报错、零丢数。
     pub(crate) fn truncate_consumed_wal_after_publish(
         &self,
         library_root: &Path,
         gen_id: &str,
         consumed_offset: u64,
     ) -> AxonResult<u64> {
+        ensure_wal_migrated(library_root);
         let wal_path = wal_path_for(library_root);
         let index_dir = library_root.join(".index");
         let handle = self.state_handle(library_root);
@@ -583,27 +565,12 @@ impl StatsWal {
         Ok(0)
     }
 
-    /// 清空指定库的统计缓存（下次读取按当前 `CURRENT` 水位线重新加载）。
+    /// 清空指定库的统计缓存。
     pub fn reset_library(&self, library_root: &Path) {
         if let Ok(mut guard) = self.inner.write() {
             guard.remove(library_root);
         }
     }
-}
-
-fn merge_delta_map(target: &mut HashMap<u64, CardLiveStats>, more: &HashMap<u64, CardLiveStats>) {
-    for (&cid, delta) in more {
-        let e = target.entry(cid).or_default();
-        e.recall_count = e.recall_count.saturating_add(delta.recall_count);
-        e.success_count = e.success_count.saturating_add(delta.success_count);
-        e.fail_count = e.fail_count.saturating_add(delta.fail_count);
-        e.cited_count = e.cited_count.saturating_add(delta.cited_count);
-        e.last_active_ms = e.last_active_ms.max(delta.last_active_ms);
-    }
-}
-
-fn wal_path_for(library_root: &Path) -> PathBuf {
-    library_root.join(".index").join("stats-wal.jsonl")
 }
 
 fn open_wal_append(wal_path: &Path) -> AxonResult<fs::File> {
@@ -619,7 +586,7 @@ fn open_wal_append(wal_path: &Path) -> AxonResult<fs::File> {
         .map_err(|error| AxonError::memory_persistence(format!("打开 stats WAL 失败: {error}")))
 }
 
-/// 兼容 usage 事件的包装 store（不写 SQLite，转发到全局 `StatsWal`）。
+/// 兼容 usage 事件的包装 store（转发到全局 `StatsWal`）。
 #[derive(Debug, Clone)]
 pub struct MemoryUsageStore {
     library_root: PathBuf,

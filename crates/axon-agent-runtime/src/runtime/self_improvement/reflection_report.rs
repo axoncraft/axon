@@ -37,6 +37,9 @@ pub struct ReflectionCandidateDraft {
     /// 可选触发场景线索。
     #[serde(default)]
     pub trigger_cue: Option<String>,
+    /// 可选反模式/禁用做法。
+    #[serde(default)]
+    pub anti_pattern: Option<String>,
     /// 可选标签列表。
     #[serde(default)]
     pub tags: Vec<String>,
@@ -219,6 +222,7 @@ mod tests {
                 target_memory_id: None,
                 title: None,
                 trigger_cue: None,
+                anti_pattern: None,
                 tags: Vec::new(),
             });
         }
@@ -230,6 +234,7 @@ mod tests {
             target_memory_id: None,
             title: None,
             trigger_cue: None,
+            anti_pattern: None,
             tags: Vec::new(),
         });
         let report = ReflectionReportDraft {

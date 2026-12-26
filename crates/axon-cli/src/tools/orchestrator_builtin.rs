@@ -436,6 +436,23 @@ pub(super) fn execute_memory_write(
         .or_else(|| value.get("reviseInPlace"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let palace_anchor = value
+        .get(axon_agent_runtime::MEMORY_WRITE_TOOL_PALACE_ANCHOR_FIELD)
+        .or_else(|| value.get("palaceAnchor"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let depends_on = string_list_field(
+        value,
+        axon_agent_runtime::MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD,
+    )
+    .unwrap_or_default();
+    let caused_by = string_list_field(value, axon_agent_runtime::MEMORY_WRITE_TOOL_CAUSED_BY_FIELD)
+        .unwrap_or_default();
+    let derived_from = string_list_field(
+        value,
+        axon_agent_runtime::MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD,
+    )
+    .unwrap_or_default();
     let write_observation = MemoryWriteObservation::new(
         config_path,
         write_started,
@@ -466,7 +483,7 @@ pub(super) fn execute_memory_write(
         );
     }
 
-    match context.memory_write_runtime.trigger_with_options(
+    match context.memory_write_runtime.trigger_with_options_ext(
         AgentMemoryWriteInput {
             config_path,
             cwd: &context.cwd,
@@ -485,6 +502,10 @@ pub(super) fn execute_memory_write(
         tags,
         body,
         revise_in_place,
+        palace_anchor,
+        &depends_on,
+        &caused_by,
+        &derived_from,
     ) {
         Ok(report) => {
             let memory_id = report.memory_id.map(|id| id.0.to_string());

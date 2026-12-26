@@ -1,29 +1,34 @@
 //! 不可变代际侧车构建器：在 staging 目录生成全部 `.bin` 与 `manifest.json`，fsync 后原子发布。
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use axon_domain::{AxonError, AxonResult, MemoryKind};
+use axon_domain::{AxonError, AxonResult};
 use axon_memory_mmap::layout::{
-    CardHotMeta, CardStats, CompactEdge, FLAG_ARCHIVED, FLAG_HAS_VECTOR, FLAG_PALACE_ANCHOR,
-    FLAG_SUPERSEDED, InvertedEntry, RowPathMeta, SIDECAR_FORMAT_VERSION, TagBitmapEntry, UriEntry,
-    push_header, push_pod_slice,
+    CardHotMeta, CardStats, CompactEdge, FLAG_ARCHIVED, FLAG_DISPUTED, FLAG_HAS_MEDIA,
+    FLAG_HAS_VECTOR, FLAG_PALACE_ANCHOR, FLAG_SUPERSEDED, InvertedEntry, RowPathMeta,
+    SIDECAR_FORMAT_VERSION, TagBitmapEntry, UriEntry, push_header, push_pod_slice,
 };
 use axon_memory_mmap::layout::{
-    MAGIC_BITMAPS, MAGIC_CSR_EDGES, MAGIC_CSR_OFFSETS, MAGIC_F16, MAGIC_INVERTED, MAGIC_L1_TEXTS,
-    MAGIC_META, MAGIC_PATHS, MAGIC_SQ8, MAGIC_STATS,
+    MAGIC_BITMAPS, MAGIC_CSR_EDGES, MAGIC_CSR_IN_EDGES, MAGIC_CSR_IN_OFFSETS, MAGIC_CSR_OFFSETS,
+    MAGIC_F16, MAGIC_F16_NORMS, MAGIC_INVERTED, MAGIC_L1_TEXTS, MAGIC_META, MAGIC_PATHS, MAGIC_SQ8,
+    MAGIC_STATS,
 };
 use axon_memory_simd::quantize_sym_i8;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 
 use crate::card::types::{CardLiveStats, MemoryCard, card_content_hash, estimate_l1_tokens};
-use crate::index::tokenize::tokenize_text;
 use crate::library::CardTableSnapshot;
 use crate::retrieval::knapsack::render_card_l1_text;
-use crate::storage::stats_wal::{current_wal_offset, merge_card_stats, parse_current_line};
+pub(crate) use crate::retrieval::sidecar_build_parts::card_token_maps;
+use crate::retrieval::sidecar_build_parts::{
+    build_reverse_csr, card_doc_token_len, load_prev_snapshot, load_stats_bases, modality_to_u8,
+    persist_stats_snapshot, to_mmap_stats,
+};
+pub use crate::retrieval::sidecar_build_parts::{kind_to_u8, u8_to_kind};
+use crate::storage::stats_wal::merge_card_stats;
 
 /// 单个侧车文件的字节长度与 xxh3_64 校验和。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,32 +72,14 @@ pub struct SidecarManifest {
     pub bitmap_tag_count: u64,
     /// `bitmaps.bin` 标签 payload 区起点。
     pub bitmap_tag_payload_offset: u64,
+    /// 全表文档词元总长（用于 O(1) 冷启）。
+    #[serde(default)]
+    pub base_doc_len_sum: u64,
+    /// 可召回文档词元总长（用于 O(1) 冷启）。
+    #[serde(default)]
+    pub recallable_len_sum: u64,
     /// 除 `manifest.json` 外全部 `.bin` 的元信息。
     pub files: BTreeMap<String, SidecarFileMeta>,
-}
-
-/// 卡片类型到紧凑编码。
-#[must_use]
-pub const fn kind_to_u8(kind: MemoryKind) -> u8 {
-    match kind {
-        MemoryKind::Profile => 0,
-        MemoryKind::Preference => 1,
-        MemoryKind::Experience => 2,
-        MemoryKind::Knowledge => 3,
-        MemoryKind::Procedure => 4,
-    }
-}
-
-/// 紧凑编码还原卡片类型。
-#[must_use]
-pub const fn u8_to_kind(code: u8) -> MemoryKind {
-    match code {
-        0 => MemoryKind::Profile,
-        1 => MemoryKind::Preference,
-        2 => MemoryKind::Experience,
-        3 => MemoryKind::Knowledge,
-        _ => MemoryKind::Procedure,
-    }
 }
 
 /// `user_ref` 过滤用的 32 位折叠哈希（0 表示空）。
@@ -105,55 +92,8 @@ pub fn user_ref_hash(user_ref: Option<&str>) -> u32 {
     ((h >> 32) as u32) ^ (h as u32) ^ 1
 }
 
-pub(crate) fn card_token_maps(
-    card: &MemoryCard,
-) -> (
-    std::collections::HashMap<String, f32>,
-    std::collections::HashMap<String, f32>,
-    f32,
-) {
-    let mut token_tf = HashMap::new();
-    let add_weighted = |map: &mut HashMap<String, f32>, text: &str, weight: f32| {
-        for tok in tokenize_text(text) {
-            *map.entry(tok).or_insert(0.0) += weight;
-        }
-    };
-    add_weighted(&mut token_tf, &card.title, 3.0);
-    if !card.tags.is_empty() {
-        add_weighted(&mut token_tf, &card.tags.join(" "), 2.5);
-    }
-    add_weighted(&mut token_tf, &card.trigger_cue, 2.0);
-    add_weighted(&mut token_tf, &card.anti_pattern, 1.5);
-    add_weighted(&mut token_tf, &card.summary, 1.5);
-    add_weighted(&mut token_tf, &card.evidence, 1.0);
-    add_weighted(&mut token_tf, &card.body, 1.0);
-    let mut trig_tf: HashMap<String, f32> = HashMap::new();
-    for tok in tokenize_text(&card.trigger_cue) {
-        *trig_tf.entry(tok).or_insert(0.0) += 1.0;
-    }
-    let doc_len = card_doc_token_len(card) as f32;
-    (token_tf, trig_tf, doc_len)
-}
-
 pub(crate) fn align_up(value: usize, align: usize) -> usize {
     (value + (align - 1)) & !(align - 1)
-}
-
-pub(crate) fn card_doc_text(card: &MemoryCard) -> String {
-    format!(
-        "{} {} {} {} {} {} {}",
-        card.title,
-        card.tags.join(" "),
-        card.trigger_cue,
-        card.anti_pattern,
-        card.summary,
-        card.evidence,
-        card.body
-    )
-}
-
-pub(crate) fn card_doc_token_len(card: &MemoryCard) -> u32 {
-    tokenize_text(&card_doc_text(card)).len().max(1) as u32
 }
 
 fn serialize_bitmap(bitmap: &RoaringBitmap) -> AxonResult<Vec<u8>> {
@@ -193,10 +133,9 @@ pub(crate) fn build_blobs(
         .map(|(i, c)| (c.uri.as_str(), i as u32))
         .collect();
 
-    // 统计基线与历史向量：只打开一次上一代 CURRENT 快照，按 content_xxh3 与 model_fingerprint 校验继承。
-    let prev_offset = current_wal_offset(library_root);
+    // 统计基线与历史向量：优先读上一代 CURRENT 快照，缺失时从 telemetry/stats-snapshot.json 无损还原。
     let prev_snap = load_prev_snapshot(library_root);
-    let prev_bases = load_prev_stats_bases(prev_snap.as_ref());
+    let (prev_offset, prev_bases) = load_stats_bases(library_root, prev_snap.as_ref());
     let prev_deltas =
         crate::storage::stats_wal::replay_wal_range(library_root, prev_offset, wal_offset);
     let inherit_vectors = prev_snap.as_ref().filter(|snap| {
@@ -238,6 +177,7 @@ pub(crate) fn build_blobs(
     let mut doc_len_arr = Vec::with_capacity(n);
     let mut sq8_rows = vec![0_u8; n * stride];
     let mut f16_rows = vec![0_u16; n * stride];
+    let mut f16_norm_sq = vec![0.0_f32; n];
     let mut l1_texts = Vec::with_capacity(n);
     let mut stats_rows = Vec::with_capacity(n);
     let mut row_path_meta = Vec::with_capacity(n);
@@ -248,11 +188,14 @@ pub(crate) fn build_blobs(
     let mut all_bits = RoaringBitmap::new();
     let mut kind_bits: [RoaringBitmap; 5] = Default::default();
     let mut anchor_bits = RoaringBitmap::new();
+    let mut disputed_bits = RoaringBitmap::new();
+    let mut personal_bits = RoaringBitmap::new();
     let mut tag_sets: HashMap<String, RoaringBitmap> = HashMap::new();
 
     // 倒排收集：term -> (token postings map row->tf, trigger postings map row->tf)
     let mut inv_terms: HashMap<String, TermPostingPair> = HashMap::new();
     let mut total_doc_len = 0_u64;
+    let mut recallable_len_sum = 0_u64;
 
     for (i, card) in cards.iter().enumerate() {
         let row = i as u32;
@@ -264,12 +207,34 @@ pub(crate) fn build_blobs(
         }
         let kc = kind_to_u8(card.kind);
         kind_bits[usize::from(kc)].insert(row);
+        if kc <= 1 {
+            personal_bits.insert(row);
+        }
         if card.palace_anchor {
             anchor_bits.insert(row);
         }
         for tag in &card.tags {
             tag_sets.entry(tag.clone()).or_default().insert(row);
         }
+        tag_sets
+            .entry(format!("\x1fns:{}", card.namespace_ref))
+            .or_default()
+            .insert(row);
+        let uhash = user_ref_hash(card.user_ref.as_deref());
+        tag_sets
+            .entry(format!("\x1fuser:{uhash:08x}"))
+            .or_default()
+            .insert(row);
+        let mod_str = card.modality.trim().to_ascii_lowercase();
+        let mod_key = if mod_str.is_empty() {
+            "text"
+        } else {
+            mod_str.as_str()
+        };
+        tag_sets
+            .entry(format!("\x1fmod:{mod_key}"))
+            .or_default()
+            .insert(row);
 
         let vec_opt = card_vecs[i].as_ref().filter(|v| !v.is_empty());
         let has_vec = vec_opt.is_some_and(|v| dim > 0 && v.len() == dim);
@@ -278,9 +243,14 @@ pub(crate) fn build_blobs(
             for (j, qv) in q.iter().enumerate() {
                 sq8_rows[i * stride + j] = *qv as u8;
             }
+            let mut norm_sq = 0.0_f32;
             for (j, fv) in v.iter().enumerate() {
-                f16_rows[i * stride + j] = half::f16::from_f32(*fv).to_bits();
+                let h = half::f16::from_f32(*fv);
+                f16_rows[i * stride + j] = h.to_bits();
+                let hf = h.to_f32();
+                norm_sq += hf * hf;
             }
+            f16_norm_sq[i] = norm_sq;
         }
 
         let mut flags = 0_u8;
@@ -296,10 +266,16 @@ pub(crate) fn build_blobs(
         if has_vec {
             flags |= FLAG_HAS_VECTOR;
         }
+        if card.body.contains("media/") {
+            flags |= FLAG_HAS_MEDIA;
+        }
         let l1 = render_card_l1_text(card.kind.as_str(), &card.title, &card.summary);
         let l1_tokens = estimate_l1_tokens(&l1).min(u32::from(u16::MAX)) as u16;
         let doc_len = card_doc_token_len(card);
         total_doc_len = total_doc_len.saturating_add(u64::from(doc_len));
+        if !is_arch {
+            recallable_len_sum = recallable_len_sum.saturating_add(u64::from(doc_len));
+        }
 
         let current_hash = card_content_hash(card);
         let merged = prev_bases
@@ -314,9 +290,18 @@ pub(crate) fn build_blobs(
             success_count: merged.map_or(0, |m| m.success_count),
             fail_count: merged.map_or(0, |m| m.fail_count),
             cited_count: merged.map_or(0, |m| m.cited_count),
+            confidence_offset_bp: merged.map_or(0, |m| m.confidence_offset_bp),
+            importance_offset_bp: merged.map_or(0, |m| m.importance_offset_bp),
+            unreferenced_streak: merged.map_or(0, |m| m.unreferenced_streak),
         };
         let delta = prev_deltas.get(&card.card_id).copied().unwrap_or_default();
         let combined = merge_card_stats(Some(to_mmap_stats(base_stats)), delta, card.updated_at_ms);
+        let eff_conf = (i32::from(card.confidence_bp) + i32::from(combined.confidence_offset_bp))
+            .clamp(1_000, 10_000) as u16;
+        if !card.palace_anchor && eff_conf < 4_000 {
+            flags |= FLAG_DISPUTED;
+            disputed_bits.insert(row);
+        }
 
         hot_metas.push(CardHotMeta {
             l1_tokens,
@@ -325,11 +310,12 @@ pub(crate) fn build_blobs(
                 combined.success_count,
                 combined.fail_count,
             ) as u16,
-            confidence_q8: ((u32::from(card.confidence_bp) * 255) / 10_000) as u8,
+            confidence_q8: ((u32::from(eff_conf) * 255) / 10_000) as u8,
             flags,
             kind: kc,
             access_hint: combined.recall_count.min(255) as u8,
-            _pad: [0; 8],
+            modality: modality_to_u8(&card.modality),
+            _pad: [0; 7],
         });
         updated_arr.push(card.updated_at_ms);
         last_active_arr.push(combined.last_active_ms);
@@ -342,6 +328,10 @@ pub(crate) fn build_blobs(
             cited_count: combined.cited_count,
             useful_count: combined.success_count,
             fail_count: combined.fail_count,
+            confidence_offset_bp: combined.confidence_offset_bp,
+            importance_offset_bp: combined.importance_offset_bp,
+            unreferenced_streak: combined.unreferenced_streak,
+            _pad: 0,
         });
 
         let uri_off = paths_pool.len() as u32;
@@ -461,6 +451,28 @@ pub(crate) fn build_blobs(
     push_header(&mut csr_edge_bin, MAGIC_CSR_EDGES, edges.len() as u64, 8);
     push_pod_slice(&mut csr_edge_bin, &edges);
 
+    let (csr_in_offsets, csr_in_edges) = build_reverse_csr(n, &csr_offsets, &edges);
+    let mut csr_in_off_bin = Vec::new();
+    push_header(
+        &mut csr_in_off_bin,
+        MAGIC_CSR_IN_OFFSETS,
+        csr_in_offsets.len() as u64,
+        4,
+    );
+    push_pod_slice(&mut csr_in_off_bin, &csr_in_offsets);
+    let mut csr_in_edge_bin = Vec::new();
+    push_header(
+        &mut csr_in_edge_bin,
+        MAGIC_CSR_IN_EDGES,
+        csr_in_edges.len() as u64,
+        8,
+    );
+    push_pod_slice(&mut csr_in_edge_bin, &csr_in_edges);
+
+    let mut f16_norms_bin = Vec::with_capacity(64 + n * 4);
+    push_header(&mut f16_norms_bin, MAGIC_F16_NORMS, n as u64, 4);
+    push_pod_slice(&mut f16_norms_bin, &f16_norm_sq);
+
     // 6. inverted.bin
     let mut inv_sorted: Vec<(String, PostingTfMap, PostingTfMap)> = inv_terms
         .into_iter()
@@ -514,8 +526,10 @@ pub(crate) fn build_blobs(
         kind_bits[4].clone(),
         anchor_bits,
         all_bits,
+        disputed_bits,
+        personal_bits,
     ];
-    let mut bmp_bin = vec![0_u8; 64 + 8 * 16];
+    let mut bmp_bin = vec![0_u8; 64 + 10 * 16];
     for (slot, bm) in fixed_masks.iter().enumerate() {
         let pos = align_up(bmp_bin.len(), 8);
         bmp_bin.resize(pos, 0);
@@ -591,17 +605,21 @@ pub(crate) fn build_blobs(
     let uri_only: Vec<UriEntry> = uri_entries.into_iter().map(|(u, _)| u).collect();
     push_pod_slice(&mut paths_bin, &uri_only);
 
-    // 10. stats.bin
+    // 10. stats.bin + 持久化 telemetry/stats-snapshot.json（rm -rf .index/ 后可无损还原代谢统计）
     let mut stats_bin = Vec::new();
-    push_header(&mut stats_bin, MAGIC_STATS, n as u64, 32);
+    push_header(&mut stats_bin, MAGIC_STATS, n as u64, 40);
     push_pod_slice(&mut stats_bin, &stats_rows);
+    persist_stats_snapshot(library_root, wal_offset, &cards, &stats_rows);
 
     let blobs = vec![
         ("meta.bin", meta_bin),
         ("vectors_sq8.bin", sq8_bin),
         ("vectors_f16.bin", f16_bin),
+        ("f16_norms.bin", f16_norms_bin),
         ("csr_offsets.bin", csr_off_bin),
         ("csr_edges.bin", csr_edge_bin),
+        ("csr_in_offsets.bin", csr_in_off_bin),
+        ("csr_in_edges.bin", csr_in_edge_bin),
         ("inverted.bin", inv_bin),
         ("bitmaps.bin", bmp_bin),
         ("l1_texts.bin", l1_bin),
@@ -640,54 +658,10 @@ pub(crate) fn build_blobs(
             bitmap_tag_entries_offset,
             bitmap_tag_count: tag_sorted.len() as u64,
             bitmap_tag_payload_offset,
+            base_doc_len_sum: total_doc_len,
+            recallable_len_sum,
             files,
         },
         blobs,
     })
-}
-
-fn to_mmap_stats(s: crate::card::types::CardLiveStats) -> CardStats {
-    CardStats {
-        last_active_ms: s.last_active_ms,
-        content_xxh3: 0,
-        access_count: s.recall_count,
-        cited_count: s.cited_count,
-        useful_count: s.success_count,
-        fail_count: s.fail_count,
-    }
-}
-
-fn load_prev_snapshot(
-    library_root: &Path,
-) -> Option<crate::retrieval::sidecar_snapshot::IndexSnapshot> {
-    let raw = fs::read_to_string(library_root.join(".index").join("CURRENT")).ok()?;
-    let (gen_name, _) = parse_current_line(&raw)?;
-    crate::retrieval::sidecar_snapshot::IndexSnapshot::open(library_root, &gen_name).ok()
-}
-
-fn load_prev_stats_bases(
-    prev_snap: Option<&crate::retrieval::sidecar_snapshot::IndexSnapshot>,
-) -> HashMap<u64, (u64, crate::card::types::CardLiveStats)> {
-    let mut out = HashMap::new();
-    let Some(snap) = prev_snap else {
-        return out;
-    };
-    for row in 0..snap.record_count() {
-        let cid = snap.card_id_of(row as u32);
-        let s = snap.stats_row(row as u32);
-        out.insert(
-            cid,
-            (
-                s.content_xxh3,
-                crate::card::types::CardLiveStats {
-                    last_active_ms: s.last_active_ms,
-                    recall_count: s.access_count,
-                    success_count: s.useful_count,
-                    fail_count: s.fail_count,
-                    cited_count: s.cited_count,
-                },
-            ),
-        );
-    }
-    out
 }

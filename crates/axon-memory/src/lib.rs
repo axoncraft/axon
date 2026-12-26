@@ -5,6 +5,7 @@
 pub mod card;
 pub mod embedding;
 pub mod hub;
+pub(crate) mod hub_workers;
 /// 倒排索引与分词模块。
 pub mod index {
     pub mod lexical;
@@ -26,8 +27,10 @@ pub mod scope;
 /// 原子文件存储、外部监听与统计模块。
 pub mod storage {
     pub mod fs_atomic;
+    pub mod media_store;
     pub mod quality_log;
     pub mod stats_wal;
+    pub mod stats_wal_io;
     pub mod watcher;
 }
 
@@ -71,10 +74,12 @@ pub use hub::{
     resolve_memory_axon_root, scope_refs_for_cwd,
 };
 pub use hub_search::TimelineQuery;
+pub use hub_workers::drain_wal_queue;
 pub use library::{CardLineage, LibraryRuntime};
 pub use library_auto_merge::{AutoMergeCluster, AutoMergeReport};
 pub use library_card_ops::read_palace_documents;
 pub use library_query::{LibrarySummary, TimelineFilter};
+pub use library_similar::compute_surprise_basis_points;
 pub use query::{TimeRange, parse_temporal_hint};
 pub use read::{
     MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_FALLBACK,
@@ -91,7 +96,8 @@ pub use read::{
 pub use retrieval::{
     MEMORY_HYBRID_CANDIDATE_MULTIPLIER, MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS,
     MEMORY_HYBRID_TEXT_WEIGHT_BASIS_POINTS, MEMORY_HYBRID_VECTOR_WEIGHT_BASIS_POINTS,
-    MemoryHybridExplain, MemoryHybridHit, MemoryHybridQuery, MemoryHybridScope,
+    MatchedPalaceRoute, MemoryHybridExplain, MemoryHybridHit, MemoryHybridQuery, MemoryHybridScope,
+    card_matches_palace_routes, match_palace_routes,
 };
 pub use scope::{
     AXON_HOME_MEMORY_NAMESPACE, MEMORY_GLOBAL_NAMESPACE_REF, MEMORY_PERSONAL_NAMESPACE_PREFIX,
@@ -105,8 +111,9 @@ pub use storage::quality_log::{
     append_jsonl_line,
 };
 pub use storage::stats_wal::{
-    MemoryUsageEvent, MemoryUsageKind, MemoryUsageStore, StatsWal, UsageEventKind,
-    current_wal_offset, global_stats, merge_card_stats, parse_current_line, replay_wal_range,
+    MemoryUsageEvent, MemoryUsageKind, MemoryUsageStore, SignedStatsDelta, StatsWal,
+    UsageEventKind, current_wal_offset, global_stats, merge_card_stats, parse_current_line,
+    replay_wal_range,
 };
 
 /// 记忆库路径描述（供运行态质量存储与 CLI 展示读取 `memory_dir`）。

@@ -68,6 +68,7 @@ fn personal_and_workspace_cards_flow_through_cli_commands() {
             memory_kind: None,
             namespace: None,
             images: Vec::new(),
+modality: None,
         }),
     );
     assert_eq!(code, 0, "search 失败: {stderr}");
@@ -88,6 +89,7 @@ fn personal_and_workspace_cards_flow_through_cli_commands() {
             memory_kind: None,
             namespace: Some(ws_ns.clone()),
             images: Vec::new(),
+modality: None,
         }),
     );
     assert_eq!(code, 0, "workspace search 失败: {stderr}");
@@ -113,6 +115,7 @@ fn personal_and_workspace_cards_flow_through_cli_commands() {
             memory_kind: None,
             namespace: Some(axon_memory::MEMORY_GLOBAL_NAMESPACE_REF.to_owned()),
             images: Vec::new(),
+modality: None,
         }),
     );
     assert_eq!(code, 0, "personal search 失败: {stderr}");
@@ -280,6 +283,8 @@ fn seed_personal_card(fixture: &CliFixture) -> String {
                 importance_bp: 8_500,
                 source_session: Some("test-personal-session".to_owned()),
                 palace_anchor: false,
+                palace_loci: Vec::new(),
+                modality: None,
                 depends_on: Vec::new(),
                 derived_from: Vec::new(),
                 caused_by: Vec::new(),
@@ -319,6 +324,8 @@ fn seed_workspace_card(fixture: &CliFixture, ws_str: &str) -> String {
                 importance_bp: 8_500,
                 source_session: Some("test-workspace-session".to_owned()),
                 palace_anchor: false,
+                palace_loci: Vec::new(),
+                modality: None,
                 depends_on: Vec::new(),
                 derived_from: Vec::new(),
                 caused_by: Vec::new(),

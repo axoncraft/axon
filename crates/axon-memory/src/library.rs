@@ -14,7 +14,7 @@ use crate::card::types::{
 use crate::embedding::MemoryVectorStore;
 use crate::library_card_ops::{
     allocate_id_and_uri, apply_optional_fields, normalize_library_root, normalize_tags,
-    relative_card_path, scan_cards_into, validate_draft,
+    relative_card_path, scan_cards_from_paths, validate_draft,
 };
 use crate::retrieval::pipeline_types::OverlayState;
 use crate::retrieval::sidecar_snapshot::IndexSnapshot;
@@ -52,6 +52,7 @@ pub struct LibraryRuntime {
     pub(crate) reconciled_key: AtomicU64,
     pub(crate) model_fingerprint: RwLock<String>,
     pub(crate) personal_snapshot_cache: RwLock<(u64, u64, usize, Arc<Vec<String>>)>,
+    pub(crate) palace_routes_cache: RwLock<(u64, Arc<String>)>,
     pub(crate) sync_wake: (Mutex<bool>, Condvar),
     pub(crate) has_watcher: AtomicBool,
     pub(crate) sidecar_check: Mutex<crate::library_refresh::SidecarCheckState>,
@@ -77,7 +78,13 @@ impl LibraryRuntime {
         let initial_stamps = crate::library_refresh::scan_visible_stamps(&cards_dir);
         let mut snapshot = CardTableSnapshot::default();
         let mut diagnostics = Vec::new();
-        scan_cards_into(&library_root, &mut snapshot, &mut diagnostics);
+        let initial_paths: Vec<PathBuf> = initial_stamps.keys().cloned().collect();
+        scan_cards_from_paths(
+            &library_root,
+            initial_paths,
+            &mut snapshot,
+            &mut diagnostics,
+        );
         snapshot.rebuild_relations();
 
         let runtime = Arc::new(Self {
@@ -107,6 +114,7 @@ impl LibraryRuntime {
             reconciled_key: AtomicU64::new(u64::MAX),
             model_fingerprint: RwLock::new("disabled".to_owned()),
             personal_snapshot_cache: RwLock::new((0, 0, 0, Arc::new(Vec::new()))),
+            palace_routes_cache: RwLock::new((0, Arc::new(String::new()))),
             sync_wake: (Mutex::new(false), Condvar::new()),
             has_watcher: AtomicBool::new(false),
             sidecar_check: Mutex::new(crate::library_refresh::SidecarCheckState::default()),
@@ -115,15 +123,23 @@ impl LibraryRuntime {
         });
 
         let _ = runtime.self_weak.set(Arc::downgrade(&runtime));
-        match IndexSnapshot::open_from_current(&library_root) {
-            Ok(Some(snap)) => {
-                runtime.sidecar.store(Some(Arc::new(snap)));
-                runtime.bump_sidecar_epoch();
+        let mut opened_snap = None;
+        for attempt in 0..3_u32 {
+            match IndexSnapshot::open_from_current(&library_root) {
+                Ok(Some(snap)) => {
+                    opened_snap = Some(snap);
+                    break;
+                }
+                Ok(None) => break,
+                Err(_) if attempt < 2 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break,
             }
-            Ok(None) => {}
-            Err(_) => {
-                let _ = std::fs::remove_file(library_root.join(".index").join("CURRENT"));
-            }
+        }
+        if let Some(snap) = opened_snap {
+            runtime.sidecar.store(Some(Arc::new(snap)));
+            runtime.bump_sidecar_epoch();
         }
 
         let weak_rt = Arc::downgrade(&runtime);
@@ -379,6 +395,19 @@ impl LibraryRuntime {
                 created_at_ms: now_ms,
                 updated_at_ms: now_ms,
                 palace_anchor: draft.palace_anchor,
+                palace_loci: draft
+                    .palace_loci
+                    .iter()
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect(),
+                modality: draft
+                    .modality
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| "text".to_owned()),
                 depends_on: draft
                     .depends_on
                     .iter()

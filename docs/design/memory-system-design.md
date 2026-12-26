@@ -61,34 +61,42 @@
 ├── CURRENT                        指针：`gen-<hash> <wal_offset>`
 ├── write.lock                     跨进程写锁
 ├── compaction.lock                跨进程压实锁
-├── stats-wal.jsonl                活跃度增量日志（只追加）
 └── gen-<hash>/                    一代不可变侧车快照
-    ├── meta.bin        (AMET)     CardHotMeta[] + 命名空间池
+    ├── meta.bin        (AMET)     CardHotMeta[] + 时间戳 + 文档长度
     ├── paths.bin       (APTH)     RowPathMeta[] + URI 池
-    ├── stats.bin       (ASTS)     CardStats[] 基线
+    ├── stats.bin       (ASTS)     CardStats[] 基线（40B）
     ├── inverted.bin    (AINV)     倒排：词元 -> posting（row/tf/trigger_tf）
     ├── bitmaps.bin     (ABMP)     标签位图与活跃位图
     ├── l1_texts.bin    (AL1T)     L1 摘要文本池 + 偏移表
     ├── vectors_sq8.bin (ASQ8)     量化向量（SQ8）
     ├── vectors_f16.bin (AF16)     f16 向量回退
-    ├── csr_offsets.bin (ACSO)     CSR 图谱偏移
-    ├── csr_edges.bin   (ACSE)     CompactEdge[] 图谱边
+    ├── f16_norms.bin   (AF1N)     预计算 f16 向量 L2 范数平方
+    ├── csr_offsets.bin (ACSO)     CSR 正向出边偏移
+    ├── csr_edges.bin   (ACSE)     CompactEdge[] 正向出边
+    ├── csr_in_offsets.bin (ACSI)  CSR 反向入边偏移
+    ├── csr_in_edges.bin   (ACIE)  CompactEdge[] 反向入边
     └── manifest.json              各段尺寸与 xxh3_64 校验清单
+
+telemetry/                         可随库保留的代谢遥测（删除 .index/ 不丢失）
+├── stats-wal.jsonl                活跃度与反馈带符号增量日志（只追加）
+└── stats-snapshot.json            已合并统计基线与 WAL 水位
+
+media/YYYY-MM/                     内容寻址多模态媒体存储（<sha256_16>.<ext>）
 ```
 
 ### 4.1 二进制契约（`axon-memory-mmap/src/layout.rs`）
 
-- 共享 **64 字节小端文件头**：`magic[4]`、`format_version`（当前 `1`）、`record_count`、`item_stride`、`header_bytes`（固定 64）、`reserved[40]`。
-- POD 结构尺寸编译期断言：`CardHotMeta` 16B、`CardStats` 32B、`RowPathMeta` 40B、`CompactEdge` 8B。
+- 共享 **64 字节小端文件头**：`magic[4]`、`format_version`（当前 `2`）、`record_count`、`item_stride`、`header_bytes`（固定 64）、`reserved[40]`。
+- POD 结构尺寸编译期断言：`CardHotMeta` 16B、`CardStats` 40B、`RowPathMeta` 40B、`CompactEdge` 8B。
 - `CardHotMeta.flags`：`ARCHIVED=1<<0`、`SUPERSEDED=1<<1`、`PALACE_ANCHOR=1<<2`、`HAS_MEDIA=1<<3`、`HAS_VECTOR=1<<4`。
-- `CardStats`：`last_active_ms`、`content_xxh3`（摘要与正文内容哈希，内容未变才继承旧统计）、`access_count`、`cited_count`、`useful_count`、`fail_count`。
+- `CardStats`：`last_active_ms`、`content_xxh3`（摘要与正文内容哈希，内容未变才继承旧统计）、`access_count`、`cited_count`、`useful_count`、`fail_count`、`confidence_offset_bp`、`importance_offset_bp`、`unreferenced_streak`。
 - `CompactEdge`：`target: u32`、`edge_type: u8`（0=DependsOn、1=Supersedes、2=DerivedFrom、3=CausedBy、4=Related）、`weight_q8: u8`。
 
 ### 4.2 生成与发布（`retrieval/sidecar_build.rs` + `sidecar_publish.rs`）
 
 1. 在 `.index/staging-<id>` 生成全部 `.bin` 与 `manifest.json`（保留 `model_fingerprint`，同指纹且 `content_xxh3` 未变时继承上一代向量与统计）。
 2. 逐文件 `sync_all`，随后原子替换目标 `gen-<hash>` 目录并更新 `CURRENT`。
-3. 打开代际快照（`sidecar_snapshot_loader.rs`）时校验每个文件的长度与 `xxh3_64`、魔数、版本、偏移边界；任何一项不符即判定该代际损坏。
+3. 热路径打开代际快照（`IndexSnapshot::open`）时以零拷贝 `mmap` 映射所有 `.bin` 并校验魔数、版本、文件尺寸与切片边界；`verify_sidecar` / `open_verified` 额外执行全量 `xxh3_64` 哈希校验。
 4. `vectors_sq8.bin` 使用对称量化（`axon-memory-simd` 的 `quantize_sym_i8` / `topk_sq8_words`），`vectors_f16.bin` 保存半精度回退；向量距离内核按 CPU 分派 AVX2 / NEON / 标量。
 
 ## 5. 写入、更新与并发

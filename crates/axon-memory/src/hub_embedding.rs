@@ -1,7 +1,7 @@
 //! `MemoryHub` 的异步 embedding 调度与后台 WAL 工作队列。
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::embedding::embed_document_text;
@@ -97,6 +97,8 @@ impl MemoryHub {
                         let sidecar_has = sidecar.as_ref().is_some_and(|s| {
                             s.row_for_uri(&card.uri).is_some_and(|row| {
                                 s.hot_flags(row) & axon_memory_mmap::layout::FLAG_HAS_VECTOR != 0
+                                    && s.stats_row(row).content_xxh3
+                                        == crate::card::types::card_content_hash(card)
                             })
                         });
                         !sidecar_has
@@ -123,28 +125,12 @@ impl MemoryHub {
         queued
     }
 
-    /// 后台独立 WAL 写入队列（与 HTTP embedding 线程彻底解耦，合并批量落盘）。
+    /// 后台独立 WAL 写入队列（有界且可显式 drain，与 HTTP embedding 线程池解耦）。
     pub fn enqueue_wal_task<F>(&self, job: F)
     where
         F: FnOnce() + Send + 'static,
     {
-        static TX: OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
-        let sender = TX.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            std::thread::Builder::new()
-                .name("axon-mem-wal-worker".to_owned())
-                .spawn(move || {
-                    while let Ok(task) = rx.recv() {
-                        task();
-                        for extra in rx.try_iter() {
-                            extra();
-                        }
-                    }
-                })
-                .ok();
-            tx
-        });
-        let _ = sender.send(Box::new(job));
+        crate::hub_workers::submit_wal_task(Box::new(job));
     }
 
     /// 纯内存快路径：查找卡片所属库根目录（0 磁盘 IO，仅供 WAL 后台分组使用）。
@@ -160,24 +146,11 @@ impl MemoryHub {
         None
     }
 
-    /// 后台异步 embedding 任务调度（进程内单线程队列）。
+    /// 后台异步 embedding 任务调度（有界 4 并发线程池）。
     pub fn enqueue_embedding_task<F>(&self, job: F)
     where
         F: FnOnce() + Send + 'static,
     {
-        static TX: OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
-        let sender = TX.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            std::thread::Builder::new()
-                .name("axon-mem-embed-worker".to_owned())
-                .spawn(move || {
-                    while let Ok(task) = rx.recv() {
-                        task();
-                    }
-                })
-                .ok();
-            tx
-        });
-        let _ = sender.send(Box::new(job));
+        crate::hub_workers::submit_embed_task(Box::new(job));
     }
 }

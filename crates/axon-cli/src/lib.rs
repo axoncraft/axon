@@ -14,6 +14,7 @@ mod constants;
 mod cron_commands;
 mod cron_http_adapter;
 mod daemon_commands;
+mod daemon_governance_worker;
 mod daemon_health_snapshot;
 mod daemon_host_runner_voice;
 mod daemon_memory_maintenance;
@@ -284,7 +285,10 @@ fn run_parsed_cli_internal(
     let _ = init_logger_from_config(cli);
 
     if let Some(AxonCommand::GovernanceWorker(command)) = &cli.command {
-        return match run_commands::run_governance_worker(&command.config_path) {
+        let res = run_commands::run_governance_worker(&command.config_path);
+        // 独立治理进程退出前显式等待后台 WAL 队列刷空，防止退出强杀丢失 cited/feedback 统计。
+        let _ = axon_memory::drain_wal_queue(std::time::Duration::from_secs(2));
+        return match res {
             Ok(_) => CliRunResult {
                 exit_code: 0,
                 stdout: String::new(),

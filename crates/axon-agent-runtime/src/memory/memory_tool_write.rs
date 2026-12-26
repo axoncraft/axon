@@ -42,7 +42,7 @@ pub struct CanonicalWriteReport {
     pub similar_existing: Option<axon_memory::SimilarExistingCard>,
 }
 
-/// 扩展写入字段（支持原地修订）。
+/// 扩展写入字段（支持原地修订、Palace 锚点与 CSR 图谱边）。
 #[derive(Debug, Clone, Default)]
 pub struct CanonicalWriteExtras<'a> {
     /// 可选标题。
@@ -59,6 +59,18 @@ pub struct CanonicalWriteExtras<'a> {
     pub revise_in_place: bool,
     /// 可选初始置信度（子代理写入可传入更低值如 7_000）。
     pub confidence_bp: Option<u16>,
+    /// 是否设为 Palace 强锚点。
+    pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表。
+    pub palace_loci: &'a [String],
+    /// 卡片主模态。
+    pub modality: Option<String>,
+    /// 依赖卡片 URI 列表。
+    pub depends_on: &'a [String],
+    /// 因果来源卡片 URI 列表。
+    pub caused_by: &'a [String],
+    /// 派生来源卡片 URI 列表。
+    pub derived_from: &'a [String],
 }
 
 pub(crate) fn execute_write_in_cwd(
@@ -90,6 +102,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         input.kind,
         summary,
         evidence,
+        extra.body.as_deref().unwrap_or(""),
         input.conversation_id,
         input.turn_id,
     );
@@ -145,6 +158,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
             Vec::new(),
             input.conversation_id,
             extra.confidence_bp,
+            extra,
         );
         let record = hub
             .revise_card(target_id, &draft, input.now_ms)
@@ -191,6 +205,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         input.supersedes_memory_ids.iter().map(|id| id.0).collect(),
         input.conversation_id,
         extra.confidence_bp,
+        extra,
     );
     let similar_hint = precheck_similar_existing(
         hub,
@@ -267,11 +282,21 @@ fn precheck_similar_existing(
         if similar.summary.trim() == draft.summary.trim() {
             return Ok(None);
         }
+        let surprise_bp = axon_memory::compute_surprise_basis_points(
+            similar.similarity_bp,
+            false,
+            draft
+                .anti_pattern
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            false,
+        );
         let preview = similar.summary.trim().chars().take(60).collect::<String>();
         return Err(AxonError::tool_invalid_arguments(format!(
-            "检测到近似重复记忆（相似度 {:.1}%，similarityBp={}，memoryId={}，uri={}，摘要：{}）：请用 supersedes_memory_ids 替代旧卡或用 revise_in_place 原地修订，不要重复新写。",
+            "检测到近似重复记忆（相似度 {:.1}%，similarityBp={}，surpriseBp={}，memoryId={}，uri={}，摘要：{}）：请用 supersedes_memory_ids 替代旧卡或用 revise_in_place 原地修订，不要重复新写。",
             f64::from(similar.similarity_bp) / 100.0,
             similar.similarity_bp,
+            surprise_bp,
             similar.card_id,
             similar.uri,
             preview
@@ -338,6 +363,7 @@ fn build_write_report(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_draft(
     kind: MemoryKind,
     summary: &str,
@@ -347,6 +373,7 @@ fn make_draft(
     supersedes_ids: Vec<u64>,
     conversation_id: &str,
     confidence_bp: Option<u16>,
+    extras: &CanonicalWriteExtras<'_>,
 ) -> CardWriteDraft {
     let (title, trigger_cue, tags, body) = extra_fields;
     let title = backfill_title(title, summary);
@@ -369,10 +396,12 @@ fn make_draft(
             .min(10_000),
         importance_bp: MEMORY_TOOL_IMPORTANCE_BASIS_POINTS,
         source_session: Some(conversation_id.to_owned()),
-        palace_anchor: false,
-        depends_on: Vec::new(),
-        derived_from: Vec::new(),
-        caused_by: Vec::new(),
+        palace_anchor: extras.palace_anchor,
+        palace_loci: extras.palace_loci.to_vec(),
+        modality: extras.modality.clone(),
+        depends_on: extras.depends_on.to_vec(),
+        derived_from: extras.derived_from.to_vec(),
+        caused_by: extras.caused_by.to_vec(),
     }
 }
 
@@ -442,6 +471,7 @@ fn build_candidate(
     kind: &str,
     summary: &str,
     evidence: &str,
+    body: &str,
     conversation_id: &str,
     turn_id: &str,
 ) -> MemoryCandidate {
@@ -458,7 +488,12 @@ fn build_candidate(
         candidate_kind: candidate_kind(kind).unwrap_or(MemoryCandidateKind::Knowledge),
         content_ref: summary.to_owned(),
         confidence_basis_points: MEMORY_TOOL_CONFIDENCE_BASIS_POINTS,
-        sensitivity: if kind == "profile" || kind == "preference" {
+        sensitivity: if crate::memory_secret_guard::contains_secret_material(summary)
+            || crate::memory_secret_guard::contains_secret_material(evidence)
+            || crate::memory_secret_guard::contains_secret_material(body)
+        {
+            MemorySensitivity::Secret
+        } else if kind == "profile" || kind == "preference" {
             MemorySensitivity::Personal
         } else {
             MemorySensitivity::Internal
@@ -545,6 +580,7 @@ mod tests {
             Vec::new(),
             "conv-1",
             None,
+            &CanonicalWriteExtras::default(),
         );
         assert_eq!(draft.title.as_deref(), Some("跨会话复用结论"));
         assert_eq!(
@@ -566,6 +602,7 @@ mod tests {
             Vec::new(),
             "conv-2",
             Some(7_000),
+            &CanonicalWriteExtras::default(),
         );
         assert_eq!(
             draft.title.as_deref().map(|text| text.chars().count()),
@@ -578,5 +615,45 @@ mod tests {
                 .map(|text| text.chars().count()),
             Some(60)
         );
+    }
+
+    #[test]
+    fn rejects_plaintext_secret_in_body_and_preserves_graph_fields() {
+        let body_secret = format!("token={}{}", "sk-", "1234567890abcdefghij");
+        let candidate = build_candidate(
+            "knowledge",
+            "普通摘要",
+            "普通证据",
+            &body_secret,
+            "conv-3",
+            "turn-3",
+        );
+        assert_eq!(candidate.sensitivity, MemorySensitivity::Secret);
+        let decision =
+            MemoryAdmissionGate::evaluate_candidate(&candidate, MemoryAdmissionPolicy::default());
+        assert!(matches!(
+            decision.decision,
+            axon_domain::MemoryWriteDecision::Reject
+        ));
+
+        let deps = vec!["mem://w/abc/1".to_owned()];
+        let extras = CanonicalWriteExtras {
+            palace_anchor: true,
+            depends_on: &deps,
+            ..Default::default()
+        };
+        let draft = make_draft(
+            MemoryKind::Knowledge,
+            "摘要",
+            "证据",
+            (None, None, Vec::new(), None),
+            None,
+            Vec::new(),
+            "conv-4",
+            None,
+            &extras,
+        );
+        assert!(draft.palace_anchor);
+        assert_eq!(draft.depends_on, deps);
     }
 }

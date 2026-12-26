@@ -46,6 +46,36 @@ impl MemoryHub {
         )
     }
 
+    /// 带模态过滤的多作用域检索（供 CLI `--modality` 使用）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_scopes_with_modality(
+        &self,
+        config: &AxonConfig,
+        prompt: &str,
+        image_urls: &[String],
+        limit: usize,
+        now_ms: u64,
+        embedding_timeout: Duration,
+        scopes: &[MemoryHybridScope],
+        kinds: Option<Vec<MemoryKind>>,
+        time_range: Option<(i64, i64)>,
+        modality: Option<String>,
+    ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
+        self.search_scopes_inner(
+            config,
+            prompt,
+            image_urls,
+            limit,
+            now_ms,
+            embedding_timeout,
+            scopes,
+            kinds,
+            time_range,
+            None,
+            modality,
+        )
+    }
+
     /// 带 Token 预算的跨库合并检索（跨库合并后再统一做一次 Token 背包装箱）。
     pub fn search_scopes_with_budget(
         &self,
@@ -59,6 +89,36 @@ impl MemoryHub {
         kinds: Option<Vec<MemoryKind>>,
         time_range: Option<(i64, i64)>,
         max_tokens: Option<usize>,
+    ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
+        self.search_scopes_inner(
+            config,
+            prompt,
+            image_urls,
+            limit,
+            now_ms,
+            embedding_timeout,
+            scopes,
+            kinds,
+            time_range,
+            max_tokens,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_scopes_inner(
+        &self,
+        config: &AxonConfig,
+        prompt: &str,
+        image_urls: &[String],
+        limit: usize,
+        now_ms: u64,
+        embedding_timeout: Duration,
+        scopes: &[MemoryHybridScope],
+        kinds: Option<Vec<MemoryKind>>,
+        time_range: Option<(i64, i64)>,
+        max_tokens: Option<usize>,
+        modality: Option<String>,
     ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
         let embedding_report =
             memory_query_embedding_with_images(config, prompt, image_urls, embedding_timeout);
@@ -91,7 +151,9 @@ impl MemoryHub {
                         scope: Some(sc.clone()),
                         kinds: kinds.clone(),
                         time_range,
-                        max_tokens,
+                        // 跨库合并后统一执行一次 Token 背包装箱，避免单库阶段提前误裁高分跨库候选。
+                        max_tokens: None,
+                        modality: modality.clone(),
                     },
                     query_embedding,
                     &self.vectors,

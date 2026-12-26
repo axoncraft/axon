@@ -120,6 +120,8 @@ pub fn ensure_library_layout(library_root: &Path, _is_personal: bool) -> AxonRes
         "cards/experience",
         "cards/knowledge",
         "cards/procedure",
+        "media",
+        "telemetry",
         ".trash",
         ".index",
         "palace",

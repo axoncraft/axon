@@ -35,6 +35,24 @@ pub(crate) struct MemoryWriteItem {
     /// 可选补充正文。
     #[serde(default)]
     pub body: Option<String>,
+    /// 依赖卡片 URI 列表。
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// 因果来源卡片 URI 列表。
+    #[serde(default)]
+    pub caused_by: Vec<String>,
+    /// 派生来源卡片 URI 列表。
+    #[serde(default)]
+    pub derived_from: Vec<String>,
+    /// 是否设为 Palace 强锚点。
+    #[serde(default)]
+    pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表。
+    #[serde(default)]
+    pub palace_loci: Vec<String>,
+    /// 主模态。
+    #[serde(default)]
+    pub modality: Option<String>,
     /// 默认 false：替代为新卡并 supersede 旧卡；true：原地修改同一 memoryId。
     #[serde(default)]
     pub revise_in_place: bool,
@@ -131,6 +149,11 @@ pub(crate) fn memory_view(record: &MemoryCardRecord, include_full: bool) -> Valu
         "supersededBy": record.superseded_by_id.map(|id| id.to_string()),
         "supersededByUri": record.superseded_by_uri,
         "relativePath": record.relative_path,
+        "disputed": record.disputed,
+        "palaceAnchor": record.palace_anchor,
+        "palaceLoci": record.palace_loci,
+        "modality": record.modality,
+        "unreferencedStreak": record.unreferenced_streak,
     });
     if include_full && let Some(map) = view.as_object_mut() {
         map.insert("body".to_owned(), Value::String(record.body.clone()));

@@ -163,6 +163,12 @@ impl MemoryHttpAdapter {
                 body: item.body.clone(),
                 revise_in_place: item.revise_in_place,
                 confidence_bp: None,
+                palace_anchor: item.palace_anchor,
+                palace_loci: &item.palace_loci,
+                modality: item.modality.clone(),
+                depends_on: &item.depends_on,
+                caused_by: &item.caused_by,
+                derived_from: &item.derived_from,
             };
             let report = dispatcher
                 .write_canonical_on_hub(

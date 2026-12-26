@@ -62,6 +62,12 @@ fn record(
         scope: "workspace",
         origin_code: "agent_knowledge",
         palace_anchor: false,
+        palace_loci: Vec::new(),
+        modality: "text".to_owned(),
+        disputed: false,
+        unreferenced_streak: 0,
+        confidence_offset_bp: 0,
+        graph_edge_count: 0,
     }
 }
 

@@ -102,7 +102,9 @@ fn enqueue_and_spawn_worker(job_id: &str, job: &PostRunGovernanceJob) -> Result<
         &payload_json,
         axon_time::unix_now_ms(),
     )?;
-    spawn_governance_worker(&job.config_path)?;
+    if !crate::daemon_governance_worker::notify_resident_governance_worker() {
+        spawn_governance_worker(&job.config_path)?;
+    }
     Ok(queue.path().to_string_lossy().to_string())
 }
 

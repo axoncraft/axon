@@ -3,7 +3,7 @@
 use bytemuck::{Pod, Zeroable};
 
 /// 侧车格式版本（不匹配直接判为需重建索引）。
-pub const SIDECAR_FORMAT_VERSION: u32 = 1;
+pub const SIDECAR_FORMAT_VERSION: u32 = 3;
 /// 固定文件头字节数。
 pub const SIDECAR_HEADER_BYTES: usize = 64;
 
@@ -27,6 +27,12 @@ pub const MAGIC_L1_TEXTS: [u8; 4] = *b"AL1T";
 pub const MAGIC_PATHS: [u8; 4] = *b"APTH";
 /// `stats.bin` 魔数。
 pub const MAGIC_STATS: [u8; 4] = *b"ASTS";
+/// `f16_norms.bin` 魔数（预计算的 f16 向量 L2 范数）。
+pub const MAGIC_F16_NORMS: [u8; 4] = *b"AF1N";
+/// `csr_in_offsets.bin` 魔数（反向入边 CSR 偏移）。
+pub const MAGIC_CSR_IN_OFFSETS: [u8; 4] = *b"ACSI";
+/// `csr_in_edges.bin` 魔数（反向入边 CSR 边数组）。
+pub const MAGIC_CSR_IN_EDGES: [u8; 4] = *b"ACIE";
 
 /// `CardHotMeta.flags` 位定义。
 pub const FLAG_ARCHIVED: u8 = 1 << 0;
@@ -38,6 +44,19 @@ pub const FLAG_PALACE_ANCHOR: u8 = 1 << 2;
 pub const FLAG_HAS_MEDIA: u8 = 1 << 3;
 /// 已生成语义向量标记位。
 pub const FLAG_HAS_VECTOR: u8 = 1 << 4;
+/// 争议/待复核标记位（非锚点且有效置信度低于阈值）。
+pub const FLAG_DISPUTED: u8 = 1 << 5;
+
+/// 模态枚举编码：文本。
+pub const MODALITY_TEXT: u8 = 0;
+/// 模态枚举编码：图片。
+pub const MODALITY_IMAGE: u8 = 1;
+/// 模态枚举编码：音频。
+pub const MODALITY_AUDIO: u8 = 2;
+/// 模态枚举编码：视频。
+pub const MODALITY_VIDEO: u8 = 3;
+/// 模态枚举编码：文档。
+pub const MODALITY_DOC: u8 = 4;
 
 /// 所有侧车文件共享的 64 字节小端文件头。
 #[repr(C)]
@@ -137,8 +156,10 @@ pub struct CardHotMeta {
     pub kind: u8,
     /// 构建时访问次数粗分桶（0..255）。
     pub access_hint: u8,
+    /// 模态编码（`MODALITY_*`）。
+    pub modality: u8,
     /// 显式零填充。
-    pub _pad: [u8; 8],
+    pub _pad: [u8; 7],
 }
 
 const _: () = assert!(core::mem::size_of::<CardHotMeta>() == 16);
@@ -214,15 +235,15 @@ pub struct UriEntry {
 
 const _: () = assert!(core::mem::size_of::<UriEntry>() == 24);
 
-/// 高频使用统计行（32B，`stats.bin`）。
+/// 高频使用统计行（40B，`stats.bin`）。
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct CardStats {
-    /// 最近活跃时间毫秒。
+    /// 最近活跃时间毫秒（仅 cited / 正反馈刷新，曝光不刷新）。
     pub last_active_ms: u64,
     /// 摘要与正文内容 xxh3 哈希（内容未变才继承旧统计）。
     pub content_xxh3: u64,
-    /// 累计召回次数。
+    /// 累计曝光/召回次数。
     pub access_count: u32,
     /// 累计被引用次数。
     pub cited_count: u32,
@@ -230,9 +251,17 @@ pub struct CardStats {
     pub useful_count: u32,
     /// 累计负向踩坑次数。
     pub fail_count: u32,
+    /// 自治反馈置信度偏移（basis points）。
+    pub confidence_offset_bp: i16,
+    /// 自治反馈重要度偏移（basis points）。
+    pub importance_offset_bp: i16,
+    /// 连续曝光但未被引用计数。
+    pub unreferenced_streak: u16,
+    /// 显式零填充。
+    pub _pad: u16,
 }
 
-const _: () = assert!(core::mem::size_of::<CardStats>() == 32);
+const _: () = assert!(core::mem::size_of::<CardStats>() == 40);
 
 /// `paths.bin` 行路径元数据（40B，偏移全部相对字符串池起点）。
 #[repr(C)]

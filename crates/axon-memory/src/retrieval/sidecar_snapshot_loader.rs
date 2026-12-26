@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Cursor;
 use std::path::Path;
@@ -7,15 +6,16 @@ use axon_domain::{AxonError, AxonResult};
 use axon_memory_mmap::MappedBytes;
 use axon_memory_mmap::layout::{
     CardHotMeta, CardStats, CompactEdge, InvertedEntry, MAGIC_BITMAPS, MAGIC_CSR_EDGES,
-    MAGIC_CSR_OFFSETS, MAGIC_F16, MAGIC_INVERTED, MAGIC_L1_TEXTS, MAGIC_META, MAGIC_PATHS,
-    MAGIC_SQ8, MAGIC_STATS, RowPathMeta, SIDECAR_FORMAT_VERSION, SidecarHeader, TagBitmapEntry,
-    UriEntry, cast_slice_at,
+    MAGIC_CSR_IN_EDGES, MAGIC_CSR_IN_OFFSETS, MAGIC_CSR_OFFSETS, MAGIC_F16, MAGIC_F16_NORMS,
+    MAGIC_INVERTED, MAGIC_L1_TEXTS, MAGIC_META, MAGIC_PATHS, MAGIC_SQ8, MAGIC_STATS, RowPathMeta,
+    SIDECAR_FORMAT_VERSION, SidecarHeader, TagBitmapEntry, UriEntry, cast_slice_at,
 };
 use roaring::RoaringBitmap;
 
 use super::sidecar_build::{SidecarManifest, align_up};
-use super::sidecar_snapshot::{IndexSnapshot, Posting, bitmap_to_words};
+use super::sidecar_snapshot::IndexSnapshot;
 use crate::storage::stats_wal::parse_current_line;
+use std::sync::OnceLock;
 
 pub(crate) fn pool_str_in(pool: &[u8], off: u32, len: u32) -> &str {
     let start = off as usize;
@@ -43,7 +43,12 @@ fn read_fixed_bitmap(bmp_bytes: &[u8], slot: usize) -> AxonResult<RoaringBitmap>
         .map_err(|e| AxonError::memory_persistence(format!("bitmaps.bin 位图反序列化失败: {e}")))
 }
 
-fn map_verified(gen_dir: &Path, name: &str, manifest: &SidecarManifest) -> AxonResult<MappedBytes> {
+fn map_verified(
+    gen_dir: &Path,
+    name: &str,
+    manifest: &SidecarManifest,
+    verify_xxh3: bool,
+) -> AxonResult<MappedBytes> {
     let expected = manifest
         .files
         .get(name)
@@ -63,7 +68,7 @@ fn map_verified(gen_dir: &Path, name: &str, manifest: &SidecarManifest) -> AxonR
     }
     let mapped = MappedBytes::map_file(&file)
         .map_err(|e| AxonError::memory_persistence(format!("mmap {name} 失败: {e}")))?;
-    if xxhash_rust::xxh3::xxh3_64(mapped.as_slice()) != expected.xxh3 {
+    if verify_xxh3 && xxhash_rust::xxh3::xxh3_64(mapped.as_slice()) != expected.xxh3 {
         return Err(AxonError::memory_persistence(format!(
             "侧车 {name} xxh3_64 校验失败（文件已损坏）"
         )));
@@ -76,15 +81,22 @@ fn parse_magic(mapped: &MappedBytes, magic: [u8; 4], name: &str) -> AxonResult<S
         .map_err(|e| AxonError::memory_persistence(format!("侧车 {name} 文件头非法: {e}")))
 }
 
-fn read_u32_le(bytes: &[u8]) -> u32 {
-    bytes
-        .get(..4)
-        .and_then(|s| s.try_into().ok())
-        .map(u32::from_le_bytes)
-        .unwrap_or(0)
+pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<IndexSnapshot> {
+    open_snapshot_with_verify(library_root, gen_name, false)
 }
 
-pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<IndexSnapshot> {
+pub(crate) fn open_snapshot_verified(
+    library_root: &Path,
+    gen_name: &str,
+) -> AxonResult<IndexSnapshot> {
+    open_snapshot_with_verify(library_root, gen_name, true)
+}
+
+fn open_snapshot_with_verify(
+    library_root: &Path,
+    gen_name: &str,
+    verify_xxh3: bool,
+) -> AxonResult<IndexSnapshot> {
     if !gen_name.starts_with("gen-") || gen_name.contains('/') || gen_name.contains('\\') {
         return Err(AxonError::memory_persistence(format!(
             "非法代际目录名: {gen_name}"
@@ -114,9 +126,10 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
         return Err(AxonError::memory_persistence("向量 stride 配置非法"));
     }
 
-    let m_meta = map_verified(&gen_dir, "meta.bin", &manifest)?;
-    let m_sq8 = map_verified(&gen_dir, "vectors_sq8.bin", &manifest)?;
-    let m_f16 = map_verified(&gen_dir, "vectors_f16.bin", &manifest)?;
+    let m_meta = map_verified(&gen_dir, "meta.bin", &manifest, verify_xxh3)?;
+    let m_sq8 = map_verified(&gen_dir, "vectors_sq8.bin", &manifest, verify_xxh3)?;
+    let m_f16 = map_verified(&gen_dir, "vectors_f16.bin", &manifest, verify_xxh3)?;
+    let m_f16_norms = map_verified(&gen_dir, "f16_norms.bin", &manifest, verify_xxh3)?;
     let expected_sq8_len = record_count
         .checked_mul(stride)
         .and_then(|n| n.checked_add(64))
@@ -136,20 +149,25 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
             "vectors_f16.bin 数据长度越界",
         ));
     }
-    let m_csr_off = map_verified(&gen_dir, "csr_offsets.bin", &manifest)?;
-    let m_csr_edges = map_verified(&gen_dir, "csr_edges.bin", &manifest)?;
-    let m_inv = map_verified(&gen_dir, "inverted.bin", &manifest)?;
-    let m_bmp = map_verified(&gen_dir, "bitmaps.bin", &manifest)?;
-    let m_l1 = map_verified(&gen_dir, "l1_texts.bin", &manifest)?;
-    let m_paths = map_verified(&gen_dir, "paths.bin", &manifest)?;
-    let m_stats = map_verified(&gen_dir, "stats.bin", &manifest)?;
+    let m_csr_off = map_verified(&gen_dir, "csr_offsets.bin", &manifest, verify_xxh3)?;
+    let m_csr_edges = map_verified(&gen_dir, "csr_edges.bin", &manifest, verify_xxh3)?;
+    let m_csr_in_off = map_verified(&gen_dir, "csr_in_offsets.bin", &manifest, verify_xxh3)?;
+    let m_csr_in_edges = map_verified(&gen_dir, "csr_in_edges.bin", &manifest, verify_xxh3)?;
+    let m_inv = map_verified(&gen_dir, "inverted.bin", &manifest, verify_xxh3)?;
+    let m_bmp = map_verified(&gen_dir, "bitmaps.bin", &manifest, verify_xxh3)?;
+    let m_l1 = map_verified(&gen_dir, "l1_texts.bin", &manifest, verify_xxh3)?;
+    let m_paths = map_verified(&gen_dir, "paths.bin", &manifest, verify_xxh3)?;
+    let m_stats = map_verified(&gen_dir, "stats.bin", &manifest, verify_xxh3)?;
 
     let checks = [
         (&m_meta, MAGIC_META, "meta.bin"),
         (&m_sq8, MAGIC_SQ8, "vectors_sq8.bin"),
         (&m_f16, MAGIC_F16, "vectors_f16.bin"),
+        (&m_f16_norms, MAGIC_F16_NORMS, "f16_norms.bin"),
         (&m_csr_off, MAGIC_CSR_OFFSETS, "csr_offsets.bin"),
         (&m_csr_edges, MAGIC_CSR_EDGES, "csr_edges.bin"),
+        (&m_csr_in_off, MAGIC_CSR_IN_OFFSETS, "csr_in_offsets.bin"),
+        (&m_csr_in_edges, MAGIC_CSR_IN_EDGES, "csr_in_edges.bin"),
         (&m_inv, MAGIC_INVERTED, "inverted.bin"),
         (&m_bmp, MAGIC_BITMAPS, "bitmaps.bin"),
         (&m_l1, MAGIC_L1_TEXTS, "l1_texts.bin"),
@@ -170,6 +188,8 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
     ];
     let anchor_bits = read_fixed_bitmap(m_bmp.as_slice(), 6)?;
     let all_bits = read_fixed_bitmap(m_bmp.as_slice(), 7)?;
+    let disputed_bits = read_fixed_bitmap(m_bmp.as_slice(), 8)?;
+    let personal_bits = read_fixed_bitmap(m_bmp.as_slice(), 9)?;
 
     // 预验证所有定长数组与偏移表边界，确保后续热路径索引绝不越界。
     cast_slice_at::<CardHotMeta>(m_meta.as_slice(), 64, record_count)
@@ -210,180 +230,55 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
     )
     .map_err(AxonError::memory_persistence)?;
 
-    let meta_u64s = cast_slice_at::<u64>(m_meta.as_slice(), u64_base, record_count * 2)
+    let meta_u64_base = align_up(64 + 16 * record_count, 64);
+    cast_slice_at::<CardHotMeta>(m_meta.as_slice(), 64, record_count)
         .map_err(AxonError::memory_persistence)?;
-    let updated_arr: Vec<u64> = meta_u64s[..record_count].to_vec();
-    let doc_lens: Vec<u32> = cast_slice_at::<u32>(
+    cast_slice_at::<u32>(
         m_meta.as_slice(),
-        u64_base + 16 * record_count,
+        meta_u64_base + 16 * record_count,
         record_count,
     )
-    .map_err(AxonError::memory_persistence)?
-    .to_vec();
-    let l1_offsets = cast_slice_at::<u32>(m_l1.as_slice(), 64, record_count + 1)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let csr_offsets = cast_slice_at::<u32>(m_csr_off.as_slice(), 64, record_count + 1)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let edge_total = csr_offsets.last().copied().unwrap_or(0) as usize;
-    let csr_edges = cast_slice_at::<CompactEdge>(m_csr_edges.as_slice(), 64, edge_total)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let stats_cache = cast_slice_at::<CardStats>(m_stats.as_slice(), 64, record_count)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let hot_meta_cache = cast_slice_at::<CardHotMeta>(m_meta.as_slice(), 64, record_count)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let path_meta_cache = cast_slice_at::<RowPathMeta>(m_paths.as_slice(), 64, record_count)
-        .map_err(AxonError::memory_persistence)?
-        .to_vec();
-    let paths_pool_cache = {
-        let start = manifest.paths_pool_offset as usize;
-        let end = start.saturating_add(manifest.paths_pool_len as usize);
-        m_paths
-            .as_slice()
-            .get(start..end)
-            .ok_or_else(|| AxonError::memory_persistence("paths_pool 越界"))?
-            .to_vec()
-    };
-
-    let l1_pool_start = 64 + 4 * (record_count + 1);
-    let l1_total = l1_offsets.last().copied().unwrap_or(0) as usize;
-    let l1_pool_cache = m_l1
-        .as_slice()
-        .get(l1_pool_start..l1_pool_start + l1_total)
-        .ok_or_else(|| AxonError::memory_persistence("l1_texts pool 越界"))?
-        .to_vec();
-
-    // 倒排目录按 term_hash 排序，同 hash 项连续，按哈希分组预解码到 HashMap。
-    let inv_dir_count = (manifest.inv_payload_offset as usize).saturating_sub(64) / 24;
-    let inv_dir = cast_slice_at::<InvertedEntry>(m_inv.as_slice(), 64, inv_dir_count)
-        .map_err(AxonError::memory_persistence)?;
-    let inv_bytes = m_inv.as_slice();
-    let payload_base = manifest.inv_payload_offset as usize;
-    let mut postings_cache: HashMap<String, Vec<Posting>> = HashMap::with_capacity(inv_dir.len());
-    for e in inv_dir {
-        let p_start = payload_base + e.payload_offset as usize;
-        let p_end = p_start.saturating_add(e.payload_len as usize);
-        let Some(p) = inv_bytes.get(p_start..p_end) else {
-            return Err(AxonError::memory_persistence("inverted payload 越界"));
-        };
-        let tl = e.term_len as usize;
-        let Some(term_bytes) = p.get(..tl) else {
-            return Err(AxonError::memory_persistence("inverted term 越界"));
-        };
-        let Ok(term) = std::str::from_utf8(term_bytes) else {
-            return Err(AxonError::memory_persistence("inverted term 非 UTF-8"));
-        };
-        let bmp_len = read_u32_le(p.get(tl..tl + 4).unwrap_or(&[])) as usize;
-        let posts_start = tl + 4 + bmp_len;
-        let Some(post_bytes) = p.get(posts_start..) else {
-            return Err(AxonError::memory_persistence("inverted postings 越界"));
-        };
-        let entry_vec = postings_cache.entry(term.to_owned()).or_default();
-        for chunk in post_bytes.as_chunks::<12>().0 {
-            let row = u32::from_le_bytes(chunk[0..4].try_into().unwrap_or([0; 4]));
-            if (row as usize) < record_count {
-                entry_vec.push(Posting {
-                    row,
-                    ttf: f32::from_bits(u32::from_le_bytes(
-                        chunk[4..8].try_into().unwrap_or([0; 4]),
-                    )),
-                    trtf: f32::from_bits(u32::from_le_bytes(
-                        chunk[8..12].try_into().unwrap_or([0; 4]),
-                    )),
-                });
-            }
-        }
-    }
-    for vec in postings_cache.values_mut() {
-        vec.sort_by_key(|p| p.row);
-    }
-
-    let tag_entries = cast_slice_at::<TagBitmapEntry>(
-        m_bmp.as_slice(),
-        manifest.bitmap_tag_entries_offset as usize,
-        manifest.bitmap_tag_count as usize,
-    )
     .map_err(AxonError::memory_persistence)?;
-    let mut bitmaps_cache: Vec<(String, RoaringBitmap)> = Vec::with_capacity(tag_entries.len());
-    for te in tag_entries {
-        let p_start = manifest.bitmap_tag_payload_offset as usize + te.payload_offset as usize;
-        let p_end = p_start + te.payload_len as usize;
-        if let Some(p) = m_bmp.as_slice().get(p_start..p_end) {
-            let tl = te.tag_len as usize;
-            if let Some(tag_bytes) = p.get(..tl)
-                && let Ok(tag) = std::str::from_utf8(tag_bytes)
-            {
-                let bmp_len = read_u32_le(p.get(tl..tl + 4).unwrap_or(&[])) as usize;
-                let b_start = tl + 4;
-                if let Some(bytes) = p.get(b_start..b_start + bmp_len)
-                    && let Ok(bm) = RoaringBitmap::deserialize_from(&mut Cursor::new(bytes))
-                {
-                    bitmaps_cache.push((tag.to_owned(), bm));
-                }
-            }
-        }
+    let l1_offsets_ref = cast_slice_at::<u32>(m_l1.as_slice(), 64, record_count + 1)
+        .map_err(AxonError::memory_persistence)?;
+    let l1_pool_start = 64 + 4 * (record_count + 1);
+    let l1_total = l1_offsets_ref.last().copied().unwrap_or(0) as usize;
+    if m_l1.len() < l1_pool_start.saturating_add(l1_total) {
+        return Err(AxonError::memory_persistence("l1_texts pool 越界"));
     }
-    bitmaps_cache.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut row_by_card_id = HashMap::with_capacity(record_count);
-    let mut row_by_uri = HashMap::with_capacity(record_count);
-    let word_len = record_count.div_ceil(64);
-    let mut ns_words: HashMap<String, Vec<u64>> = HashMap::new();
-    let mut user_words: HashMap<u32, Vec<u64>> = HashMap::new();
-    let mut personal_words = vec![0_u64; word_len];
-    let mut base_doc_len_sum = 0_u64;
-    let mut recallable_len_sum = 0_u64;
-    let mut f16_norm_sq = Vec::with_capacity(record_count);
-    for row in 0..record_count {
-        let pm = &path_meta_cache[row];
-        row_by_card_id.insert(pm.card_id, row as u32);
-        let row_u32 = row as u32;
-        row_by_uri.insert(
-            pool_str_in(&paths_pool_cache, pm.uri_off, pm.uri_len).to_owned(),
-            row_u32,
-        );
-        ns_words
-            .entry(pool_str_in(&paths_pool_cache, pm.ns_off, pm.ns_len).to_owned())
-            .or_insert_with(|| vec![0_u64; word_len])[row >> 6] |= 1_u64 << (row & 63);
-        user_words
-            .entry(pm.user_hash)
-            .or_insert_with(|| vec![0_u64; word_len])[row >> 6] |= 1_u64 << (row & 63);
-        if hot_meta_cache[row].kind <= 1 {
-            personal_words[row >> 6] |= 1_u64 << (row & 63);
-        }
-        base_doc_len_sum += u64::from(doc_lens[row]);
-        if recallable_bits.contains(row as u32) {
-            recallable_len_sum += u64::from(doc_lens[row]);
-        }
-        let byte_off = 64 + row * stride * 2;
-        let norm_sq = if dim > 0 && byte_off + dim * 2 <= m_f16.len() {
-            let mut s = 0.0_f32;
-            for b in m_f16.as_slice()[byte_off..byte_off + dim * 2]
-                .as_chunks::<2>()
-                .0
-            {
-                let bits = u16::from_le_bytes(*b);
-                let v = half::f16::from_bits(bits).to_f32();
-                s += v * v;
-            }
-            s
-        } else {
-            0.0
-        };
-        f16_norm_sq.push(norm_sq);
+    let csr_offsets_ref = cast_slice_at::<u32>(m_csr_off.as_slice(), 64, record_count + 1)
+        .map_err(AxonError::memory_persistence)?;
+    let edge_total = csr_offsets_ref.last().copied().unwrap_or(0) as usize;
+    cast_slice_at::<CompactEdge>(m_csr_edges.as_slice(), 64, edge_total)
+        .map_err(AxonError::memory_persistence)?;
+    let csr_in_offsets_ref = cast_slice_at::<u32>(m_csr_in_off.as_slice(), 64, record_count + 1)
+        .map_err(AxonError::memory_persistence)?;
+    let in_edge_total = csr_in_offsets_ref.last().copied().unwrap_or(0) as usize;
+    cast_slice_at::<CompactEdge>(m_csr_in_edges.as_slice(), 64, in_edge_total)
+        .map_err(AxonError::memory_persistence)?;
+    cast_slice_at::<f32>(m_f16_norms.as_slice(), 64, record_count)
+        .map_err(AxonError::memory_persistence)?;
+    cast_slice_at::<RowPathMeta>(m_paths.as_slice(), 64, record_count)
+        .map_err(AxonError::memory_persistence)?;
+    let paths_pool_offset = manifest.paths_pool_offset as usize;
+    let paths_pool_len = manifest.paths_pool_len as usize;
+    if m_paths.len() < paths_pool_offset.saturating_add(paths_pool_len) {
+        return Err(AxonError::memory_persistence("paths_pool 越界"));
     }
-
-    let recallable_words = bitmap_to_words(&recallable_bits, word_len);
-    let kind_words: [Vec<u64>; 5] =
-        std::array::from_fn(|i| bitmap_to_words(&kind_bits[i], word_len));
+    let paths_uri_entries_offset = manifest.paths_uri_entries_offset as usize;
+    let inv_payload_offset = manifest.inv_payload_offset as usize;
+    let inv_dir_count = inv_payload_offset.saturating_sub(64) / 24;
+    cast_slice_at::<InvertedEntry>(m_inv.as_slice(), 64, inv_dir_count)
+        .map_err(AxonError::memory_persistence)?;
+    let bmp_tag_entries_offset = manifest.bitmap_tag_entries_offset as usize;
+    let bmp_tag_count = manifest.bitmap_tag_count as usize;
+    let bmp_tag_payload_offset = manifest.bitmap_tag_payload_offset as usize;
+    let base_doc_len_sum = manifest.base_doc_len_sum;
+    let recallable_len_sum = manifest.recallable_len_sum;
     let effective_wal_offset = manifest.wal_offset;
     Ok(IndexSnapshot {
         gen_name: gen_name.to_owned(),
-        gen_dir: gen_dir.clone(),
+        gen_dir,
         manifest,
         effective_wal_offset,
         record_count,
@@ -391,36 +286,54 @@ pub(crate) fn open_snapshot(library_root: &Path, gen_name: &str) -> AxonResult<I
         stride,
         m_sq8,
         m_f16,
-        doc_lens,
-        updated_arr,
-        postings_cache,
-        l1_offsets,
-        l1_pool_cache,
-        csr_offsets,
-        csr_edges,
-        hot_meta_cache,
-        path_meta_cache,
-        paths_pool_cache,
-        stats_cache,
-        bitmaps_cache,
-        row_by_card_id,
-        row_by_uri,
-        recallable_words,
-        kind_words,
-        ns_words,
-        personal_words,
-        user_words,
+        m_f16_norms,
+        m_meta,
+        meta_u64_base,
+        m_l1,
+        m_csr_off,
+        m_csr_edges,
+        edge_total,
+        m_csr_in_off,
+        m_csr_in_edges,
+        in_edge_total,
+        m_paths,
+        paths_pool_offset,
+        paths_pool_len,
+        m_stats,
+        m_inv,
+        inv_dir_count,
+        inv_payload_offset,
+        m_bmp,
+        bmp_tag_entries_offset,
+        bmp_tag_count,
+        bmp_tag_payload_offset,
+        paths_uri_entries_offset,
         base_doc_len_sum,
         recallable_len_sum,
-        f16_norm_sq,
         recallable_bits,
         kind_bits,
         anchor_bits,
         all_bits,
+        disputed_bits,
+        personal_bits,
+        word_cache: OnceLock::new(),
     })
 }
 
 pub(crate) fn open_snapshot_from_current(library_root: &Path) -> AxonResult<Option<IndexSnapshot>> {
+    open_snapshot_from_current_with_verify(library_root, false)
+}
+
+pub(crate) fn open_snapshot_from_current_verified(
+    library_root: &Path,
+) -> AxonResult<Option<IndexSnapshot>> {
+    open_snapshot_from_current_with_verify(library_root, true)
+}
+
+fn open_snapshot_from_current_with_verify(
+    library_root: &Path,
+    verify_xxh3: bool,
+) -> AxonResult<Option<IndexSnapshot>> {
     let path = library_root.join(".index").join("CURRENT");
     let raw = match fs::read_to_string(&path) {
         Ok(r) => r,
@@ -434,7 +347,7 @@ pub(crate) fn open_snapshot_from_current(library_root: &Path) -> AxonResult<Opti
     let Some((gen_name, current_offset)) = parse_current_line(&raw) else {
         return Err(AxonError::memory_persistence("CURRENT 文件格式非法"));
     };
-    let mut snap = open_snapshot(library_root, &gen_name)?;
+    let mut snap = open_snapshot_with_verify(library_root, &gen_name, verify_xxh3)?;
     snap.effective_wal_offset = current_offset;
     Ok(Some(snap))
 }

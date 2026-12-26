@@ -25,6 +25,10 @@ pub(super) fn start_background_workers(
     active_primary_turns: crate::run_commands::run_steer::ActivePrimaryTurnRegistry,
 ) {
     crate::daemon_memory_maintenance::startup_sync_memory(config_path.clone());
+    crate::daemon_governance_worker::start_resident_governance_worker(
+        config_path.clone(),
+        Arc::clone(&workers_running),
+    );
     start_lease_worker(
         host.clone(),
         Arc::clone(&workers_running),

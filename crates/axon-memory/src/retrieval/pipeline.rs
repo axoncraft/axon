@@ -1,18 +1,14 @@
 //! 七步无锁混合检索流水线：不可变侧车快照 + `ArcSwap` Overlay 双结构合并视图（热路径零全表扫描重建）。
 
 use crate::retrieval::pipeline_types::{
-    LexRank, OVERLAY_TAG, OverlayCard, OverlayState, RankedRef, VecRank, active_now, bm25_norm,
-    build_hit, fused_score, scope_matches_str,
+    LexRank, OVERLAY_TAG, OverlayCard, RankedRef, VecRank, active_now, bm25_norm, build_hit,
+    scope_matches_str,
 };
-use axon_memory_mmap::layout::{
-    FLAG_ARCHIVED, FLAG_HAS_VECTOR, FLAG_PALACE_ANCHOR, FLAG_SUPERSEDED,
-};
+use axon_memory_mmap::layout::FLAG_PALACE_ANCHOR;
 use axon_memory_simd::quantize_sym_i8;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use crate::card::types::{CardLiveStats, MemoryCard, card_content_hash};
+use crate::card::types::{CardLiveStats, MemoryCard};
 use crate::embedding::{MemoryVectorStore, cosine_distance};
 use crate::index::tokenize::tokenize_text;
 use crate::library::{CardTableSnapshot, LibraryRuntime};
@@ -22,175 +18,6 @@ use crate::retrieval::sidecar_snapshot::IndexSnapshot;
 use crate::retrieval::{MemoryHybridHit, MemoryHybridQuery};
 use crate::scope::MEMORY_GLOBAL_NAMESPACE_REF;
 use crate::storage::stats_wal::{global_stats, merge_card_stats};
-
-impl LibraryRuntime {
-    /// 幂等对齐内存 Overlay 与当前挂载代际 + 磁盘卡片表。
-    ///
-    /// 通过 `(table_revision, sidecar_epoch)` 组合键原子判重：组合键未变时零成本直接返回（一次原子读）。
-    pub fn reconcile_overlay_if_needed_fast(&self) {
-        let key = self.current_overlay_key();
-        if self.reconciled_key.load(Ordering::Acquire) == key {
-            return;
-        }
-        let Ok(_serial) = self.overlay_lock.lock() else {
-            return;
-        };
-        if self.reconciled_key.load(Ordering::Acquire) == key {
-            return;
-        }
-        self.reconcile_overlay_locked();
-        self.reconciled_key.store(key, Ordering::Release);
-    }
-
-    fn reconcile_overlay_locked(&self) {
-        let table = self.read_snapshot();
-        let sidecar = self.sidecar.load_full();
-        let prev = self.overlay.load_full();
-        let mut next_upserts: HashMap<String, OverlayCard> = HashMap::new();
-        let mut next_removed: HashSet<String> = HashSet::new();
-
-        let Some(snap) = sidecar else {
-            let dirty_seq = prev.dirty_seq.wrapping_add(1);
-            self.overlay.store(Arc::new(OverlayState {
-                upserts: next_upserts,
-                removed_uris: next_removed,
-                dirty_seq,
-            }));
-            return;
-        };
-
-        let vector_store = self.vector_store_ref.read().ok().and_then(|g| g.clone());
-        let hot_metas = snap.hot_metas();
-        let path_metas = snap.path_metas();
-        for (row, pm) in path_metas.iter().enumerate() {
-            let uri = snap.pool_str_slice(pm.uri_off, pm.uri_len);
-            let hm = &hot_metas[row];
-            let was_active = hm.flags & (FLAG_ARCHIVED | FLAG_SUPERSEDED) == 0;
-            match table.find_by_uri(uri) {
-                Some((card, _)) if active_now(card, &table) => {
-                    let q8_now = ((u32::from(card.confidence_bp) * 255) / 10_000) as u8;
-                    let current_hash = card_content_hash(card);
-                    let vec_in_store = vector_store
-                        .as_ref()
-                        .is_some_and(|vs| vs.get(uri).is_some());
-                    let vec_synced = (hm.flags & FLAG_HAS_VECTOR != 0) || !vec_in_store;
-                    let unchanged = card.updated_at_ms == snap.updated_at(row as u32)
-                        && snap.stats_row(row as u32).content_xxh3 == current_hash
-                        && was_active
-                        && vec_synced
-                        && q8_now == hm.confidence_q8
-                        && (hm.flags & FLAG_PALACE_ANCHOR != 0) == card.palace_anchor
-                        && snap.namespace_of(row as u32) == card.namespace_ref;
-                    if !unchanged {
-                        let reused = prev
-                            .upserts
-                            .get(uri)
-                            .filter(|p| {
-                                p.card.updated_at_ms == card.updated_at_ms
-                                    && card_content_hash(p.card.as_ref()) == current_hash
-                            })
-                            .cloned();
-                        let oc =
-                            reused.unwrap_or_else(|| OverlayCard::from_arc(Arc::new(card.clone())));
-                        next_upserts.insert(uri.to_owned(), oc);
-                    }
-                }
-                _ => {
-                    if was_active {
-                        next_removed.insert(uri.to_owned());
-                    }
-                }
-            }
-        }
-        for (path, entry) in &table.cards_by_path {
-            let card = &entry.0;
-            let _ = path;
-            if snap.row_for_uri(&card.uri).is_none()
-                && !next_upserts.contains_key(&card.uri)
-                && active_now(card, &table)
-            {
-                let current_hash = card_content_hash(card);
-                let reused = prev
-                    .upserts
-                    .get(&card.uri)
-                    .filter(|p| {
-                        p.card.updated_at_ms == card.updated_at_ms
-                            && card_content_hash(p.card.as_ref()) == current_hash
-                    })
-                    .cloned();
-                let oc = reused.unwrap_or_else(|| OverlayCard::from_arc(Arc::new(card.clone())));
-                next_upserts.insert(card.uri.clone(), oc);
-            }
-        }
-        let upserts_changed = prev.upserts.len() != next_upserts.len()
-            || next_upserts.iter().any(|(uri, oc)| {
-                prev.upserts.get(uri).is_none_or(|old| {
-                    card_content_hash(old.card.as_ref()) != card_content_hash(oc.card.as_ref())
-                })
-            });
-        let changed = upserts_changed || prev.removed_uris != next_removed;
-        self.overlay.store(Arc::new(OverlayState {
-            upserts: next_upserts,
-            removed_uris: next_removed,
-            dirty_seq: if changed {
-                prev.dirty_seq.wrapping_add(1)
-            } else {
-                prev.dirty_seq
-            },
-        }));
-    }
-
-    pub(crate) fn maybe_spawn_background_compact(&self, threshold: usize) {
-        let pending = {
-            let ov = self.overlay.load();
-            ov.upserts.len() + ov.removed_uris.len()
-        };
-        if pending < threshold || self.compact_inflight.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let weak = self.self_weak.get().cloned();
-        std::thread::spawn(move || {
-            if let Some(rt) = weak.and_then(|w| w.upgrade()) {
-                let _ = rt.compact_now(false);
-                rt.compact_inflight.store(false, Ordering::Release);
-            }
-        });
-    }
-
-    pub(crate) fn card_stats_with_snapshot(
-        &self,
-        card: &MemoryCard,
-        snap: Option<&IndexSnapshot>,
-    ) -> CardLiveStats {
-        let base = snap
-            .and_then(|cur| cur.row_for_uri(&card.uri))
-            .zip(snap)
-            .map(|(r, cur)| cur.stats_row(r))
-            .filter(|s| s.content_xxh3 == card_content_hash(card));
-        match snap {
-            Some(cur) => {
-                global_stats().with_live_deltas(&self.library_root, cur.wal_offset(), |m| {
-                    merge_card_stats(
-                        base,
-                        m.get(&card.card_id).copied().unwrap_or_default(),
-                        card.updated_at_ms,
-                    )
-                })
-            }
-            None => global_stats().with_live_deltas(
-                &self.library_root,
-                crate::storage::stats_wal::current_wal_offset(&self.library_root),
-                |m| {
-                    merge_card_stats(
-                        base,
-                        m.get(&card.card_id).copied().unwrap_or_default(),
-                        card.updated_at_ms,
-                    )
-                },
-            ),
-        }
-    }
-}
 
 /// 侧车 + Overlay 七步混合检索入口（热路径零文件系统调用、零全表克隆、零卡片正文深拷贝）。
 pub fn search_sidecar(
@@ -203,7 +30,8 @@ pub fn search_sidecar(
 ) -> Vec<MemoryHybridHit> {
     // 1. 位字预过滤 + Overlay 差集扣除（全程按 u64 字运算，避免 RoaringBitmap 克隆与逐行迭代分配）
     let word_len = snap.record_count().div_ceil(64);
-    let mut mask_words = snap.recallable_words.clone();
+    let hot_masks = snap.hot_word_masks();
+    let mut mask_words = hot_masks.recallable_words.clone();
     mask_words.resize(word_len, 0);
     if let Some(kinds) = query.kinds.as_ref() {
         if kinds.is_empty() {
@@ -213,11 +41,26 @@ pub fn search_sidecar(
             let mut kw = 0_u64;
             for k in kinds {
                 let ki = usize::from(kind_to_u8(*k));
-                if let Some(w) = snap.kind_words.get(ki).and_then(|v| v.get(wi)) {
+                if let Some(w) = hot_masks.kind_words.get(ki).and_then(|v| v.get(wi)) {
                     kw |= *w;
                 }
             }
             *dst &= kw;
+        }
+    }
+    if let Some(mod_filter) = query
+        .modality
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match snap.modality_words(mod_filter) {
+            Some(mw) => {
+                for (dst, src) in mask_words.iter_mut().zip(mw.iter()) {
+                    *dst &= *src;
+                }
+            }
+            None => mask_words.fill(0),
         }
     }
 
@@ -252,11 +95,11 @@ pub fn search_sidecar(
             .as_ref()
             .is_some_and(|sc| sc.namespace_ref.trim() == MEMORY_GLOBAL_NAMESPACE_REF);
         if only_personal {
-            for (dst, src) in mask_words.iter_mut().zip(snap.personal_words.iter()) {
+            for (dst, src) in mask_words.iter_mut().zip(hot_masks.personal_words.iter()) {
                 *dst &= *src;
             }
         } else if let Some(want) = scope_only_ns {
-            match snap.ns_words.get(want) {
+            match snap.ns_words(want) {
                 Some(ns_words) => {
                     for (dst, src) in mask_words.iter_mut().zip(ns_words.iter()) {
                         *dst &= *src;
@@ -266,7 +109,7 @@ pub fn search_sidecar(
             }
         }
         if let Some(h) = want_hash {
-            match snap.user_words.get(&h) {
+            match snap.user_words(h) {
                 Some(u_words) => {
                     for (dst, src) in mask_words.iter_mut().zip(u_words.iter()) {
                         *dst &= *src;
@@ -304,6 +147,12 @@ pub fn search_sidecar(
                     .kinds
                     .as_ref()
                     .is_none_or(|ks| ks.contains(&oc.card.kind))
+                && query
+                    .modality
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none_or(|m| oc.card.modality.eq_ignore_ascii_case(m))
                 && query.time_range.is_none_or(|(s, e)| {
                     let ts = oc.card.updated_at_ms as i64;
                     ts >= s && ts <= e
@@ -326,7 +175,7 @@ pub fn search_sidecar(
     } else {
         query.limit
     };
-    let candidate_limit = (eff_limit * 6).clamp(64, 1_200);
+    let candidate_limit = (eff_limit * 4).clamp(64, 128);
 
     // 平均文档长度沿用可召回基线口径的 O(1) 近似
     let (_, base_recallable_sum) = snap.doc_len_sums();
@@ -350,16 +199,61 @@ pub fn search_sidecar(
     }
     let mut df_base = vec![0_usize; query_tokens.len()];
     let mut base_lex: Vec<(u32, f32, bool)> = Vec::with_capacity(candidate_limit);
-    snap.score_bm25_topk(
-        &query_tokens,
-        &mask_words,
-        &mut df_base,
-        &df_overlay,
-        total_docs,
-        avg_doc_len,
-        candidate_limit,
-        &mut base_lex,
-    );
+    let all_rows_active = base_len == snap.record_count();
+    let qv_opt = query_embedding.filter(|v| !v.is_empty());
+    let mut base_vec: Vec<(u32, f32)> = Vec::new();
+    if let Some(qv) = qv_opt
+        && base_len >= 4_096
+        && snap.dim() == qv.len()
+    {
+        let q_norm = qv.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let q_sq8 = quantize_sym_i8(qv);
+        rayon::join(
+            || {
+                snap.score_bm25_topk(
+                    &query_tokens,
+                    &mask_words,
+                    all_rows_active,
+                    &mut df_base,
+                    &df_overlay,
+                    total_docs,
+                    avg_doc_len,
+                    candidate_limit,
+                    &mut base_lex,
+                );
+            },
+            || {
+                let coarse = snap.vector_topk_sq8_words(&q_sq8, &mask_words, candidate_limit);
+                base_vec.reserve(coarse.len());
+                for (row, _) in coarse {
+                    base_vec.push((row, snap.f16_cosine_distance(row, qv, q_norm)));
+                }
+            },
+        );
+    } else {
+        snap.score_bm25_topk(
+            &query_tokens,
+            &mask_words,
+            all_rows_active,
+            &mut df_base,
+            &df_overlay,
+            total_docs,
+            avg_doc_len,
+            candidate_limit,
+            &mut base_lex,
+        );
+        if let Some(qv) = qv_opt
+            && snap.dim() == qv.len()
+        {
+            let q_norm = qv.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let q_sq8 = quantize_sym_i8(qv);
+            let coarse = snap.vector_topk_sq8_words(&q_sq8, &mask_words, candidate_limit);
+            base_vec.reserve(coarse.len());
+            for (row, _) in coarse {
+                base_vec.push((row, snap.f16_cosine_distance(row, qv, q_norm)));
+            }
+        }
+    }
     let mut overlay_lex: Vec<(u32, f32, bool)> = Vec::new();
     for (oi, oc) in overlay_active.iter().enumerate() {
         let mut score = 0.0_f32;
@@ -369,7 +263,6 @@ pub fn search_sidecar(
             let trtf = oc.trig_tf.get(token.as_str()).copied().unwrap_or(0.0);
             if trtf > 0.0 {
                 trig = true;
-                score += 3.0 * trtf;
             }
             if ttf > 0.0 {
                 let df = (df_base[ti] + df_overlay[ti]).max(1) as f32;
@@ -409,16 +302,8 @@ pub fn search_sidecar(
 
     // 3. 向量路
     let mut vec_top: Vec<(u32, (usize, f32))> = Vec::new();
-    if let Some(qv) = query_embedding.filter(|v| !v.is_empty()) {
-        let mut scored: Vec<(u32, f32)> = Vec::with_capacity(candidate_limit);
-        let q_norm = qv.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if snap.dim() == qv.len() {
-            let q_sq8 = quantize_sym_i8(qv);
-            let coarse = snap.vector_topk_sq8_words(&q_sq8, &mask_words, candidate_limit);
-            for (row, _) in coarse {
-                scored.push((row, snap.f16_cosine_distance(row, qv, q_norm)));
-            }
-        }
+    if let Some(qv) = qv_opt {
+        let mut scored: Vec<(u32, f32)> = base_vec;
         for (oi, oc) in overlay_active.iter().enumerate() {
             if let Some(v) = vector_store
                 .get(&oc.card.uri)
@@ -491,7 +376,9 @@ pub fn search_sidecar(
             )
         };
 
-        // 4. 融合打分（借用 table 与 overlay 中的 Arc<MemoryCard>，不克隆正文）
+        // 4. 融合打分（借用 table 与 overlay 中的 Arc<MemoryCard>，不克隆正文；统一 RRF+相似度尺度）
+        let has_query_embedding = query_embedding.is_some_and(|v| !v.is_empty());
+        let matched_routes = lib.matched_palace_routes(&query.query_text);
         let mut ranked: Vec<RankedRef> = Vec::with_capacity(cands.len());
         for &(id, lr, vr) in &cands {
             if lr.is_none() && vr.is_none_or(|(_, d)| d > 0.55) {
@@ -509,9 +396,26 @@ pub fn search_sidecar(
                 let card_ref: &MemoryCard = &entry_arc.0;
                 let st = stats_for_row(id, card_ref);
                 let text_part = lr.map_or(0.0, |(_, s, _)| s);
+                let lex_rank = lr.map(|(r, _, _)| r);
                 let vec_dist = vr.map(|(_, d)| d);
+                let vec_rank = vr.map(|(r, _)| r);
                 let trig_hit = lr.is_some_and(|(_, _, t)| t);
-                let fused = fused_score(text_part, vec_dist, trig_hit, card_ref, st, query.now_ms);
+                let route_hit = crate::retrieval::card_matches_palace_routes(
+                    &card_ref.palace_loci,
+                    &matched_routes,
+                );
+                let fused = crate::retrieval::pipeline_types::fused_score_with_ranks(
+                    text_part,
+                    lex_rank,
+                    vec_dist,
+                    vec_rank,
+                    has_query_embedding,
+                    trig_hit,
+                    route_hit,
+                    card_ref,
+                    st,
+                    query.now_ms,
+                );
                 let ts = card_ref.updated_at_ms;
                 ranked.push(RankedRef {
                     fused,
@@ -529,11 +433,36 @@ pub fn search_sidecar(
                 let Some(oc) = overlay_active.get((id & !OVERLAY_TAG) as usize) else {
                     continue;
                 };
-                let st = deltas.get(&oc.card.card_id).copied().unwrap_or_default();
+                // Overlay 活跃卡若在旧代际侧车存在，先继承其 stats.bin 基线再叠加 delta，避免丢历史统计。
+                let base_stat = snap
+                    .row_for_uri(&oc.card.uri)
+                    .map(|row| snap.stats_row(row));
+                let st = merge_card_stats(
+                    base_stat,
+                    deltas.get(&oc.card.card_id).copied().unwrap_or_default(),
+                    oc.card.updated_at_ms,
+                );
                 let text_part = lr.map_or(0.0, |(_, s, _)| s);
+                let lex_rank = lr.map(|(r, _, _)| r);
                 let vec_dist = vr.map(|(_, d)| d);
+                let vec_rank = vr.map(|(r, _)| r);
                 let trig_hit = lr.is_some_and(|(_, _, t)| t);
-                let fused = fused_score(text_part, vec_dist, trig_hit, &oc.card, st, query.now_ms);
+                let route_hit = crate::retrieval::card_matches_palace_routes(
+                    &oc.card.palace_loci,
+                    &matched_routes,
+                );
+                let fused = crate::retrieval::pipeline_types::fused_score_with_ranks(
+                    text_part,
+                    lex_rank,
+                    vec_dist,
+                    vec_rank,
+                    has_query_embedding,
+                    trig_hit,
+                    route_hit,
+                    &oc.card,
+                    st,
+                    query.now_ms,
+                );
                 ranked.push(RankedRef {
                     fused,
                     id,
@@ -558,7 +487,7 @@ pub fn search_sidecar(
         };
         sort_ranked(&mut ranked);
 
-        // 5. CSR 1~2 跳图谱 BFS 扩散（1 跳优先，最多补 8 个未入池目标）
+        // 5. CSR 1~2 跳图谱 BFS 扩散（1 跳优先，最多补 8 个未入池目标，赋予有效协同分）
         let mut known_ids: Vec<u32> = ranked.iter().map(|r| r.id).collect();
         let mut spread: Vec<RankedRef> = Vec::new();
         let mut frontier: std::collections::VecDeque<(u32, f32, usize)> =
@@ -573,7 +502,11 @@ pub fn search_sidecar(
             if hop > 2 || spread.len() >= 8 {
                 continue;
             }
-            for edge in snap.edges_of(seed_row) {
+            for edge in snap
+                .edges_of(seed_row)
+                .iter()
+                .chain(snap.in_edges_of(seed_row).iter())
+            {
                 if spread.len() >= 8 {
                     break;
                 }
@@ -592,10 +525,12 @@ pub fn search_sidecar(
                     && let Some((card_ref, _)) = table.find_by_uri(snap.uri_of(edge.target))
                 {
                     let st = stats_for_row(edge.target, card_ref);
-                    let bonus = seed_score * 0.15 * (f32::from(edge.weight_q8) / 255.0);
-                    let base_f = fused_score(0.0, None, false, card_ref, st, query.now_ms);
+                    let hop_mult = if hop == 1 { 0.72 } else { 0.50 };
+                    let spread_score =
+                        (seed_score * hop_mult * (f32::from(edge.weight_q8) / 255.0))
+                            .clamp(0.0, 0.99);
                     spread.push(RankedRef {
-                        fused: base_f + bonus,
+                        fused: spread_score,
                         id: edge.target,
                         ts: card_ref.updated_at_ms,
                         card: card_ref,

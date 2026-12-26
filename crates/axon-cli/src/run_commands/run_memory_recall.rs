@@ -11,8 +11,7 @@ use axon_crypto::sha256_tagged_ref;
 use axon_memory::{
     MEMORY_GLOBAL_NAMESPACE_REF, MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_GENERATED,
     MemoryCardRecord, MemoryHub, MemoryHybridHit, MemoryHybridScope, MemoryRetrievalMode,
-    MemoryTurnContext, MemoryTurnHit, PreparedMemoryQuery, hybrid_query_memory_with_embedding,
-    memory_query_embedding_with_images, recalled_usage_events, record_read_usage_async,
+    MemoryTurnContext, MemoryTurnHit, recalled_usage_events, record_read_usage_async,
 };
 use axon_session::{WorkspaceSnapshot, WorkspaceSnapshotFieldState};
 use serde::Serialize;
@@ -135,60 +134,42 @@ pub(super) fn prepare_memory_recall_for_run(
         .collect::<Vec<_>>();
     let embed_timeout =
         std::time::Duration::from_millis(1_500).min(provider_stream_idle_timeout(command.timeout));
-    let query_embedding =
-        memory_query_embedding_with_images(config, prompt, &image_refs, embed_timeout);
+    let local_tz_min = chrono::Local::now().offset().local_minus_utc() / 60;
+    let time_range = axon_memory::parse_temporal_hint(prompt, recall_now_ms as i64, local_tz_min)
+        .map(|r| (r.start_ms, r.end_ms));
+    let mut scopes = Vec::with_capacity(2);
+    if disclosure != axon_domain::DisclosurePolicy::Workspace {
+        scopes.push(MemoryHybridScope {
+            user_ref: None,
+            namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
+        });
+    }
+    if disclosure != axon_domain::DisclosurePolicy::Global {
+        let workspace_ns = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
+            axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()
+        } else {
+            scope.namespace.clone()
+        };
+        scopes.push(MemoryHybridScope {
+            user_ref: None,
+            namespace_ref: workspace_ns,
+        });
+    }
+    let (merged_hits, embedding_status, reason) = orchestrator.search_scopes_with_budget(
+        config,
+        prompt,
+        &image_refs,
+        MEMORY_HIT_LIMIT,
+        recall_now_ms,
+        embed_timeout,
+        &scopes,
+        None,
+        time_range,
+        None,
+    );
     if let Some(performance) = performance {
         performance.record(TurnPerformanceStage::MemoryEmbeddingReady);
     }
-    // Personal（兼容别名 MEMORY_GLOBAL_NAMESPACE_REF）与当前 Workspace 分路查询，复用单次 query_embedding。
-    let global_query = if disclosure == axon_domain::DisclosurePolicy::Workspace {
-        PreparedMemoryQuery {
-            hits: Vec::new(),
-            embedding_status: query_embedding.status,
-            reason: query_embedding.reason.clone(),
-        }
-    } else {
-        hybrid_query_memory_with_embedding(
-            &orchestrator,
-            prompt,
-            &query_embedding,
-            MEMORY_HIT_LIMIT,
-            recall_now_ms,
-            Some(MemoryHybridScope {
-                user_ref: None,
-                namespace_ref: MEMORY_GLOBAL_NAMESPACE_REF.to_owned(),
-            }),
-            None,
-        )
-    };
-    let workspace_ns = if scope.namespace == MEMORY_GLOBAL_NAMESPACE_REF {
-        axon_memory::AXON_HOME_MEMORY_NAMESPACE.to_owned()
-    } else {
-        scope.namespace.clone()
-    };
-    let workspace_query = if disclosure == axon_domain::DisclosurePolicy::Global {
-        PreparedMemoryQuery {
-            hits: Vec::new(),
-            embedding_status: query_embedding.status,
-            reason: query_embedding.reason.clone(),
-        }
-    } else {
-        hybrid_query_memory_with_embedding(
-            &orchestrator,
-            prompt,
-            &query_embedding,
-            MEMORY_HIT_LIMIT,
-            recall_now_ms,
-            Some(MemoryHybridScope {
-                user_ref: None,
-                namespace_ref: workspace_ns,
-            }),
-            None,
-        )
-    };
-    let embedding_status = global_query.embedding_status;
-    let reason = global_query.reason.or(workspace_query.reason);
-    let merged_hits = merge_scoped_hits(global_query.hits, workspace_query.hits);
     let (hits, budget) =
         super::run_memory_recall_budget::pack_recall_hits(merged_hits, AUTO_RECALL_MAX_TOKENS);
     let scoped_records = hits
@@ -318,6 +299,7 @@ fn recall_event(
     }
 }
 
+#[cfg(test)]
 fn merge_scoped_hits(
     global_hits: Vec<MemoryHybridHit>,
     workspace_hits: Vec<MemoryHybridHit>,

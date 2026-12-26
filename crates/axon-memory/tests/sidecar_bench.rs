@@ -52,6 +52,7 @@ fn run_bench(n: usize) {
         kinds: None,
         time_range: None,
         max_tokens: Some(1_800),
+        modality: None,
     };
     for _ in 0..100 {
         let _ = lib.search(&query, Some(&qv), &vec_store);

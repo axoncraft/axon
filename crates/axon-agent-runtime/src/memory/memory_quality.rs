@@ -66,6 +66,20 @@ pub struct MemoryQualityEvaluationReport {
     pub runtime: MemoryRuntimeQualityReport,
     /// 是否仍保持 ref-only。
     pub ref_only: bool,
+    /// 争议/待复核卡片数（非锚点且有效置信度低于 0.4）。
+    pub disputed_records: usize,
+    /// 争议/待复核卡片占比（basis points）。
+    pub disputed_basis_points: u16,
+    /// 高曝光未引用卡片数（unreferenced_streak >= 10）。
+    pub high_exposure_unreferenced_records: usize,
+    /// 高曝光未引用卡片占比（basis points）。
+    pub unreferenced_exposure_basis_points: u16,
+    /// 存在负向置信度偏移的卡片数。
+    pub negative_confidence_offset_records: usize,
+    /// 已编目非文本模态卡片数。
+    pub media_cataloged_records: usize,
+    /// 携带图谱边的卡片数。
+    pub graph_linked_records: usize,
     /// 是否通过质量门禁。
     pub quality_gate_passed: bool,
     /// 报告原因。
@@ -246,6 +260,23 @@ impl MemoryQualityEvaluationRuntime {
         let duplicate_active_residual_basis_points =
             rate_basis_points(duplicate_active_residual_records, records.len());
         let runtime = MemoryRuntimeQualityStore::open(&input.orchestrator.config())?.report()?;
+        let disputed_records = records.iter().filter(|r| r.disputed).count();
+        let disputed_basis_points = rate_basis_points(disputed_records, records.len());
+        let high_exposure_unreferenced_records = records
+            .iter()
+            .filter(|r| r.unreferenced_streak >= 10)
+            .count();
+        let unreferenced_exposure_basis_points =
+            rate_basis_points(high_exposure_unreferenced_records, records.len());
+        let negative_confidence_offset_records = records
+            .iter()
+            .filter(|r| r.confidence_offset_bp < 0)
+            .count();
+        let media_cataloged_records = records
+            .iter()
+            .filter(|r| !r.modality.is_empty() && r.modality != "text")
+            .count();
+        let graph_linked_records = records.iter().filter(|r| r.graph_edge_count > 0).count();
         let quality_gate_passed = ref_only
             && pollution_basis_points == MEMORY_QUALITY_MAX_POLLUTION_BASIS_POINTS
             && stale_fact_basis_points == MEMORY_QUALITY_MAX_STALE_FACT_BASIS_POINTS
@@ -265,6 +296,13 @@ impl MemoryQualityEvaluationRuntime {
             duplicate_active_residual_basis_points,
             runtime,
             ref_only,
+            disputed_records,
+            disputed_basis_points,
+            high_exposure_unreferenced_records,
+            unreferenced_exposure_basis_points,
+            negative_confidence_offset_records,
+            media_cataloged_records,
+            graph_linked_records,
             quality_gate_passed,
             reason: if quality_gate_passed {
                 MEMORY_QUALITY_REASON_PASSED
@@ -576,6 +614,7 @@ pub fn search_golden_hits(hub: &MemoryHub, query: &str, limit: usize) -> Vec<Mem
                     kinds: None,
                     time_range: None,
                     max_tokens: None,
+                    modality: None,
                 },
                 None,
                 hub.vector_store(),

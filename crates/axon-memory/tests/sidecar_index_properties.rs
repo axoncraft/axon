@@ -39,6 +39,8 @@ fn draft(kind: MemoryKind, summary: String, tags: Vec<String>, anchor: bool) -> 
         importance_bp: 8_500,
         source_session: Some("prop-test".to_owned()),
         palace_anchor: anchor,
+        palace_loci: Vec::new(),
+        modality: None,
         depends_on: Vec::new(),
         derived_from: Vec::new(),
         caused_by: Vec::new(),
@@ -221,6 +223,7 @@ fn write_and_forget_immediate_visibility_with_sidecar() {
                 kinds: None,
                 time_range: None,
                 max_tokens: None,
+                modality: None,
             },
             None,
             &vs,
@@ -242,6 +245,7 @@ fn write_and_forget_immediate_visibility_with_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,
@@ -264,6 +268,7 @@ fn write_and_forget_immediate_visibility_with_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,
@@ -432,6 +437,7 @@ fn sidecar_5000_cards_1000_queries_invariants_and_self_heal() {
             kinds: kinds_filter,
             time_range,
             max_tokens,
+            modality: None,
         };
         let hits = lib.search(&q, None, &vec_store);
         assert_clean_and_budget(&hits, &q, &forbidden);
@@ -464,6 +470,7 @@ fn sidecar_5000_cards_1000_queries_invariants_and_self_heal() {
                 kinds: None,
                 time_range: None,
                 max_tokens: None,
+                modality: None,
             },
             None,
             &vec_store
@@ -485,6 +492,7 @@ fn sidecar_5000_cards_1000_queries_invariants_and_self_heal() {
         kinds: None,
         time_range: None,
         max_tokens: None,
+        modality: None,
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let after_wipe = loop {
@@ -548,6 +556,7 @@ fn external_edit_with_unchanged_updated_at_invalidates_overlay_and_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,
@@ -573,6 +582,7 @@ fn external_edit_with_unchanged_updated_at_invalidates_overlay_and_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,
@@ -591,6 +601,7 @@ fn external_edit_with_unchanged_updated_at_invalidates_overlay_and_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,
@@ -618,6 +629,7 @@ fn external_edit_with_unchanged_updated_at_invalidates_overlay_and_sidecar() {
             kinds: None,
             time_range: None,
             max_tokens: None,
+            modality: None,
         },
         None,
         &vs,

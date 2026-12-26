@@ -118,13 +118,17 @@ impl MemoryRuntimeQualityStore {
             .append(true)
             .open(&self.path)
             .map_err(|e| AxonError::memory_persistence(format!("打开质量观测日志失败: {e}")))?;
+        let _file_lock = crate::storage::fs_atomic::FileWriteLock::acquire(
+            self.path.parent().unwrap_or_else(|| Path::new(".")),
+            "quality-log",
+        )?;
         let line = serde_json::to_string(observation)
             .map_err(|e| AxonError::memory_persistence(format!("序列化质量观测失败: {e}")))?;
         writeln!(file, "{line}")
             .map_err(|e| AxonError::memory_persistence(format!("追加质量观测失败: {e}")))?;
         drop(file);
-        if let Ok(text) = std::fs::read_to_string(&self.path)
-            && text.lines().count() > COMPACT_LINE_THRESHOLD
+        if std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+            > (COMPACT_LINE_THRESHOLD as u64) * 192
         {
             let map = self.read_map()?;
             let mut body = String::new();

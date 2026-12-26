@@ -18,7 +18,9 @@ pub fn tokenize_text(text: &str) -> Vec<String> {
             if let Some(prev) = prev_cjk {
                 tokens.push(format!("{prev}{ch}"));
             }
-            tokens.push(ch.to_string());
+            if !is_cjk_stopword(ch) {
+                tokens.push(ch.to_string());
+            }
             prev_cjk = Some(ch);
         } else {
             flush_ascii(&mut ascii, &mut tokens);
@@ -75,6 +77,54 @@ fn flush_ascii(buf: &mut String, out: &mut Vec<String>) {
 #[must_use]
 pub fn unique_tokens(text: &str) -> HashSet<String> {
     tokenize_text(text).into_iter().collect()
+}
+
+/// 判断字符是否属于 CJK 高频功能停用单字（仍参与 bigram，但不作为独立 unigram 计分）。
+#[must_use]
+pub const fn is_cjk_stopword(ch: char) -> bool {
+    matches!(
+        ch,
+        '的' | '了'
+            | '在'
+            | '是'
+            | '我'
+            | '有'
+            | '和'
+            | '与'
+            | '中'
+            | '时'
+            | '将'
+            | '把'
+            | '被'
+            | '对'
+            | '这'
+            | '那'
+            | '一'
+            | '个'
+            | '为'
+            | '以'
+            | '到'
+            | '从'
+            | '就'
+            | '也'
+            | '都'
+            | '而'
+            | '及'
+            | '或'
+            | '但'
+            | '并'
+            | '很'
+            | '更'
+            | '最'
+            | '要'
+            | '会'
+            | '可'
+            | '能'
+            | '吗'
+            | '呢'
+            | '吧'
+            | '啊'
+    )
 }
 
 /// 判断字符是否属于 CJK 统一表意文字区间。

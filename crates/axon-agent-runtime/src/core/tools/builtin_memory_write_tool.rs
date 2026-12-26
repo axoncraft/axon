@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_write tool 名称。
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
-/// memory_write tool schema version；新增 `anti_pattern` 字段后升到 9。
-pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 9;
+/// memory_write tool schema version；新增图谱边与 `revise_in_place` 字段后升到 10。
+pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 10;
 /// memory_write tool ID。
 pub const MEMORY_WRITE_TOOL_ID: ToolId = ToolId(19);
 /// memory_write 记忆类型字段。
@@ -27,6 +27,16 @@ pub const MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD: &str = "anti_pattern";
 pub const MEMORY_WRITE_TOOL_TAGS_FIELD: &str = "tags";
 /// 可选补充正文（L2 全文细节）。
 pub const MEMORY_WRITE_TOOL_BODY_FIELD: &str = "body";
+/// 是否原地修订目标卡片（布尔）。
+pub const MEMORY_WRITE_TOOL_REVISE_IN_PLACE_FIELD: &str = "revise_in_place";
+/// 是否作为 Palace 强锚点（布尔）。
+pub const MEMORY_WRITE_TOOL_PALACE_ANCHOR_FIELD: &str = "palace_anchor";
+/// 依赖的卡片 URI 列表。
+pub const MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD: &str = "depends_on";
+/// 因果来源卡片 URI 列表。
+pub const MEMORY_WRITE_TOOL_CAUSED_BY_FIELD: &str = "caused_by";
+/// 派生来源卡片 URI 列表。
+pub const MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD: &str = "derived_from";
 /// memory_write 支持的通用记忆类型。
 pub const MEMORY_WRITE_TOOL_KINDS: &[&str] = &[
     "profile",
@@ -97,6 +107,31 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
                 MEMORY_WRITE_TOOL_BODY_FIELD,
                 ToolSchemaFieldKind::String,
                 "可选补充正文：写入卡片正文供 memory_read 读取全文，不会直接塞进 memory_search 摘要。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_REVISE_IN_PLACE_FIELD,
+                ToolSchemaFieldKind::Boolean,
+                "可选布尔值：true 表示原地修订 supersedes_memory_ids 中的第一条卡片（保持同一 memory_id）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_PALACE_ANCHOR_FIELD,
+                ToolSchemaFieldKind::Boolean,
+                "可选布尔值：true 表示设为 Palace 强锚点（低衰减、Token 背包保底）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选依赖的卡片 URI 列表（mem://...），用于 CSR 图谱扩散。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_CAUSED_BY_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选因果来源卡片 URI 列表（mem://...）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选派生来源卡片 URI 列表（mem://...）。",
             ),
         ],
     );

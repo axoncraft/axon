@@ -247,7 +247,7 @@ pub(super) fn apply_reflection_report(
             },
             draft.title.clone(),
             draft.trigger_cue.clone(),
-            None,
+            draft.anti_pattern.clone(),
             draft.tags.clone(),
             None,
             false,
@@ -266,7 +266,12 @@ pub(super) fn apply_reflection_report(
             Ok(_) => {
                 outcome.skipped = outcome.skipped.saturating_add(1);
             }
-            // 写入报错是真实故障：计入失败，本轮不记 done，让重试有机会补上。
+            // 确定性闸门拦截（近似重复、反模式冲突、敏感信息、参数校验）不计入 failed，避免阻断自治反馈与无效重试。
+            Err(error) if is_deterministic_write_rejection(&error) => {
+                axon_logger::debug(&format!("反思记忆被确定性闸门跳过（{kind}）: {error}"));
+                outcome.skipped = outcome.skipped.saturating_add(1);
+            }
+            // 写入报错是真实存储故障：计入失败，本轮不记 done，让重试有机会补上。
             Err(error) => {
                 axon_logger::warning(&format!("反思记忆写入失败（{kind}）: {error}"));
                 outcome.failed = outcome.failed.saturating_add(1);
@@ -274,6 +279,17 @@ pub(super) fn apply_reflection_report(
         }
     }
     outcome
+}
+
+fn is_deterministic_write_rejection(error: &str) -> bool {
+    error.contains("similarityBp=")
+        || error.contains("antiPatternBp=")
+        || error.contains("SecretRejected")
+        || error.contains("检测到敏感")
+        || error.contains("近似重复")
+        || error.contains("反模式冲突")
+        || error.contains("tool_invalid_arguments")
+        || error.contains("InvalidArguments")
 }
 
 /// 候选类型到 `memory_write` 的 kind 字面量；风格候选不经记忆线。

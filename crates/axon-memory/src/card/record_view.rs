@@ -61,12 +61,12 @@ pub const fn is_personal_kind(kind: MemoryKind) -> bool {
     matches!(kind, MemoryKind::Profile | MemoryKind::Preference)
 }
 
-/// 高频访问统计（存于 `stats-wal.jsonl` / `stats.bin`，不频繁改写 `.md`）。
+/// 高频访问统计（存于 `telemetry/stats-wal.jsonl` 与 `stats.bin`，不频繁改写 `.md`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CardLiveStats {
-    /// 最近一次活跃时间。
+    /// 最近一次有效活跃时间（仅引用/正反馈刷新，曝光不刷新）。
     pub last_active_ms: u64,
-    /// 累计召回/注入次数。
+    /// 累计召回/曝光次数。
     pub recall_count: u32,
     /// 正向采纳成功样本数。
     pub success_count: u32,
@@ -74,6 +74,12 @@ pub struct CardLiveStats {
     pub fail_count: u32,
     /// 被引用次数。
     pub cited_count: u32,
+    /// 自治反馈置信度偏移（basis points）。
+    pub confidence_offset_bp: i16,
+    /// 自治反馈重要度偏移（basis points）。
+    pub importance_offset_bp: i16,
+    /// 连续曝光未被引用次数。
+    pub unreferenced_streak: u16,
 }
 
 /// 兼容 runtime/CLI/HTTP 消费的卡片视图记录。
@@ -147,6 +153,18 @@ pub struct MemoryCardRecord {
     pub origin_code: &'static str,
     /// 是否 Palace 强锚点卡。
     pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表。
+    pub palace_loci: Vec<String>,
+    /// 卡片主模态（`text` / `image` / `audio` / `video` / `document`）。
+    pub modality: String,
+    /// 是否处于争议/待复核态（非锚点且有效置信度低于 0.4）。
+    pub disputed: bool,
+    /// 连续曝光未被引用计数。
+    pub unreferenced_streak: u16,
+    /// 自治反馈置信度偏移（basis points）。
+    pub confidence_offset_bp: i16,
+    /// 图谱出边数（depends_on + derived_from + caused_by）。
+    pub graph_edge_count: u16,
 }
 
 impl Default for MemoryCardRecord {
@@ -237,6 +255,12 @@ impl MemoryCardRecord {
             scope: if is_personal { "personal" } else { "workspace" },
             origin_code: memory_origin_code(origin),
             palace_anchor: false,
+            palace_loci: Vec::new(),
+            modality: "text".to_owned(),
+            disputed: false,
+            unreferenced_streak: 0,
+            confidence_offset_bp: 0,
+            graph_edge_count: 0,
         }
     }
 
@@ -269,12 +293,18 @@ impl MemoryCard {
         let effective_last_active = self.updated_at_ms.max(stats.last_active_ms);
         let half_life_days =
             crate::aging::effective_strength_days(self.kind, stats.success_count, stats.fail_count);
+        let effective_confidence_bp = (i32::from(self.confidence_bp)
+            + i32::from(stats.confidence_offset_bp))
+        .clamp(1_000, 10_000) as u16;
+        let effective_importance_bp = (i32::from(self.importance_bp)
+            + i32::from(stats.importance_offset_bp))
+        .clamp(1_000, 10_000) as u16;
         let aging = crate::aging::CardAgingView {
             kind: self.kind,
             updated_at_ms: self.updated_at_ms,
             last_active_at_ms: effective_last_active,
-            confidence_bp: self.confidence_bp,
-            importance_bp: self.importance_bp,
+            confidence_bp: effective_confidence_bp,
+            importance_bp: effective_importance_bp,
             archived: self.archived,
             palace_anchor: self.palace_anchor,
             success_count: stats.success_count,
@@ -326,8 +356,8 @@ impl MemoryCard {
             updated_at_ms: self.updated_at_ms,
             last_active_at_ms: effective_last_active,
             ttl_expires_at_ms: None,
-            confidence_basis_points: self.confidence_bp,
-            importance_basis_points: self.importance_bp,
+            confidence_basis_points: effective_confidence_bp,
+            importance_basis_points: effective_importance_bp,
             success_count: stats.success_count,
             fail_count: stats.fail_count,
             archived_at_ms,
@@ -348,6 +378,19 @@ impl MemoryCard {
             superseded_by_id: superseded_by.map(|card| card.card_id),
             superseded_by_uri: superseded_by.map(|card| card.uri.clone()),
             palace_anchor: self.palace_anchor,
+            palace_loci: self.palace_loci.clone(),
+            modality: if self.modality.trim().is_empty() {
+                "text".to_owned()
+            } else {
+                self.modality.clone()
+            },
+            disputed: !self.palace_anchor && effective_confidence_bp < 4_000,
+            unreferenced_streak: stats.unreferenced_streak,
+            confidence_offset_bp: stats.confidence_offset_bp,
+            graph_edge_count: (self.depends_on.len()
+                + self.derived_from.len()
+                + self.caused_by.len())
+            .min(usize::from(u16::MAX)) as u16,
             superseded: is_superseded,
             half_life_days,
             decayed_score_basis_points: decayed_bp,

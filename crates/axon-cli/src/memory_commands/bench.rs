@@ -1,9 +1,8 @@
-//! `axon memory bench`：在临时目录内构造合成记忆库并测算混合检索延迟分布（P50/P95/P99/max）。
+//! `axon memory bench`：在临时目录内并行直写合成 `.md` 卡片并测算全量扫描、压实、冷启动与检索延迟分布。
 
 use std::time::Instant;
 
-use axon_domain::MemoryKind;
-use axon_memory::{CardWriteDraft, MemoryHub, MemoryHybridQuery, MemoryHybridScope};
+use axon_memory::{MemoryHub, MemoryHybridQuery, MemoryHybridScope};
 use clap::Args;
 use serde_json::json;
 
@@ -60,54 +59,120 @@ pub(super) fn run_memory_bench(format: OutputFormat, command: &MemoryBenchComman
     }
 }
 
+fn write_synthetic_cards_parallel(
+    cards_dir: &std::path::Path,
+    cards: usize,
+    ts: u64,
+) -> Result<(), String> {
+    std::fs::create_dir_all(cards_dir).map_err(|e| format!("创建基准卡片目录失败: {e}"))?;
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(cards.max(1));
+    let chunk = cards.div_ceil(threads);
+    std::thread::scope(|s| -> Result<(), String> {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let start = tid * chunk;
+            let end = (start + chunk).min(cards);
+            if start >= end {
+                continue;
+            }
+            handles.push(s.spawn(move || -> Result<(), String> {
+                for i in start..end {
+                    let card_id = 10_000_u64 + i as u64;
+                    let anchor = i % 50 == 0;
+                    let tag = format!("tag{}", i % 16);
+                    let ts_i = ts + i as u64;
+                    let raw = format!(
+                        "---\ncard_id: \"{card_id}\"\nuri: \"mem://p/bench-{i}\"\ntitle: \"bench-{i}\"\nsummary: \"bench card {i} prefers concise rust diagnostics\"\ntrigger_cue: \"trigger {i}\"\nanti_pattern: \"\"\nkind: preference\ntags: [\"{tag}\"]\narchived: false\npalace_anchor: {anchor}\ndepends_on: []\nderived_from: []\ncaused_by: []\nconfidence_bp: 8500\nimportance_bp: 8000\nsupersedes: []\nsuperseded_by: \"\"\nnamespace_ref: \"personal:bench\"\nworkspace_root: \"\"\nuser_ref: \"bench\"\nsource_origin: \"agent_user_context\"\nsource_session: \"\"\ncreated_at_ms: {ts_i}\nupdated_at_ms: {ts_i}\n---\n\n<!-- embedding-status: disabled -->\n\n## 证据\n\nbench evidence {i}\n"
+                    );
+                    let path = cards_dir.join(format!("bench-{i}.md"));
+                    std::fs::write(&path, raw)
+                        .map_err(|e| format!("写入基准卡片 {i} 失败: {e}"))?;
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join().map_err(|_| "基准写入线程异常退出".to_owned())??;
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn run_bench_in_dir(
     root: &std::path::Path,
     cards: usize,
     dim: usize,
     queries: usize,
 ) -> Result<serde_json::Value, String> {
-    let hub = MemoryHub::for_axon_root(root.to_path_buf(), true, dim);
-    let scope = MemoryHybridScope {
-        user_ref: Some("bench".to_owned()),
-        namespace_ref: "personal:bench".to_owned(),
-    };
     let ts = now_ms();
+    let cards_dir = root.join("memory").join("cards").join("preference");
+    write_synthetic_cards_parallel(&cards_dir, cards, ts)?;
+
+    let scan_start = Instant::now();
+    let hub = MemoryHub::for_axon_root(root.to_path_buf(), true, dim);
+    let lib = hub
+        .personal_library()
+        .map_err(|e| format!("打开个人库失败: {e}"))?;
+    let scan_ms = scan_start.elapsed().as_millis() as u64;
+    let loaded_cards = lib.snapshot().cards_by_path.len();
+    if loaded_cards != cards {
+        return Err(format!(
+            "基准加载卡片数不一致: loaded={loaded_cards} expected={cards}"
+        ));
+    }
+
     for i in 0..cards {
-        let draft = CardWriteDraft {
-            kind: MemoryKind::Preference,
-            summary: format!("bench card {i} prefers concise rust diagnostics"),
-            evidence: format!("bench evidence {i}"),
-            title: Some(format!("bench-{i}")),
-            trigger_cue: Some(format!("trigger {i}")),
-            anti_pattern: None,
-            tags: vec![format!("tag{}", i % 16)],
-            body: None,
-            supersedes_ids: Vec::new(),
-            confidence_bp: 8_500,
-            importance_bp: 8_000,
-            source_session: None,
-            palace_anchor: i % 50 == 0,
-            depends_on: Vec::new(),
-            derived_from: Vec::new(),
-            caused_by: Vec::new(),
-        };
-        let outcome = hub
-            .write_card_for_scope(
-                MemoryKind::Preference,
-                &scope,
-                draft,
-                ts + i as u64,
-                None,
-                None,
-            )
-            .map_err(|e| format!("写入基准卡片失败: {e}"))?;
         let vec = pseudo_vector(i + 1, dim);
-        hub.vector_store().put(&outcome.card.uri, vec);
+        hub.vector_store().put(&format!("mem://p/bench-{i}"), vec);
     }
 
     let compact_start = Instant::now();
     let compacted = hub.compact_all_libraries_force();
     let compact_ms = compact_start.elapsed().as_millis() as u64;
+
+    let sq8_bytes = std::fs::read_to_string(lib.library_root.join(".index").join("CURRENT"))
+        .ok()
+        .and_then(|cur| {
+            let gen_name = cur.split_whitespace().next()?.to_owned();
+            std::fs::metadata(
+                lib.library_root
+                    .join(".index")
+                    .join(gen_name)
+                    .join("vectors_sq8.bin"),
+            )
+            .ok()
+            .map(|m| m.len())
+        })
+        .unwrap_or(0);
+
+    let t0 = Instant::now();
+    let _snap = axon_memory::retrieval::sidecar_snapshot::IndexSnapshot::open_from_current(
+        &lib.library_root,
+    );
+    let cold_open_us = t0.elapsed().as_micros() as u64;
+
+    let scope = MemoryHybridScope {
+        user_ref: Some("bench".to_owned()),
+        namespace_ref: "personal:bench".to_owned(),
+    };
+    let first_qv = pseudo_vector(9_999, dim);
+    let first_query = MemoryHybridQuery {
+        query_text: "concise rust tag0".to_owned(),
+        query_embedding: None,
+        scope: Some(scope.clone()),
+        kinds: None,
+        time_range: None,
+        limit: 8,
+        max_tokens: Some(800),
+        modality: None,
+        now_ms: ts + cards as u64,
+    };
+    let fq_start = Instant::now();
+    let _ = lib.search(&first_query, Some(&first_qv), hub.vector_store());
+    let first_query_us = fq_start.elapsed().as_micros() as u64;
 
     let mut samples_us = Vec::with_capacity(queries);
     for q in 0..queries {
@@ -120,13 +185,11 @@ pub(crate) fn run_bench_in_dir(
             time_range: None,
             limit: 8,
             max_tokens: Some(800),
+            modality: None,
             now_ms: ts + cards as u64,
         };
         let start = Instant::now();
-        let _hits = hub
-            .personal_library()
-            .map_err(|e| format!("打开个人库失败: {e}"))?
-            .search(&query, Some(&qv), hub.vector_store());
+        let _hits = lib.search(&query, Some(&qv), hub.vector_store());
         samples_us.push(start.elapsed().as_micros() as u64);
     }
     samples_us.sort_unstable();
@@ -144,8 +207,12 @@ pub(crate) fn run_bench_in_dir(
         "cards": cards,
         "dim": dim,
         "queries": queries,
+        "scanMs": scan_ms,
         "compactedLibraries": compacted,
         "compactMs": compact_ms,
+        "coldOpenUs": cold_open_us,
+        "firstQueryUs": first_query_us,
+        "sq8Bytes": sq8_bytes,
         "p50Us": pct(0.50),
         "p95Us": pct(0.95),
         "p99Us": pct(0.99),

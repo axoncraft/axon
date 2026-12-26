@@ -32,6 +32,8 @@ pub struct MemoryHybridQuery {
     pub time_range: Option<(i64, i64)>,
     /// 可选 Token 预算（传入时启用贪心背包装箱 + Palace 强锚点保底）。
     pub max_tokens: Option<usize>,
+    /// 可选模态过滤（`text` / `image` / `audio` / `video` / `document`）。
+    pub modality: Option<String>,
 }
 
 /// 检索作用域过滤。

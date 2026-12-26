@@ -49,6 +49,21 @@ pub struct MemoryWriteCommand {
     /// 设为 Palace 强锚点卡片。
     #[arg(long)]
     pub palace_anchor: bool,
+    /// 依赖卡片 URI 列表（逗号分隔）。
+    #[arg(long)]
+    pub depends_on: Option<String>,
+    /// 因果来源卡片 URI 列表（逗号分隔）。
+    #[arg(long)]
+    pub caused_by: Option<String>,
+    /// 派生来源卡片 URI 列表（逗号分隔）。
+    #[arg(long)]
+    pub derived_from: Option<String>,
+    /// 附带本地多模态媒体文件（复制进 `media/YYYY-MM/` 并写入正文引用）。
+    #[arg(long)]
+    pub media: Option<PathBuf>,
+    /// 记忆宫殿巡检路线锚点列表（逗号分隔，如 `route:code-review#step2`）。
+    #[arg(long)]
+    pub palace_loci: Option<String>,
 }
 
 pub(super) fn run_memory_write(
@@ -119,6 +134,72 @@ pub(super) fn run_memory_write(
         })
         .unwrap_or_default();
     let allow_anti_pattern_override = !supersedes_ids.is_empty();
+    let parse_csv = |opt: &Option<String>| -> Vec<String> {
+        opt.as_deref()
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let depends_on = parse_csv(&command.depends_on);
+    let caused_by = parse_csv(&command.caused_by);
+    let derived_from = parse_csv(&command.derived_from);
+    let palace_loci = parse_csv(&command.palace_loci);
+    let now = now_ms();
+    let mut body = command.body.clone();
+    let mut media_rel: Option<String> = None;
+    let mut modality: Option<String> = None;
+    if let Some(media_src) = command.media.as_deref() {
+        let target_lib = if is_personal {
+            context.orchestrator.personal_library()
+        } else {
+            let ws_path = command
+                .workspace_path
+                .as_deref()
+                .unwrap_or(&context.orchestrator.axon_root);
+            context
+                .orchestrator
+                .workspace_library_for_cwd(ws_path)
+                .map(|(lib, _)| lib)
+        };
+        let lib = match target_lib {
+            Ok(lib) => lib,
+            Err(error) => return cli_error(format!("解析媒体目标库失败: {error}")),
+        };
+        let ext = media_src
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("bin");
+        let catalog_note = std::fs::read(media_src).ok().map(|bytes| {
+            let info = axon_memory::storage::media_store::catalog_media_bytes(&bytes, ext);
+            modality = Some(info.modality.to_owned());
+            info.summary_line
+        });
+        match axon_memory::storage::media_store::ingest_media_file(
+            &lib.library_root,
+            media_src,
+            now,
+        ) {
+            Ok(rel) => {
+                let md_ref = match catalog_note {
+                    Some(note) => format!("<!-- media-catalog: {note} -->\n![media](../../{rel})"),
+                    None => format!("![media](../../{rel})"),
+                };
+                body = Some(match body {
+                    Some(existing) if !existing.trim().is_empty() => {
+                        format!("{existing}\n\n{md_ref}")
+                    }
+                    _ => md_ref,
+                });
+                media_rel = Some(rel);
+            }
+            Err(error) => return cli_error(format!("写入媒体文件失败: {error}")),
+        }
+    }
     let draft = axon_memory::CardWriteDraft {
         kind,
         summary: command.summary.trim().to_owned(),
@@ -127,15 +208,17 @@ pub(super) fn run_memory_write(
         trigger_cue: command.trigger_cue.clone(),
         anti_pattern: command.anti_pattern.clone(),
         tags,
-        body: command.body.clone(),
+        body,
         supersedes_ids,
         confidence_bp: 8_500,
         importance_bp: 8_000,
         source_session: None,
         palace_anchor: command.palace_anchor,
-        depends_on: Vec::new(),
-        derived_from: Vec::new(),
-        caused_by: Vec::new(),
+        palace_loci,
+        modality,
+        depends_on,
+        derived_from,
+        caused_by,
     };
     let cwd = command.workspace_path.as_deref();
     let scope = MemoryHybridScope {
@@ -180,6 +263,8 @@ pub(super) fn run_memory_write(
                 "antiPattern": outcome.card.anti_pattern,
                 "supersededIds": outcome.superseded_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
                 "embeddingStatus": outcome.embedding_status.as_str(),
+                "mediaPath": media_rel,
+                "modality": outcome.card.modality,
             }),
         ),
         Err(error) => cli_error(error.to_string()),

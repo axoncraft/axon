@@ -111,6 +111,15 @@ impl LibraryRuntime {
             if card.archived || snap.is_superseded(card) {
                 return false;
             }
+            if let Some(m) = query
+                .modality
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !card.modality.eq_ignore_ascii_case(m)
+            {
+                return false;
+            }
             if let Some(sc) = query.scope.as_ref() {
                 let ns = sc.namespace_ref.trim();
                 if ns == crate::scope::MEMORY_GLOBAL_NAMESPACE_REF {
@@ -314,6 +323,7 @@ impl LibraryRuntime {
                         kinds: None,
                         time_range: None,
                         max_tokens: None,
+                        modality: None,
                     },
                     None,
                     crate::shared_vector_store(),

@@ -56,6 +56,9 @@ pub struct MemorySearchCommand {
     /// 可选图片：https URL、data:image base64 或本地图片路径。
     #[arg(long = "image", value_name = "URL_OR_PATH")]
     pub images: Vec<String>,
+    /// 可选主模态过滤（text / image / audio / video / document）。
+    #[arg(long)]
+    pub modality: Option<String>,
 }
 
 pub(super) fn run_memory_stats(format: OutputFormat, context: &MemoryCliContext) -> CliRunResult {
@@ -208,17 +211,19 @@ pub(super) fn run_memory_search(
         .iter()
         .filter_map(|raw| crate::memory_image_ref::memory_image_ref(raw).ok())
         .collect();
-    let (hits, embedding_status, embedding_reason) = context.orchestrator.search_scopes(
-        config,
-        &command.query,
-        &image_refs,
-        limit,
-        now_ms(),
-        std::time::Duration::from_millis(1_500),
-        &scopes,
-        kinds,
-        None,
-    );
+    let (hits, embedding_status, embedding_reason) =
+        context.orchestrator.search_scopes_with_modality(
+            config,
+            &command.query,
+            &image_refs,
+            limit,
+            now_ms(),
+            std::time::Duration::from_millis(1_500),
+            &scopes,
+            kinds,
+            None,
+            command.modality.clone(),
+        );
     let items: Vec<Value> = hits
         .iter()
         .map(|hit| {
@@ -230,6 +235,10 @@ pub(super) fn run_memory_search(
                 "scoreBasisPoints": hit.score_basis_points,
                 "summary": hit.record.record.source_trace.as_ref().map(|t| t.summary.as_str()),
                 "title": hit.record.title,
+                "modality": hit.record.modality,
+                "disputed": hit.record.disputed,
+                "antiPattern": hit.record.anti_pattern,
+                "palaceLoci": hit.record.palace_loci,
             })
         })
         .collect();

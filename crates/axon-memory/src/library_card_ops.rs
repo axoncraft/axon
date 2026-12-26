@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use crate::card::codec::read_card_file;
 use crate::card::types::{CARD_BODY_MAX_CHARS, CardDiagnostic, CardWriteDraft, MemoryCard};
 use crate::library::CardTableSnapshot;
-use crate::storage::fs_atomic::is_visible_card_path;
 
 pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraft) {
     if let Some(title) = draft.title.as_deref() {
@@ -27,6 +26,22 @@ pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraf
         card.body = body.trim().chars().take(CARD_BODY_MAX_CHARS).collect();
     }
     card.palace_anchor = draft.palace_anchor;
+    card.palace_loci = draft
+        .palace_loci
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some(m) = draft
+        .modality
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card.modality = m.to_ascii_lowercase();
+    } else if card.modality.trim().is_empty() {
+        card.modality = "text".to_owned();
+    }
     card.depends_on = normalize_uri_list(&draft.depends_on);
     card.derived_from = normalize_uri_list(&draft.derived_from);
     card.caused_by = normalize_uri_list(&draft.caused_by);
@@ -227,44 +242,44 @@ pub(crate) fn axon_error_message(error: &AxonError) -> String {
     error.to_string()
 }
 
-pub(crate) fn scan_cards_into(
+pub(crate) fn scan_cards_from_paths(
     library_root: &Path,
+    mut paths: Vec<PathBuf>,
     snapshot: &mut CardTableSnapshot,
     diagnostics: &mut Vec<CardDiagnostic>,
 ) {
-    let mut stack = vec![library_root.join("cards")];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if is_visible_card_path(&path) {
-                match read_card_file(&path, library_root) {
-                    Ok((card, status)) => {
-                        if snapshot.id_to_path.contains_key(&card.card_id)
-                            || snapshot.uri_to_path.contains_key(&card.uri)
-                        {
-                            diagnostics.push(CardDiagnostic {
-                                relative_path: card.relative_path.clone(),
-                                message: "重复的 card_id 或 uri".to_owned(),
-                            });
-                            continue;
-                        }
-                        snapshot.insert_card_shared(path, card, status);
-                    }
-                    Err(error) => diagnostics.push(CardDiagnostic {
-                        relative_path: path
-                            .strip_prefix(library_root)
-                            .unwrap_or(&path)
-                            .to_string_lossy()
-                            .replace('\\', "/"),
-                        message: axon_error_message(&error),
-                    }),
+    use rayon::prelude::*;
+
+    paths.sort();
+    let parsed: Vec<_> = paths
+        .into_par_iter()
+        .map(|path| {
+            let res = read_card_file(&path, library_root);
+            (path, res)
+        })
+        .collect();
+    for (path, res) in parsed {
+        match res {
+            Ok((card, status)) => {
+                if snapshot.id_to_path.contains_key(&card.card_id)
+                    || snapshot.uri_to_path.contains_key(&card.uri)
+                {
+                    diagnostics.push(CardDiagnostic {
+                        relative_path: card.relative_path.clone(),
+                        message: "重复的 card_id 或 uri".to_owned(),
+                    });
+                    continue;
                 }
+                snapshot.insert_card_shared(path, card, status);
             }
+            Err(error) => diagnostics.push(CardDiagnostic {
+                relative_path: path
+                    .strip_prefix(library_root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                message: axon_error_message(&error),
+            }),
         }
     }
 }

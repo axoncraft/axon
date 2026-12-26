@@ -59,9 +59,28 @@ fn memory_recall_line(hit: &MemoryHybridHit) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let title_part = title.map_or_else(String::new, |value| format!(" title={value}"));
+    let cue_part = hit
+        .record
+        .trigger_cue
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or_else(String::new, |value| format!(" cue={value}"));
+    let anti_part = hit
+        .record
+        .anti_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or_else(String::new, |value| format!(" anti_pattern={value}"));
+    let disputed_part = if hit.record.disputed {
+        " disputed=true"
+    } else {
+        ""
+    };
 
     Some(format!(
-        "layer={} memory_id={} uri={} kind={} content_ref={}{title_part} summary={}",
+        "layer={} memory_id={} uri={} kind={} content_ref={}{title_part}{cue_part}{anti_part}{disputed_part} summary={}",
         memory_recall_layer_label(layer),
         hit.record.record.id.0,
         hit.record.uri,

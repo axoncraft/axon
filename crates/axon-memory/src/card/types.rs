@@ -48,6 +48,12 @@ pub struct CardFrontmatter {
     /// 是否作为 Palace 强锚点参与 Token 背包保底与低衰减。
     #[serde(default)]
     pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表（如 `route:code-review#step2`）。
+    #[serde(default)]
+    pub palace_loci: Vec<String>,
+    /// 卡片主模态：`text` / `image` / `audio` / `video` / `document`。
+    #[serde(default = "default_modality")]
+    pub modality: String,
     /// 声明依赖的卡片 URI（用于 CSR 1~2 跳图谱扩散，edge_type=0）。
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -153,6 +159,10 @@ fn default_origin_code() -> String {
     "agent_knowledge".to_owned()
 }
 
+fn default_modality() -> String {
+    "text".to_owned()
+}
+
 /// 卡片嵌入/向量计算状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardEmbeddingStatus {
@@ -211,6 +221,10 @@ pub struct MemoryCard {
     pub archived: bool,
     /// 是否 Palace 强锚点卡。
     pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表（如 `route:code-review#step2`）。
+    pub palace_loci: Vec<String>,
+    /// 卡片主模态：`text` / `image` / `audio` / `video` / `document`。
+    pub modality: String,
     /// 声明依赖的 URI（图谱正向扩散边，edge_type=0）。
     pub depends_on: Vec<String>,
     /// 派生来源 URI（edge_type=2）。
@@ -311,6 +325,10 @@ pub struct CardWriteDraft {
     pub source_session: Option<String>,
     /// 是否 Palace 强锚点卡。
     pub palace_anchor: bool,
+    /// 记忆宫殿巡检路线锚点列表。
+    pub palace_loci: Vec<String>,
+    /// 卡片主模态（None 表示 `"text"` 或按正文媒体路径推断）。
+    pub modality: Option<String>,
     /// 声明依赖的卡片 URI（图谱扩散，edge_type=0）。
     pub depends_on: Vec<String>,
     /// 派生来源卡片 URI（edge_type=2）。

@@ -16,6 +16,26 @@ fn similarity_tokens(title: &str, tags: &[String], summary: &str) -> HashSet<Str
     tokenize_text(&text).into_iter().collect()
 }
 
+/// 计算写入候选的预测编码惊奇度（basis points, 0..=10000）。
+#[must_use]
+pub fn compute_surprise_basis_points(
+    similar_bp: u16,
+    is_superseding: bool,
+    has_anti_pattern: bool,
+    has_anti_pattern_conflict: bool,
+) -> u16 {
+    let mut score = i32::from(10_000_u16.saturating_sub(similar_bp));
+    if is_superseding {
+        score += 3_000;
+    }
+    if has_anti_pattern_conflict {
+        score += 2_500;
+    } else if has_anti_pattern {
+        score += 1_500;
+    }
+    score.clamp(0, 10_000) as u16
+}
+
 /// 返回两组 token 集合的 Jaccard 相似度（basis points）；任一为空时为 0。
 #[must_use]
 pub(crate) fn token_jaccard_basis_points(left: &HashSet<String>, right: &HashSet<String>) -> u16 {
@@ -190,6 +210,8 @@ mod tests {
             importance_bp: 8_500,
             source_session: None,
             palace_anchor: false,
+            palace_loci: Vec::new(),
+            modality: None,
             depends_on: Vec::new(),
             derived_from: Vec::new(),
             caused_by: Vec::new(),

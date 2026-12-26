@@ -85,18 +85,41 @@ pub(super) fn cleanup_stale_generations(library_root: &Path, keep_gen_name: &str
     let Ok(entries) = fs::read_dir(&index_dir) else {
         return;
     };
+    let mut old_gens: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_stale_gen = name.starts_with("gen-") && name != keep_gen_name;
-        if (is_stale_gen || name.starts_with("staging-")) && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if name.starts_with("staging-") {
+            if now.duration_since(mtime).unwrap_or_default().as_secs() >= 60 {
+                let _ = fs::remove_dir_all(&path);
+            }
+            continue;
+        }
+        if name.starts_with("gen-") && name != keep_gen_name {
+            old_gens.push((mtime, path));
+        }
+    }
+    // 始终保留当前代际 + 最近 2 个旧代际，且仅清理超过 60s 的陈旧代际，防止跨进程打开竞态。
+    old_gens.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (mtime, path) in old_gens.into_iter().skip(2) {
+        if now.duration_since(mtime).unwrap_or_default().as_secs() >= 60 {
+            let _ = fs::remove_dir_all(&path);
         }
     }
 }
 
 fn current_wal_committed_offset(library_root: &Path) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
-    let path = library_root.join(".index").join("stats-wal.jsonl");
+    crate::storage::stats_wal_io::ensure_wal_migrated(library_root);
+    let path = crate::storage::stats_wal_io::wal_path_for(library_root);
     let Ok(mut f) = fs::File::open(&path) else {
         return 0;
     };
@@ -192,7 +215,7 @@ impl LibraryRuntime {
         if !index_dir.join("CURRENT").is_file() {
             return (0, 0);
         }
-        match crate::retrieval::sidecar_snapshot::IndexSnapshot::open_from_current(
+        match crate::retrieval::sidecar_snapshot::IndexSnapshot::open_from_current_verified(
             &self.library_root,
         ) {
             Ok(Some(_)) => (1, 0),

@@ -125,6 +125,36 @@ impl AgentMemoryWriteRuntime {
         body: Option<String>,
         revise_in_place: bool,
     ) -> Result<CanonicalWriteReport, String> {
+        self.trigger_with_options_ext(
+            input,
+            title,
+            trigger_cue,
+            anti_pattern,
+            tags,
+            body,
+            revise_in_place,
+            false,
+            &[],
+            &[],
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn trigger_with_options_ext(
+        &self,
+        input: AgentMemoryWriteInput<'_>,
+        title: Option<String>,
+        trigger_cue: Option<String>,
+        anti_pattern: Option<String>,
+        tags: Vec<String>,
+        body: Option<String>,
+        revise_in_place: bool,
+        palace_anchor: bool,
+        depends_on: &[String],
+        caused_by: &[String],
+        derived_from: &[String],
+    ) -> Result<CanonicalWriteReport, String> {
         let namespace = self.registry_namespace(input.config_path, input.cwd);
         if !matches!(input.kind, "profile" | "preference") && namespace.is_none() {
             return Err(
@@ -147,6 +177,12 @@ impl AgentMemoryWriteRuntime {
             body,
             revise_in_place,
             confidence_bp: (!input.is_root_agent).then_some(7_000),
+            palace_anchor,
+            palace_loci: &[],
+            modality: None,
+            depends_on,
+            caused_by,
+            derived_from,
         };
         MemoryToolDispatcher::new(MEMORY_WRITE_TIMEOUT)
             .write_canonical_in_cwd(

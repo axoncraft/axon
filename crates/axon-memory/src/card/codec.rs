@@ -21,17 +21,18 @@ pub fn parse_card_markdown(
             "卡片文件超过 512 KiB 上限：{relative_path}"
         )));
     }
-    let normalized = raw
-        .strip_prefix('\u{feff}')
-        .unwrap_or(raw)
-        .replace("\r\n", "\n");
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let normalized: std::borrow::Cow<'_, str> = if stripped.contains("\r\n") {
+        std::borrow::Cow::Owned(stripped.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(stripped)
+    };
     let mut lines = normalized.split('\n');
     if lines.next() != Some("---") {
         return Err(AxonError::memory_persistence(format!(
             "卡片缺少顶格 frontmatter 起始行 ---：{relative_path}"
         )));
     }
-    let mut fm_lines = Vec::new();
     let mut fm_bytes = 0usize;
     let mut rest_start_offset = 0usize;
     let mut offset = 4usize; // "---\n"
@@ -44,11 +45,10 @@ pub fn parse_card_markdown(
             )));
         }
         if line == "---" {
-            rest_start_offset = offset + 4;
+            rest_start_offset = (offset + 4).min(normalized.len());
             closed = true;
             break;
         }
-        fm_lines.push(line);
         offset += line.len() + 1;
     }
     if !closed {
@@ -56,8 +56,8 @@ pub fn parse_card_markdown(
             "卡片 frontmatter 未闭合：{relative_path}"
         )));
     }
-    let yaml_text = fm_lines.join("\n");
-    let fm: CardFrontmatter = serde_saphyr::from_str(&yaml_text).map_err(|error| {
+    let yaml_text = &normalized[4..offset];
+    let fm: CardFrontmatter = serde_saphyr::from_str(yaml_text).map_err(|error| {
         AxonError::memory_persistence(format!("frontmatter YAML 非法 ({relative_path}): {error}"))
     })?;
     let card_id = parse_positive_u64(&fm.card_id, "card_id")?;
@@ -101,6 +101,16 @@ pub fn parse_card_markdown(
             .collect(),
         archived: fm.archived,
         palace_anchor: fm.palace_anchor,
+        palace_loci: fm
+            .palace_loci
+            .into_iter()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        modality: {
+            let m = fm.modality.trim().to_ascii_lowercase();
+            if m.is_empty() { "text".to_owned() } else { m }
+        },
         depends_on: fm.depends_on,
         derived_from: fm.derived_from,
         caused_by: fm.caused_by,
@@ -288,6 +298,13 @@ pub fn serialize_card_markdown(
     push_list(&mut out, "tags", &card.tags);
     push_bool(&mut out, "archived", card.archived);
     push_bool(&mut out, "palace_anchor", card.palace_anchor);
+    if !card.palace_loci.is_empty() {
+        push_list(&mut out, "palace_loci", &card.palace_loci);
+    }
+    let modality = card.modality.trim();
+    if !modality.is_empty() && modality != "text" {
+        push_field(&mut out, "modality", modality);
+    }
     push_list(&mut out, "depends_on", &card.depends_on);
     push_list(&mut out, "derived_from", &card.derived_from);
     push_list(&mut out, "caused_by", &card.caused_by);
@@ -419,6 +436,8 @@ mod tests {
             tags: vec!["rust".to_owned(), "memory".to_owned()],
             archived: false,
             palace_anchor: true,
+            palace_loci: Vec::new(),
+            modality: "text".to_owned(),
             depends_on: vec!["mem://w/abc12345/dep-card".to_owned()],
             derived_from: vec!["mem://w/abc12345/src-card".to_owned()],
             caused_by: vec!["mem://w/abc12345/cause-card".to_owned()],

@@ -111,22 +111,33 @@ fn run_feedback(
         let fail_delta = i32::try_from(after.fail_count)
             .unwrap_or(i32::MAX)
             .saturating_sub(i32::try_from(before.fail_count).unwrap_or(i32::MAX));
+        let confidence_delta_bp =
+            i32::from(after.confidence_basis_points) - i32::from(before.confidence_basis_points);
+        let importance_delta_bp =
+            i32::from(after.importance_basis_points) - i32::from(before.importance_basis_points);
         if success_delta != 0
             || fail_delta != 0
+            || confidence_delta_bp != 0
+            || importance_delta_bp != 0
             || after.last_active_at_ms > before.last_active_at_ms
         {
             global_stats()
-                .apply_feedback_delta(
+                .apply_feedback_delta_with_scores(
                     &lib.library_root,
                     card_id,
                     success_delta,
                     fail_delta,
+                    confidence_delta_bp,
+                    importance_delta_bp,
                     current_ms,
                 )
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
         let forgotten = output.forgotten_memory_ids.contains(&card_id);
-        if forgotten || (before.archived_at_ms.is_none() && after.archived_at_ms.is_some()) {
+        if forgotten {
+            lib.forget_card(card_id, current_ms)
+                .map_err(|_| GovernanceSkip::Persist)?;
+        } else if before.archived_at_ms.is_none() && after.archived_at_ms.is_some() {
             lib.set_archived(card_id, true, current_ms)
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
