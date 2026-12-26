@@ -96,7 +96,6 @@ impl LibraryRuntime {
     }
 
     /// 结合词面 Jaccard 与可选语义向量余弦相似度查找最相似活跃卡（取两者高分）。
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn find_similar_card_semantic(
         &self,

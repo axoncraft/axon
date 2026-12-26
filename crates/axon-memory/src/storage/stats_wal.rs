@@ -435,7 +435,6 @@ impl StatsWal {
     }
 
     /// 完整自治反馈落账（同时持久化 success/fail 与 confidence/importance 偏移）。
-    #[allow(clippy::too_many_arguments)]
     pub fn apply_feedback_delta_with_scores(
         &self,
         library_root: &Path,

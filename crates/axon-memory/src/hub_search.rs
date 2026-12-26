@@ -15,7 +15,9 @@ use crate::hub::{
 };
 use crate::library::LibraryRuntime;
 use crate::library_query::{LibrarySummary, TimelineFilter};
-use crate::retrieval::{MemoryHybridHit, MemoryHybridQuery, MemoryHybridScope};
+use crate::retrieval::{
+    MemoryHybridHit, MemoryHybridQuery, MemoryHybridScope, MemorySearchFilters,
+};
 use crate::scope::{MEMORY_GLOBAL_NAMESPACE_REF, personal_memory_namespace};
 
 impl MemoryHub {
@@ -47,7 +49,6 @@ impl MemoryHub {
     }
 
     /// 带模态过滤的多作用域检索（供 CLI `--modality` 使用）。
-    #[allow(clippy::too_many_arguments)]
     pub fn search_scopes_with_modality(
         &self,
         config: &AxonConfig,
@@ -69,15 +70,16 @@ impl MemoryHub {
             now_ms,
             embedding_timeout,
             scopes,
-            kinds,
-            time_range,
-            None,
-            modality,
+            MemorySearchFilters {
+                kinds,
+                time_range,
+                max_tokens: None,
+                modality,
+            },
         )
     }
 
     /// 带类型、模态与 Token 预算的多作用域检索。
-    #[allow(clippy::too_many_arguments)]
     pub fn search_scopes_with_filters(
         &self,
         config: &AxonConfig,
@@ -87,10 +89,7 @@ impl MemoryHub {
         now_ms: u64,
         embedding_timeout: Duration,
         scopes: &[MemoryHybridScope],
-        kinds: Option<Vec<MemoryKind>>,
-        time_range: Option<(i64, i64)>,
-        max_tokens: Option<usize>,
-        modality: Option<String>,
+        filters: MemorySearchFilters,
     ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
         self.search_scopes_inner(
             config,
@@ -100,10 +99,7 @@ impl MemoryHub {
             now_ms,
             embedding_timeout,
             scopes,
-            kinds,
-            time_range,
-            max_tokens,
-            modality,
+            filters,
         )
     }
 
@@ -129,14 +125,15 @@ impl MemoryHub {
             now_ms,
             embedding_timeout,
             scopes,
-            kinds,
-            time_range,
-            max_tokens,
-            None,
+            MemorySearchFilters {
+                kinds,
+                time_range,
+                max_tokens,
+                modality: None,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn search_scopes_inner(
         &self,
         config: &AxonConfig,
@@ -146,10 +143,7 @@ impl MemoryHub {
         now_ms: u64,
         embedding_timeout: Duration,
         scopes: &[MemoryHybridScope],
-        kinds: Option<Vec<MemoryKind>>,
-        time_range: Option<(i64, i64)>,
-        max_tokens: Option<usize>,
-        modality: Option<String>,
+        filters: MemorySearchFilters,
     ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
         let embedding_report =
             memory_query_embedding_with_images(config, prompt, image_urls, embedding_timeout);
@@ -157,7 +151,7 @@ impl MemoryHub {
         let mut merged: HashMap<u64, MemoryHybridHit> = HashMap::new();
 
         let target_libs = self.libraries_for_search_scopes(scopes);
-        let per_lib_limit = if max_tokens.is_some() {
+        let per_lib_limit = if filters.max_tokens.is_some() {
             limit.saturating_mul(4).clamp(64, 512)
         } else {
             limit.max(16) * 2
@@ -180,11 +174,11 @@ impl MemoryHub {
                         limit: per_lib_limit,
                         now_ms,
                         scope: Some(sc.clone()),
-                        kinds: kinds.clone(),
-                        time_range,
+                        kinds: filters.kinds.clone(),
+                        time_range: filters.time_range,
                         // 跨库合并后统一执行一次 Token 背包装箱，避免单库阶段提前误裁高分跨库候选。
                         max_tokens: None,
-                        modality: modality.clone(),
+                        modality: filters.modality.clone(),
                     },
                     query_embedding,
                     &self.vectors,
@@ -214,7 +208,7 @@ impl MemoryHub {
                 .cmp(&a.score_basis_points)
                 .then_with(|| b.record.updated_at_ms.cmp(&a.record.updated_at_ms))
         });
-        if let Some(budget) = max_tokens {
+        if let Some(budget) = filters.max_tokens {
             hits = crate::retrieval::pack_scored_hits_by_token_budget(hits, budget);
             hits.truncate(limit);
         } else {

@@ -7,7 +7,7 @@ use axon_config::AxonConfig;
 use axon_domain::MemoryKind;
 
 use crate::hub::MemoryHub;
-use crate::retrieval::MemoryHybridScope;
+use crate::retrieval::{MemoryHybridScope, MemorySearchFilters};
 use crate::scope::MEMORY_GLOBAL_NAMESPACE_REF;
 
 /// 生成单作用域查询的 JSON 摘要（供旧工具/脚本接口使用）。
@@ -68,7 +68,6 @@ pub fn memory_query_summary_for_scopes(
 }
 
 /// 跨多个作用域执行合并检索，支持可选 `kinds`、`modality` 与 `max_tokens` 过滤。
-#[allow(clippy::too_many_arguments)]
 pub fn memory_query_summary_for_scopes_filtered(
     config_path: &Path,
     config: &AxonConfig,
@@ -97,10 +96,12 @@ pub fn memory_query_summary_for_scopes_filtered(
         now_ms,
         timeout,
         scopes,
-        kinds,
-        time_range,
-        max_tokens.filter(|budget| *budget >= 64),
-        modality,
+        MemorySearchFilters {
+            kinds,
+            time_range,
+            max_tokens: max_tokens.filter(|budget| *budget >= 64),
+            modality,
+        },
     );
     let mut hits = Vec::with_capacity(hits_vec.len());
     for hit in &hits_vec {

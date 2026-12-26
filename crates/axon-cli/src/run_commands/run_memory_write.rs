@@ -56,6 +56,25 @@ pub(crate) struct AgentMemoryWriteInput<'a> {
     pub(crate) is_root_agent: bool,
 }
 
+/// 写入扩展字段（CLI builtin.memory_write 与反思链路共用的可选写入参数）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MemoryWriteExtras<'a> {
+    pub(crate) title: Option<String>,
+    pub(crate) trigger_cue: Option<String>,
+    pub(crate) anti_pattern: Option<String>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) body: Option<String>,
+    pub(crate) revise_in_place: bool,
+    pub(crate) palace_anchor: bool,
+    pub(crate) palace_loci: &'a [String],
+    pub(crate) modality: Option<String>,
+    pub(crate) depends_on: &'a [String],
+    pub(crate) caused_by: &'a [String],
+    pub(crate) derived_from: &'a [String],
+    pub(crate) context_uris: &'a [String],
+    pub(crate) auto_reinforce_on_duplicate: bool,
+}
+
 /// 将 CLI tool loop 绑定到 canonical Memory dispatcher。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentMemoryWriteRuntime {
@@ -130,39 +149,26 @@ impl AgentMemoryWriteRuntime {
         body: Option<String>,
         revise_in_place: bool,
     ) -> Result<CanonicalWriteReport, String> {
-        self.trigger_with_options_ext(
+        self.trigger_with_full_extras(
             input,
-            title,
-            trigger_cue,
-            anti_pattern,
-            tags,
-            body,
-            revise_in_place,
-            false,
-            &[],
-            &[],
-            &[],
+            MemoryWriteExtras {
+                title,
+                trigger_cue,
+                anti_pattern,
+                tags,
+                body,
+                revise_in_place,
+                ..MemoryWriteExtras::default()
+            },
         )
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn trigger_with_options_ext(
+    pub(crate) fn trigger_with_full_extras(
         &self,
         input: AgentMemoryWriteInput<'_>,
-        title: Option<String>,
-        trigger_cue: Option<String>,
-        anti_pattern: Option<String>,
-        tags: Vec<String>,
-        body: Option<String>,
-        revise_in_place: bool,
-        palace_anchor: bool,
-        depends_on: &[String],
-        caused_by: &[String],
-        derived_from: &[String],
+        extras: MemoryWriteExtras<'_>,
     ) -> Result<CanonicalWriteReport, String> {
-        self.trigger_with_full_extras(
-            input,
+        let MemoryWriteExtras {
             title,
             trigger_cue,
             anti_pattern,
@@ -170,35 +176,14 @@ impl AgentMemoryWriteRuntime {
             body,
             revise_in_place,
             palace_anchor,
-            &[],
-            None,
+            palace_loci,
+            modality,
             depends_on,
             caused_by,
             derived_from,
-            &[],
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn trigger_with_full_extras(
-        &self,
-        input: AgentMemoryWriteInput<'_>,
-        title: Option<String>,
-        trigger_cue: Option<String>,
-        anti_pattern: Option<String>,
-        tags: Vec<String>,
-        body: Option<String>,
-        revise_in_place: bool,
-        palace_anchor: bool,
-        palace_loci: &[String],
-        modality: Option<String>,
-        depends_on: &[String],
-        caused_by: &[String],
-        derived_from: &[String],
-        context_uris: &[String],
-        auto_reinforce_on_duplicate: bool,
-    ) -> Result<CanonicalWriteReport, String> {
+            context_uris,
+            auto_reinforce_on_duplicate,
+        } = extras;
         let namespace = self.registry_namespace(input.config_path, input.cwd);
         if !matches!(input.kind, "profile" | "preference") && namespace.is_none() {
             return Err(

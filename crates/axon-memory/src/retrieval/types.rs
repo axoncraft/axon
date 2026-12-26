@@ -36,6 +36,19 @@ pub struct MemoryHybridQuery {
     pub modality: Option<String>,
 }
 
+/// 跨作用域合并检索的可选过滤与预算条件。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MemorySearchFilters {
+    /// 记忆类型过滤。
+    pub kinds: Option<Vec<MemoryKind>>,
+    /// 更新时间闭区间毫秒 `[start, end]`。
+    pub time_range: Option<(i64, i64)>,
+    /// 可选 Token 预算（传入时启用贪心背包装箱 + Palace 强锚点保底）。
+    pub max_tokens: Option<usize>,
+    /// 可选模态过滤（`text` / `image` / `audio` / `video` / `document`）。
+    pub modality: Option<String>,
+}
+
 /// 检索作用域过滤。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryHybridScope {

@@ -330,7 +330,6 @@ fn build_write_report(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn make_draft(
     kind: MemoryKind,
     summary: &str,

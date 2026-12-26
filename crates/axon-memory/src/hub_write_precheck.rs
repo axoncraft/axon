@@ -33,7 +33,6 @@ impl MemoryHub {
     }
 
     /// 写入前按词面 + 可选语义向量查找同 namespace、同 kind 的最相似活跃卡。
-    #[allow(clippy::too_many_arguments)]
     pub fn find_similar_card_semantic(
         self: &Arc<Self>,
         kind: MemoryKind,
@@ -115,7 +114,6 @@ impl MemoryHub {
     }
 
     /// 写入前查找同 namespace、同 kind 活跃卡的极性逻辑矛盾（禁止 vs 必须）。
-    #[allow(clippy::too_many_arguments)]
     pub fn find_polarity_contradiction(
         self: &Arc<Self>,
         kind: MemoryKind,

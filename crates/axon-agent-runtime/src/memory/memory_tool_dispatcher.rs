@@ -140,7 +140,6 @@ impl MemoryToolDispatcher {
     }
 
     /// 多作用域合并查询（一次 query embedding 跨 Personal 与 Workspace 共享）。
-    #[allow(clippy::too_many_arguments)]
     pub fn search_scopes_combined(
         &self,
         config_path: &Path,
@@ -167,7 +166,6 @@ impl MemoryToolDispatcher {
     }
 
     /// 多作用域合并查询，支持可选 `kinds`、`modality` 与 `max_tokens` 过滤。
-    #[allow(clippy::too_many_arguments)]
     pub fn search_scopes_combined_with_filters(
         &self,
         config_path: &Path,

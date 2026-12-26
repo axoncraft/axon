@@ -15,7 +15,7 @@ use axon_agent_runtime::{
 };
 use axon_domain::MemoryKind;
 
-use crate::run_commands::{AgentMemorySearchInput, AgentMemoryWriteInput};
+use crate::run_commands::{AgentMemorySearchInput, AgentMemoryWriteInput, MemoryWriteExtras};
 
 use super::orchestrator_memory_write_telemetry::{
     MemoryWriteObservation, classify_write_error, parse_similarity_bp, record_write_observation,
@@ -462,20 +462,22 @@ pub(super) fn execute_memory_write(
             now_ms: now_ms(),
             is_root_agent: context.current_agent_path.is_root(),
         },
-        title,
-        trigger_cue,
-        anti_pattern,
-        tags,
-        body,
-        revise_in_place,
-        palace_anchor,
-        &palace_loci,
-        modality,
-        &depends_on,
-        &caused_by,
-        &derived_from,
-        &context_uris,
-        false,
+        MemoryWriteExtras {
+            title,
+            trigger_cue,
+            anti_pattern,
+            tags,
+            body,
+            revise_in_place,
+            palace_anchor,
+            palace_loci: &palace_loci,
+            modality,
+            depends_on: &depends_on,
+            caused_by: &caused_by,
+            derived_from: &derived_from,
+            context_uris: &context_uris,
+            auto_reinforce_on_duplicate: false,
+        },
     ) {
         Ok(report) => {
             let memory_id = report.memory_id.map(|id| id.0.to_string());

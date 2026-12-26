@@ -75,7 +75,6 @@ where
 }
 
 /// 执行 1-2 跳质量感知双向图谱扩散（含 Overlay 未压实新卡种子与边类型权重分化）。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn spread_graph_candidates<'a, FL, FV, FS>(
     ranked: &mut Vec<RankedRef<'a>>,
     snap: &IndexSnapshot,

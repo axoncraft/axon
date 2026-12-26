@@ -109,7 +109,7 @@ pub use retrieval::{
     MEMORY_HYBRID_CANDIDATE_MULTIPLIER, MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS,
     MEMORY_HYBRID_TEXT_WEIGHT_BASIS_POINTS, MEMORY_HYBRID_VECTOR_WEIGHT_BASIS_POINTS,
     MatchedPalaceRoute, MemoryHybridExplain, MemoryHybridHit, MemoryHybridQuery, MemoryHybridScope,
-    card_matches_palace_routes, match_palace_routes,
+    MemorySearchFilters, card_matches_palace_routes, match_palace_routes,
 };
 pub use scope::{
     AXON_HOME_MEMORY_NAMESPACE, MEMORY_GLOBAL_NAMESPACE_REF, MEMORY_PERSONAL_NAMESPACE_PREFIX,

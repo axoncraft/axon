@@ -14,7 +14,7 @@ use crate::stable_ids::stable_numeric_id;
 use super::{
     RunRequest,
     run_execution::now_ms,
-    run_memory_write::{AgentMemoryWriteInput, AgentMemoryWriteRuntime},
+    run_memory_write::{AgentMemoryWriteInput, AgentMemoryWriteRuntime, MemoryWriteExtras},
     run_self_iteration_subagent::session_id,
     run_subagent_executor::RunSubagentExecutionOutput,
 };
@@ -250,20 +250,22 @@ pub(super) fn apply_reflection_report(
                 // 身份落库，profile/preference 会在作用域解析处被直接拒绝，永远写不进个人记忆。
                 is_root_agent: request.current_agent_path.is_root(),
             },
-            draft.title.clone(),
-            draft.trigger_cue.clone(),
-            draft.anti_pattern.clone(),
-            draft.tags.clone(),
-            None,
-            false,
-            draft.palace_anchor,
-            &draft.palace_loci,
-            None,
-            &draft.depends_on,
-            &draft.caused_by,
-            &draft.derived_from,
-            &context_uris,
-            true,
+            MemoryWriteExtras {
+                title: draft.title.clone(),
+                trigger_cue: draft.trigger_cue.clone(),
+                anti_pattern: draft.anti_pattern.clone(),
+                tags: draft.tags.clone(),
+                body: None,
+                revise_in_place: false,
+                palace_anchor: draft.palace_anchor,
+                palace_loci: &draft.palace_loci,
+                modality: None,
+                depends_on: &draft.depends_on,
+                caused_by: &draft.caused_by,
+                derived_from: &draft.derived_from,
+                context_uris: &context_uris,
+                auto_reinforce_on_duplicate: true,
+            },
         );
         match written {
             Ok(report) if report.record.is_some() => {

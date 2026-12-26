@@ -307,7 +307,6 @@ impl IndexSnapshot {
     }
 
     /// 在 `inverted.bin` 零拷贝 postings 上累计 BM25 分数（位字掩码过滤，quickselect 选出前 `top_k` 后写入 `out`，冷启动零预解码）。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn score_bm25_topk(
         &self,
         terms: &[String],

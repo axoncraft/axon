@@ -371,5 +371,7 @@ impl CliRuntimePendingReport {
     }
 }
 
-pub(crate) use run_memory_write::{AgentMemoryWriteInput, AgentMemoryWriteRuntime};
+pub(crate) use run_memory_write::{
+    AgentMemoryWriteInput, AgentMemoryWriteRuntime, MemoryWriteExtras,
+};
 pub(crate) use run_turn_metrics::{publish_turn_metrics, register_process_host};

@@ -96,7 +96,6 @@ pub(crate) fn bm25_norm(tf: f32, doc_len: f32, avg_doc_len: f32) -> f32 {
 }
 
 /// 带排名、精确命中与宫殿路线标识的统一 RRF + 校准相似度融合打分。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fused_score_with_ranks(
     text_part: f32,
     lex_rank: Option<usize>,
