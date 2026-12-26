@@ -198,7 +198,8 @@ pub fn search_sidecar(
         }
     }
     let mut df_base = vec![0_usize; query_tokens.len()];
-    let mut base_lex: Vec<(u32, f32, bool)> = Vec::with_capacity(candidate_limit);
+    let mut base_lex: Vec<(u32, f32, bool, u16, f32)> = Vec::with_capacity(candidate_limit);
+    let mut query_idf_total = 0.0_f32;
     let all_rows_active = base_len == snap.record_count();
     let qv_opt = query_embedding.filter(|v| !v.is_empty());
     let mut base_vec: Vec<(u32, f32)> = Vec::new();
@@ -219,6 +220,7 @@ pub fn search_sidecar(
                     total_docs,
                     avg_doc_len,
                     candidate_limit,
+                    &mut query_idf_total,
                     &mut base_lex,
                 );
             },
@@ -240,6 +242,7 @@ pub fn search_sidecar(
             total_docs,
             avg_doc_len,
             candidate_limit,
+            &mut query_idf_total,
             &mut base_lex,
         );
         if let Some(qv) = qv_opt
@@ -254,10 +257,12 @@ pub fn search_sidecar(
             }
         }
     }
-    let mut overlay_lex: Vec<(u32, f32, bool)> = Vec::new();
+    let mut overlay_lex: Vec<(u32, f32, bool, u16, f32)> = Vec::new();
     for (oi, oc) in overlay_active.iter().enumerate() {
         let mut score = 0.0_f32;
         let mut trig = false;
+        let mut info_hits = 0_u16;
+        let mut matched_idf = 0.0_f32;
         for (ti, token) in query_tokens.iter().enumerate() {
             let ttf = oc.token_tf.get(token.as_str()).copied().unwrap_or(0.0);
             let trtf = oc.trig_tf.get(token.as_str()).copied().unwrap_or(0.0);
@@ -266,16 +271,20 @@ pub fn search_sidecar(
             }
             if ttf > 0.0 {
                 let df = (df_base[ti] + df_overlay[ti]).max(1) as f32;
-                let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
+                let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.0);
                 score += idf * bm25_norm(ttf, oc.doc_len, avg_doc_len);
+                if token.chars().count() >= 2 {
+                    info_hits = info_hits.saturating_add(1);
+                    matched_idf += idf;
+                }
             }
         }
         if score > 0.0 {
-            overlay_lex.push((OVERLAY_TAG | oi as u32, score, trig));
+            overlay_lex.push((OVERLAY_TAG | oi as u32, score, trig, info_hits, matched_idf));
         }
     }
     overlay_lex.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut lex_top: Vec<(u32, (usize, f32, bool))> = Vec::with_capacity(candidate_limit);
+    let mut lex_top: Vec<(u32, LexRank)> = Vec::with_capacity(candidate_limit);
     let (mut bi, mut oi) = (0_usize, 0_usize);
     while lex_top.len() < candidate_limit && (bi < base_lex.len() || oi < overlay_lex.len()) {
         let take_base = if bi >= base_lex.len() {
@@ -289,13 +298,13 @@ pub fn search_sidecar(
         };
         let rank = lex_top.len() + 1;
         if take_base {
-            let (id, score, trig) = base_lex[bi];
+            let (id, score, trig, ih, mi) = base_lex[bi];
             bi += 1;
-            lex_top.push((id, (rank, score, trig)));
+            lex_top.push((id, (rank, score, trig, ih, mi)));
         } else {
-            let (id, score, trig) = overlay_lex[oi];
+            let (id, score, trig, ih, mi) = overlay_lex[oi];
             oi += 1;
-            lex_top.push((id, (rank, score, trig)));
+            lex_top.push((id, (rank, score, trig, ih, mi)));
         }
     }
     lex_top.sort_unstable_by_key(|(id, _)| *id);
@@ -368,23 +377,27 @@ pub fn search_sidecar(
 
     let watermark = snap.wal_offset();
     global_stats().with_live_deltas(&lib.library_root, watermark, |deltas| {
-        let stats_for_row = |row: u32, card: &MemoryCard| -> CardLiveStats {
+        let stats_for_card = |row_opt: Option<u32>, card: &MemoryCard| -> CardLiveStats {
             merge_card_stats(
-                Some(snap.stats_row(row)),
+                row_opt.map(|row| snap.stats_row(row)),
                 deltas.get(&card.card_id).copied().unwrap_or_default(),
                 card.updated_at_ms,
             )
         };
 
-        // 4. 融合打分（借用 table 与 overlay 中的 Arc<MemoryCard>，不克隆正文；统一 RRF+相似度尺度）
+        // 4. 融合打分（借用 table 与 overlay 中的 Arc<MemoryCard>，不克隆正文；统一校准 RRF+噪声闸门）
         let has_query_embedding = query_embedding.is_some_and(|v| !v.is_empty());
+        let query_info_count = query_tokens
+            .iter()
+            .filter(|t| t.chars().count() >= 2)
+            .count();
         let matched_routes = lib.matched_palace_routes(&query.query_text);
         let mut ranked: Vec<RankedRef> = Vec::with_capacity(cands.len());
         for &(id, lr, vr) in &cands {
             if lr.is_none() && vr.is_none_or(|(_, d)| d > 0.55) {
                 continue;
             }
-            if (id & OVERLAY_TAG) == 0 {
+            let (card_ref, is_overlay, l1_tokens, is_anchor, row_opt) = if (id & OVERLAY_TAG) == 0 {
                 if (id as usize) >= snap.record_count() {
                     continue;
                 }
@@ -393,89 +406,114 @@ pub fn search_sidecar(
                 let Some(entry_arc) = table.by_uri.get(uri) else {
                     continue;
                 };
-                let card_ref: &MemoryCard = &entry_arc.0;
-                let st = stats_for_row(id, card_ref);
-                let text_part = lr.map_or(0.0, |(_, s, _)| s);
-                let lex_rank = lr.map(|(r, _, _)| r);
-                let vec_dist = vr.map(|(_, d)| d);
-                let vec_rank = vr.map(|(r, _)| r);
-                let trig_hit = lr.is_some_and(|(_, _, t)| t);
-                let route_hit = crate::retrieval::card_matches_palace_routes(
-                    &card_ref.palace_loci,
-                    &matched_routes,
-                );
-                let fused = crate::retrieval::pipeline_types::fused_score_with_ranks(
-                    text_part,
-                    lex_rank,
-                    vec_dist,
-                    vec_rank,
-                    has_query_embedding,
-                    trig_hit,
-                    route_hit,
-                    card_ref,
-                    st,
-                    query.now_ms,
-                );
-                let ts = card_ref.updated_at_ms;
-                ranked.push(RankedRef {
-                    fused,
-                    id,
-                    ts,
-                    card: card_ref,
-                    stat: st,
-                    is_overlay: false,
-                    l1_tokens: snap.l1_tokens_of_row(id),
-                    is_anchor: snap.hot_flags(id) & FLAG_PALACE_ANCHOR != 0,
-                    lr,
-                    vr,
-                });
+                (
+                    &entry_arc.0,
+                    false,
+                    snap.l1_tokens_of_row(id),
+                    snap.hot_flags(id) & FLAG_PALACE_ANCHOR != 0,
+                    Some(id),
+                )
             } else {
                 let Some(oc) = overlay_active.get((id & !OVERLAY_TAG) as usize) else {
                     continue;
                 };
-                // Overlay 活跃卡若在旧代际侧车存在，先继承其 stats.bin 基线再叠加 delta，避免丢历史统计。
-                let base_stat = snap
-                    .row_for_uri(&oc.card.uri)
-                    .map(|row| snap.stats_row(row));
-                let st = merge_card_stats(
-                    base_stat,
-                    deltas.get(&oc.card.card_id).copied().unwrap_or_default(),
-                    oc.card.updated_at_ms,
-                );
-                let text_part = lr.map_or(0.0, |(_, s, _)| s);
-                let lex_rank = lr.map(|(r, _, _)| r);
-                let vec_dist = vr.map(|(_, d)| d);
-                let vec_rank = vr.map(|(r, _)| r);
-                let trig_hit = lr.is_some_and(|(_, _, t)| t);
-                let route_hit = crate::retrieval::card_matches_palace_routes(
-                    &oc.card.palace_loci,
-                    &matched_routes,
-                );
-                let fused = crate::retrieval::pipeline_types::fused_score_with_ranks(
-                    text_part,
-                    lex_rank,
-                    vec_dist,
-                    vec_rank,
-                    has_query_embedding,
-                    trig_hit,
-                    route_hit,
-                    &oc.card,
-                    st,
-                    query.now_ms,
-                );
-                ranked.push(RankedRef {
-                    fused,
-                    id,
-                    ts: oc.card.updated_at_ms,
-                    card: &oc.card,
-                    stat: st,
-                    is_overlay: true,
-                    l1_tokens: oc.l1_tokens,
-                    is_anchor: oc.card.palace_anchor,
-                    lr,
-                    vr,
-                });
+                let old_row = snap.row_for_uri(&oc.card.uri);
+                (
+                    oc.card.as_ref(),
+                    true,
+                    oc.l1_tokens,
+                    oc.card.palace_anchor,
+                    old_row,
+                )
+            };
+            let st = stats_for_card(row_opt, card_ref);
+            let text_part = lr.map_or(0.0, |(_, s, _, _, _)| s);
+            let lex_rank = lr.map(|(r, _, _, _, _)| r);
+            let vec_dist = vr.map(|(_, d)| d);
+            let vec_rank = vr.map(|(r, _)| r);
+            let trig_hit = lr.is_some_and(|(_, _, t, _, _)| t);
+            let info_hits = lr.map_or(0, |(_, _, _, ih, _)| ih);
+            let matched_idf = lr.map_or(0.0, |(_, _, _, _, mi)| mi);
+            let route_hit = crate::retrieval::card_matches_palace_routes(
+                &card_ref.palace_loci,
+                &matched_routes,
+            );
+            let mut fused = crate::retrieval::pipeline_types::fused_score_with_ranks(
+                text_part,
+                lex_rank,
+                vec_dist,
+                vec_rank,
+                has_query_embedding,
+                trig_hit,
+                route_hit,
+                card_ref,
+                st,
+                query.now_ms,
+            );
+            let intent = crate::index::tokenize::detect_query_intent(&query.query_text);
+            let intent_mult = match intent {
+                crate::index::tokenize::QueryIntent::DebugFix
+                    if card_ref.kind == axon_domain::MemoryKind::Experience
+                        || !card_ref.anti_pattern.trim().is_empty() =>
+                {
+                    1.08
+                }
+                crate::index::tokenize::QueryIntent::Procedure
+                    if card_ref.kind == axon_domain::MemoryKind::Procedure =>
+                {
+                    1.08
+                }
+                crate::index::tokenize::QueryIntent::Preference
+                    if matches!(
+                        card_ref.kind,
+                        axon_domain::MemoryKind::Preference | axon_domain::MemoryKind::Profile
+                    ) =>
+                {
+                    1.08
+                }
+                _ => 1.0,
+            };
+            fused = (fused * intent_mult).min(1.0);
+            let full_query_match =
+                query_info_count > 0 && usize::from(info_hits) >= query_info_count;
+            if total_docs >= 16.0 && !is_anchor && !route_hit && !trig_hit && !full_query_match {
+                if fused < 0.16 {
+                    continue;
+                }
+                if !has_query_embedding && query_info_count >= 3 {
+                    if info_hits == 0 {
+                        continue;
+                    }
+                    if query_idf_total > 0.0
+                        && (matched_idf / query_idf_total) < 0.22
+                        && fused < 0.35
+                    {
+                        continue;
+                    }
+                }
             }
+            let up_disp = crate::retrieval::pipeline_graph::has_disputed_upstream(
+                card_ref,
+                table,
+                snap,
+                &stats_for_card,
+            );
+            if up_disp {
+                fused *= 0.82;
+            }
+            ranked.push(RankedRef {
+                fused,
+                id,
+                ts: card_ref.updated_at_ms,
+                card: card_ref,
+                stat: st,
+                is_overlay,
+                l1_tokens,
+                is_anchor,
+                upstream_disputed: up_disp,
+                lr,
+                vr,
+            });
         }
         let sort_ranked = |rows: &mut Vec<RankedRef>| {
             rows.sort_by(|a, b| {
@@ -487,67 +525,20 @@ pub fn search_sidecar(
         };
         sort_ranked(&mut ranked);
 
-        // 5. CSR 1~2 跳图谱 BFS 扩散（1 跳优先，最多补 8 个未入池目标，赋予有效协同分）
-        let mut known_ids: Vec<u32> = ranked.iter().map(|r| r.id).collect();
-        let mut spread: Vec<RankedRef> = Vec::new();
-        let mut frontier: std::collections::VecDeque<(u32, f32, usize)> =
-            std::collections::VecDeque::new();
-        for r in ranked.iter().take(5) {
-            if !r.is_overlay {
-                frontier.push_back((r.id, r.fused, 1));
-            }
-        }
-        let mut visited_rows: Vec<u32> = frontier.iter().map(|(r, _, _)| *r).collect();
-        while let Some((seed_row, seed_score, hop)) = frontier.pop_front() {
-            if hop > 2 || spread.len() >= 8 {
-                continue;
-            }
-            for edge in snap
-                .edges_of(seed_row)
-                .iter()
-                .chain(snap.in_edges_of(seed_row).iter())
-            {
-                if spread.len() >= 8 {
-                    break;
-                }
-                if visited_rows.contains(&edge.target) {
-                    continue;
-                }
-                let word = mask_words
-                    .get((edge.target >> 6) as usize)
-                    .copied()
-                    .unwrap_or(0);
-                if edge.edge_type == 1 || (word & (1_u64 << (edge.target & 63))) == 0 {
-                    continue;
-                }
-                visited_rows.push(edge.target);
-                if !known_ids.contains(&edge.target)
-                    && let Some((card_ref, _)) = table.find_by_uri(snap.uri_of(edge.target))
-                {
-                    let st = stats_for_row(edge.target, card_ref);
-                    let hop_mult = if hop == 1 { 0.72 } else { 0.50 };
-                    let spread_score =
-                        (seed_score * hop_mult * (f32::from(edge.weight_q8) / 255.0))
-                            .clamp(0.0, 0.99);
-                    spread.push(RankedRef {
-                        fused: spread_score,
-                        id: edge.target,
-                        ts: card_ref.updated_at_ms,
-                        card: card_ref,
-                        stat: st,
-                        is_overlay: false,
-                        l1_tokens: snap.l1_tokens_of_row(edge.target),
-                        is_anchor: snap.hot_flags(edge.target) & FLAG_PALACE_ANCHOR != 0,
-                        lr: lr_for(edge.target),
-                        vr: vr_for(edge.target),
-                    });
-                    known_ids.push(edge.target);
-                }
-                frontier.push_back((edge.target, seed_score * 0.75, hop + 1));
-            }
-        }
-        ranked.extend(spread);
+        // 5. 质量感知双向图谱扩散（含 Overlay 种子）+ 轻量软 MMR 多样性去重
+        crate::retrieval::pipeline_graph::spread_graph_candidates(
+            &mut ranked,
+            snap,
+            table,
+            &overlay_active,
+            &mask_words,
+            query.now_ms,
+            &lr_for,
+            &vr_for,
+            &stats_for_card,
+        );
         sort_ranked(&mut ranked);
+        crate::retrieval::pipeline_graph::diversify_ranked_candidates(&mut ranked);
 
         // 6 & 7. Token 背包或 limit 截断 + 组装结果（只组装最终入选的少量卡片）
         if let Some(budget) = query.max_tokens {

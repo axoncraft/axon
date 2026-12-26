@@ -142,6 +142,24 @@ fn run_feedback(
                 .map_err(|_| GovernanceSkip::Persist)?;
         }
     }
+    // Hebbian 共现记录：本轮成功完成且同库采纳 >= 2 张卡片时写入 telemetry/coactivation.json
+    if run_completed && usefulness.adopted_hit_refs.len() >= 2 {
+        let mut by_lib: std::collections::BTreeMap<std::path::PathBuf, Vec<u64>> =
+            std::collections::BTreeMap::new();
+        for (lib, before) in libs.iter().zip(originals.iter()) {
+            if usefulness.adopted_hit_refs.iter().any(|r| r == &before.uri) {
+                by_lib
+                    .entry(lib.library_root.clone())
+                    .or_default()
+                    .push(before.record.id.0);
+            }
+        }
+        for (root, ids) in by_lib {
+            if ids.len() >= 2 {
+                let _ = axon_memory::record_coactivations(&root, &ids, current_ms);
+            }
+        }
+    }
     Ok(output.report)
 }
 

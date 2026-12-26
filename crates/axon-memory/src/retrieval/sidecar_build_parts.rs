@@ -44,7 +44,8 @@ pub(crate) fn card_token_maps(
     let mut token_tf = HashMap::new();
     let add_weighted = |map: &mut HashMap<String, f32>, text: &str, weight: f32| {
         for tok in crate::index::tokenize::tokenize_text(text) {
-            *map.entry(tok).or_insert(0.0) += weight;
+            let mult = if tok.chars().count() == 1 { 0.30 } else { 1.0 };
+            *map.entry(tok).or_insert(0.0) += weight * mult;
         }
     };
     add_weighted(&mut token_tf, &card.title, 3.0);
@@ -54,13 +55,27 @@ pub(crate) fn card_token_maps(
     if !card.palace_loci.is_empty() {
         add_weighted(&mut token_tf, &card.palace_loci.join(" "), 2.5);
     }
-    add_weighted(&mut token_tf, &card.trigger_cue, 2.0);
-    add_weighted(&mut token_tf, &card.anti_pattern, 1.5);
-    add_weighted(&mut token_tf, &card.summary, 1.5);
-    add_weighted(&mut token_tf, &card.evidence, 1.0);
-    add_weighted(&mut token_tf, &card.body, 1.0);
+    add_weighted(&mut token_tf, &card.trigger_cue, 2.2);
+    add_weighted(&mut token_tf, &card.anti_pattern, 1.8);
+    add_weighted(&mut token_tf, &card.summary, 1.8);
+    let clean_evidence: String = card
+        .evidence
+        .lines()
+        .filter(|line| {
+            let lt = line.trim_start();
+            !lt.starts_with("[自动合并来源]") && !lt.starts_with("[关联迁移]")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    add_weighted(&mut token_tf, &clean_evidence, 0.45);
+    add_weighted(&mut token_tf, &card.body, 0.45);
     let mut trig_tf: HashMap<String, f32> = HashMap::new();
-    for tok in crate::index::tokenize::tokenize_text(&card.trigger_cue) {
+    let trig_tokens = crate::index::tokenize::tokenize_text(&card.trigger_cue);
+    let has_info_trig = trig_tokens.iter().any(|t| t.chars().count() >= 2);
+    for tok in trig_tokens {
+        if has_info_trig && tok.chars().count() < 2 {
+            continue;
+        }
         *trig_tf.entry(tok).or_insert(0.0) += 1.0;
     }
     let doc_len = card_doc_token_len(card) as f32;

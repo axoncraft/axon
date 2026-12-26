@@ -1,8 +1,10 @@
 //! 混合检索类型与打分融合。
 
+pub(crate) mod fallback_search;
 pub mod knapsack;
 pub mod palace_routes;
 pub mod pipeline;
+mod pipeline_graph;
 mod pipeline_overlay;
 pub(crate) mod pipeline_types;
 pub mod sidecar_build;

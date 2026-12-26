@@ -237,6 +237,7 @@ pub(super) fn run_memory_search(
                 "title": hit.record.title,
                 "modality": hit.record.modality,
                 "disputed": hit.record.disputed,
+                "upstreamDisputed": hit.record.upstream_disputed,
                 "antiPattern": hit.record.anti_pattern,
                 "palaceLoci": hit.record.palace_loci,
             })

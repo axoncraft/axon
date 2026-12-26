@@ -41,6 +41,14 @@ pub struct MemoryConsolidationReport {
     pub auto_merged_clusters: usize,
     /// 被并入并归档的碎片卡数。
     pub auto_merged_cards: usize,
+    /// 图谱演化新建的关联边数。
+    pub graph_links_added: usize,
+    /// 因上游替代而被级联重定向的边数。
+    pub graph_links_repointed: usize,
+    /// 清理的悬空边数。
+    pub graph_dangling_pruned: usize,
+    /// 从 Hebbian 共现晋升为永久边的对数。
+    pub coactivation_promoted: usize,
     /// 维护后活跃卡片数。
     pub active_records: usize,
     /// 是否不持久化 prompt 原文。
@@ -106,9 +114,14 @@ fn run_maintenance_pass(
     }
     let maintenance = if dry_run {
         let preview = hub.auto_merge_similar_cards(now_ms, true)?;
+        let evolved = hub.evolve_all_graphs(now_ms, true)?;
         axon_memory::BackgroundMaintenanceReport {
             auto_merged_clusters: preview.merged_clusters(),
             auto_merged_cards: preview.merged_cards(),
+            graph_links_added: evolved.links_added,
+            graph_links_repointed: evolved.links_repointed,
+            graph_dangling_pruned: evolved.dangling_pruned,
+            coactivation_promoted: evolved.coactivation_promoted,
             ..Default::default()
         }
     } else {
@@ -141,11 +154,26 @@ fn run_maintenance_pass(
             summary: "同主题碎片卡已自动合并到规范卡并归档",
         });
     }
+    let graph_changed = maintenance.graph_links_added
+        + maintenance.graph_links_repointed
+        + maintenance.graph_dangling_pruned
+        + maintenance.coactivation_promoted;
+    if graph_changed > 0 {
+        explanations.push(MemoryConsolidationExplanation {
+            action: "evolve_graph",
+            affected_records: graph_changed,
+            summary: "记忆关系图谱已完成自动建边、重定向、悬空清理或共现晋升",
+        });
+    }
     Ok(MemoryConsolidationReport {
         ttl_cleaned: trash_cleaned,
         low_activity_archived,
         auto_merged_clusters,
         auto_merged_cards,
+        graph_links_added: maintenance.graph_links_added,
+        graph_links_repointed: maintenance.graph_links_repointed,
+        graph_dangling_pruned: maintenance.graph_dangling_pruned,
+        coactivation_promoted: maintenance.coactivation_promoted,
         active_records: summary.active,
         ref_only: true,
         remote_write_allowed: false,

@@ -14,6 +14,8 @@ pub mod index {
 pub mod library;
 pub(crate) mod library_auto_merge;
 pub(crate) mod library_card_ops;
+pub(crate) mod library_contradiction;
+pub(crate) mod library_graph_evolution;
 pub(crate) mod library_maintain;
 pub mod library_query;
 pub(crate) mod library_refresh;
@@ -26,9 +28,11 @@ pub mod retrieval;
 pub mod scope;
 /// 原子文件存储、外部监听与统计模块。
 pub mod storage {
+    pub mod coactivation;
     pub mod fs_atomic;
     pub mod media_store;
     pub mod quality_log;
+    pub mod secret_guard;
     pub mod stats_wal;
     pub mod stats_wal_io;
     pub mod watcher;
@@ -75,9 +79,14 @@ pub use hub::{
 };
 pub use hub_search::TimelineQuery;
 pub use hub_workers::drain_wal_queue;
+pub use index::tokenize::{
+    QueryIntent, detect_query_intent, extract_query_focus, informative_tokens, is_ascii_stopword,
+};
 pub use library::{CardLineage, LibraryRuntime};
 pub use library_auto_merge::{AutoMergeCluster, AutoMergeReport};
 pub use library_card_ops::read_palace_documents;
+pub use library_contradiction::ContradictionConflict;
+pub use library_graph_evolution::GraphEvolutionReport;
 pub use library_query::{LibrarySummary, TimelineFilter};
 pub use library_similar::compute_surprise_basis_points;
 pub use query::{TimeRange, parse_temporal_hint};
@@ -85,13 +94,16 @@ pub use read::{
     MEMORY_QUERY_EMBEDDING_DISABLED, MEMORY_QUERY_EMBEDDING_FALLBACK,
     MEMORY_QUERY_EMBEDDING_GENERATED, MemoryTurnCitationReport, MemoryTurnContext, MemoryTurnHit,
     PersonalMemorySnapshot, PreparedMemoryEmbedding, PreparedMemoryQuery, QueryEmbeddingReport,
-    cited_usage_events, hybrid_query_memory, hybrid_query_memory_with_embedding,
-    hybrid_query_memory_with_images, injected_usage_events, load_personal_memory_snapshot,
+    WORKSPACE_MEMORY_SNAPSHOT_MAX_RECORDS, WorkspaceMemorySnapshot, cited_usage_events,
+    hybrid_query_memory, hybrid_query_memory_with_embedding, hybrid_query_memory_with_images,
+    injected_usage_events, load_personal_memory_snapshot, load_workspace_memory_snapshot,
     memory_embedding_dimension, memory_query_embedding, memory_query_embedding_with_images,
-    memory_query_summary, memory_query_summary_for_scopes, memory_root,
-    memory_turn_citation_report, memory_turn_cited_usage_events, memory_write_embedding,
-    parse_memory_citations, plan_memory_embedding, plan_memory_embedding_multimodal,
-    prewarm_memory_embedding, recalled_usage_events, record_read_usage, record_read_usage_async,
+    memory_query_summary, memory_query_summary_for_scopes,
+    memory_query_summary_for_scopes_filtered, memory_root, memory_turn_citation_report,
+    memory_turn_citation_report_with_summaries, memory_turn_cited_usage_events,
+    memory_write_embedding, parse_memory_citations, plan_memory_embedding,
+    plan_memory_embedding_multimodal, prewarm_memory_embedding, recalled_usage_events,
+    record_read_usage, record_read_usage_async,
 };
 pub use retrieval::{
     MEMORY_HYBRID_CANDIDATE_MULTIPLIER, MEMORY_HYBRID_GOVERNANCE_WEIGHT_BASIS_POINTS,
@@ -106,10 +118,15 @@ pub use scope::{
     personal_memory_namespace, personal_memory_scope, registered_workspace_location_for_namespace,
     resolve_workspace_location, workspace_namespace_for_root,
 };
+pub use storage::coactivation::{
+    coactivation_path_for, decay_and_prune_coactivations, load_coactivation_edges,
+    record_coactivations,
+};
 pub use storage::quality_log::{
     MemoryRuntimeQualityObservation, MemoryRuntimeQualityReport, MemoryRuntimeQualityStore,
     append_jsonl_line,
 };
+pub use storage::secret_guard::contains_secret_material;
 pub use storage::stats_wal::{
     MemoryUsageEvent, MemoryUsageKind, MemoryUsageStore, SignedStatsDelta, StatsWal,
     UsageEventKind, current_wal_offset, global_stats, merge_card_stats, parse_current_line,

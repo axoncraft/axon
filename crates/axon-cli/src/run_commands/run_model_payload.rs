@@ -138,23 +138,7 @@ pub(super) fn build_cli_run_model_payload(
         AudienceKind::Group
     };
     let audience = AudienceContext::new(audience_kind, input.memory_disclosure_policy);
-    let visible_hits =
-        axon_agent_runtime::filter_memory_hits_for_audience(input.memory_hits, &audience);
-    let runtime_constraints = cli_runtime_constraints(
-        skill_selection.name.as_deref(),
-        input.startup.home_root.as_str(),
-        input.startup.workspace_root.as_deref(),
-        &input.startup.workspace_instructions,
-        &visible_hits,
-        input.max_subagent_threads,
-        input.max_subagent_active_turns,
-    );
     let history_messages = model_history_messages(input.model_history_json)?;
-    let prompt_fragments = dedupe::filter_replayed_fragments(
-        &history_messages,
-        cli_dynamic_prompt_fragments(&skill_selection, &relevant_skills),
-    );
-    let git_state = workspace_git_state(input.workspace_snapshot);
     let stable_context_messages = assemble_cross_workspace_stable_context_messages(
         input.soul_context_message,
         input.startup.personal_memory.as_ref(),
@@ -166,6 +150,28 @@ pub(super) fn build_cli_run_model_payload(
         .prompt_context
         .workspace_context_messages
         .clone();
+    let visible_hits =
+        axon_agent_runtime::filter_memory_hits_for_audience(input.memory_hits, &audience);
+    let visible_hits = dedupe::dedupe_memory_hits_for_window(
+        visible_hits,
+        &stable_context_messages,
+        &workspace_stable_messages,
+        &history_messages,
+    );
+    let runtime_constraints = cli_runtime_constraints(
+        skill_selection.name.as_deref(),
+        input.startup.home_root.as_str(),
+        input.startup.workspace_root.as_deref(),
+        &input.startup.workspace_instructions,
+        &visible_hits,
+        input.max_subagent_threads,
+        input.max_subagent_active_turns,
+    );
+    let prompt_fragments = dedupe::filter_replayed_fragments(
+        &history_messages,
+        cli_dynamic_prompt_fragments(&skill_selection, &relevant_skills),
+    );
+    let git_state = workspace_git_state(input.workspace_snapshot);
     let mut dynamic_context_messages = Vec::new();
     if let Some(persona) = input.persona_state_message {
         dynamic_context_messages.push(persona.clone());

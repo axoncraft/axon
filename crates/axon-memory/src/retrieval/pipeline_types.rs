@@ -12,7 +12,7 @@ use crate::scope::MEMORY_GLOBAL_NAMESPACE_REF;
 pub(crate) const BM25_K1: f32 = 1.2;
 pub(crate) const BM25_B: f32 = 0.75;
 pub(crate) const OVERLAY_TAG: u32 = 0x8000_0000;
-pub(crate) type LexRank = (usize, f32, bool);
+pub(crate) type LexRank = (usize, f32, bool, u16, f32);
 pub(crate) type VecRank = (usize, f32);
 
 /// Overlay 中的一条活跃未压实卡片（预计算词表、L1 token 数与文档长度，查询期零分词分配）。
@@ -95,29 +95,6 @@ pub(crate) fn bm25_norm(tf: f32, doc_len: f32, avg_doc_len: f32) -> f32 {
     tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * doc_len / avg_doc_len))
 }
 
-/// 统一尺度混合打分（消除单卡 `vec_dist.is_none()` 切换权重导致的排序倒挂）。
-pub(crate) fn fused_score(
-    text_part: f32,
-    vec_dist: Option<f32>,
-    trig_hit: bool,
-    card: &MemoryCard,
-    stats: CardLiveStats,
-    now_ms: u64,
-) -> f32 {
-    fused_score_with_ranks(
-        text_part,
-        None,
-        vec_dist,
-        None,
-        vec_dist.is_some(),
-        trig_hit,
-        false,
-        card,
-        stats,
-        now_ms,
-    )
-}
-
 /// 带排名、精确命中与宫殿路线标识的统一 RRF + 校准相似度融合打分。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fused_score_with_ranks(
@@ -153,8 +130,9 @@ pub(crate) fn fused_score_with_ranks(
         0.0
     };
     let lex_rrf = lex_rank.map_or(0.0, |r| 41.0 / (40.0 + r as f32));
+    let text_conf = (text_part / (text_part + 1.5)).min(1.0);
     let lex_cal = if lex_rank.is_some() {
-        (0.6 * text_norm + 0.4 * lex_rrf).min(1.0)
+        (0.6 * text_norm + 0.4 * lex_rrf * text_conf).min(1.0)
     } else {
         text_norm
     };
@@ -164,7 +142,7 @@ pub(crate) fn fused_score_with_ranks(
             let s = (1.0 - d).clamp(0.0, 1.0);
             let rrf = vec_rank.map_or(0.0, |r| 41.0 / (40.0 + r as f32));
             if vec_rank.is_some() {
-                (0.65 * s + 0.35 * rrf).min(1.0)
+                (0.65 * s + 0.35 * rrf * s).min(1.0)
             } else {
                 s
             }
@@ -214,7 +192,8 @@ pub(crate) fn build_hit(
     now_ms: u64,
 ) -> MemoryHybridHit {
     let superseding = table.superseding_card(r.card);
-    let record = r.card.to_record(now_ms, superseding, r.stat);
+    let mut record = r.card.to_record(now_ms, superseding, r.stat);
+    record.upstream_disputed = r.upstream_disputed;
     let eff_conf = (i32::from(r.card.confidence_bp) + i32::from(r.stat.confidence_offset_bp))
         .clamp(1_000, 10_000) as u16;
     let eff_imp = (i32::from(r.card.importance_bp) + i32::from(r.stat.importance_offset_bp))
@@ -241,12 +220,12 @@ pub(crate) fn build_hit(
     MemoryHybridHit {
         record,
         score_basis_points: (r.fused * 10_000.0).round().clamp(1.0, 10_000.0) as u16,
-        text_score: r.lr.map(|(_, s, _)| s),
+        text_score: r.lr.map(|(_, s, _, _, _)| s),
         vector_distance: r.vr.map(|(_, d)| d),
-        text_rank: r.lr.map(|(rank, _, _)| rank),
+        text_rank: r.lr.map(|(rank, _, _, _, _)| rank),
         vector_rank: r.vr.map(|(rank, _)| rank),
         explain: MemoryHybridExplain {
-            text_component_basis_points: r.lr.map_or(0, |(_, s, _)| {
+            text_component_basis_points: r.lr.map_or(0, |(_, s, _, _, _)| {
                 (s / (s + 4.0) * 10_000.0).clamp(0.0, 10_000.0) as u16
             }),
             vector_component_basis_points: r.vr.map_or(0, |(_, d)| {
@@ -268,6 +247,7 @@ pub(crate) struct RankedRef<'a> {
     pub(crate) is_overlay: bool,
     pub(crate) l1_tokens: u32,
     pub(crate) is_anchor: bool,
+    pub(crate) upstream_disputed: bool,
     pub(crate) lr: Option<LexRank>,
     pub(crate) vr: Option<VecRank>,
 }

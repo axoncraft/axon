@@ -65,6 +65,7 @@ fn record(
         palace_loci: Vec::new(),
         modality: "text".to_owned(),
         disputed: false,
+        upstream_disputed: false,
         unreferenced_streak: 0,
         confidence_offset_bp: 0,
         graph_edge_count: 0,

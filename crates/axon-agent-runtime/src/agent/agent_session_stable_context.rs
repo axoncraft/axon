@@ -19,6 +19,10 @@ pub const SESSION_STABLE_PERSONAL_MEMORY_END_MARKER: &str = "</personal-memory-c
 pub const AVAILABLE_SKILLS_START_MARKER: &str = "<available-skills-context>";
 /// Available Skill Catalog fragment end marker.
 pub const AVAILABLE_SKILLS_END_MARKER: &str = "</available-skills-context>";
+/// Workspace L0 anchor memory fragment start marker.
+pub const WORKSPACE_MEMORY_START_MARKER: &str = "<workspace-memory-context>";
+/// Workspace L0 anchor memory fragment end marker.
+pub const WORKSPACE_MEMORY_END_MARKER: &str = "</workspace-memory-context>";
 /// Active assistant profile reference start marker.
 pub const SESSION_STABLE_SOUL_START_MARKER: &str = "<assistant-profile-context>";
 /// Active assistant profile reference end marker.
@@ -87,7 +91,7 @@ pub(crate) fn contains_dynamic_workspace_marker(content: &str) -> bool {
         "<available-mcp-context",
         "<agent-pane-context>",
         "<agent-context-snapshot>",
-        "<workspace-memory-context>",
+        WORKSPACE_MEMORY_START_MARKER,
         "<workspace-facts>",
         "<workspace-ledger>",
         "<workspace-goal>",
@@ -147,6 +151,7 @@ const fn context_kind_role(kind: SessionStableContextKind) -> &'static str {
 pub(crate) enum WorkspaceStableContextKind {
     WorkspaceInstructions,
     AvailableSkills,
+    WorkspaceMemory,
 }
 
 pub(crate) fn workspace_stable_context_kind(
@@ -169,6 +174,13 @@ pub(crate) fn workspace_stable_context_kind(
     ) {
         return Some(WorkspaceStableContextKind::AvailableSkills);
     }
+    if has_markers(
+        &message.content,
+        WORKSPACE_MEMORY_START_MARKER,
+        WORKSPACE_MEMORY_END_MARKER,
+    ) {
+        return Some(WorkspaceStableContextKind::WorkspaceMemory);
+    }
     None
 }
 
@@ -190,7 +202,7 @@ pub(crate) fn validate_workspace_stable_messages(messages: &[AgentModelMessage])
         return Ok(());
     }
     Err(AxonError::runtime_failure(
-        "workspace-stable context 只允许可缓存的 AGENTS.md 与 available-skills-context；所有消息必须 role=developer、cache_excluded=false 且 marker 完整",
+        "workspace-stable context 只允许可缓存的 AGENTS.md、available-skills-context 与 workspace-memory-context；所有消息必须 role=developer、cache_excluded=false 且 marker 完整",
     ))
 }
 
@@ -298,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_stable_context_accepts_agents_and_skills_only() {
+    fn workspace_stable_context_accepts_agents_skills_and_workspace_memory() {
         let agents = AgentModelMessage::context(
             "developer",
             "# AGENTS.md instructions for /ws\n\n<INSTRUCTIONS>\n规则\n</INSTRUCTIONS>",
@@ -307,9 +319,25 @@ mod tests {
             "developer",
             "<available-skills-context>\n- name: review\n</available-skills-context>",
         );
+        let ws_memory = AgentModelMessage::context(
+            "developer",
+            "<workspace-memory-context>\n- 架构：使用 JSON 日志\n</workspace-memory-context>",
+        );
         assert!(is_workspace_stable_message(&agents));
         assert!(is_workspace_stable_message(&skills));
-        assert!(validate_workspace_stable_messages(&[agents, skills]).is_ok());
+        assert!(is_workspace_stable_message(&ws_memory));
+        assert!(!is_cross_workspace_stable_message(&ws_memory));
+        assert!(
+            validate_session_stable_context_messages(std::slice::from_ref(&ws_memory)).is_err()
+        );
+        assert!(validate_workspace_stable_messages(&[agents, skills, ws_memory]).is_ok());
+
+        let excluded_ws_memory = AgentModelMessage::cache_excluded(
+            "developer",
+            "<workspace-memory-context>\n- 架构：使用 JSON 日志\n</workspace-memory-context>",
+        );
+        assert!(!is_workspace_stable_message(&excluded_ws_memory));
+        assert!(validate_workspace_stable_messages(&[excluded_ws_memory]).is_err());
 
         let excluded = AgentModelMessage::cache_excluded(
             "developer",

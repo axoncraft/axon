@@ -76,6 +76,37 @@ impl MemoryHub {
         )
     }
 
+    /// 带类型、模态与 Token 预算的多作用域检索。
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_scopes_with_filters(
+        &self,
+        config: &AxonConfig,
+        prompt: &str,
+        image_urls: &[String],
+        limit: usize,
+        now_ms: u64,
+        embedding_timeout: Duration,
+        scopes: &[MemoryHybridScope],
+        kinds: Option<Vec<MemoryKind>>,
+        time_range: Option<(i64, i64)>,
+        max_tokens: Option<usize>,
+        modality: Option<String>,
+    ) -> (Vec<MemoryHybridHit>, &'static str, Option<String>) {
+        self.search_scopes_inner(
+            config,
+            prompt,
+            image_urls,
+            limit,
+            now_ms,
+            embedding_timeout,
+            scopes,
+            kinds,
+            time_range,
+            max_tokens,
+            modality,
+        )
+    }
+
     /// 带 Token 预算的跨库合并检索（跨库合并后再统一做一次 Token 背包装箱）。
     pub fn search_scopes_with_budget(
         &self,

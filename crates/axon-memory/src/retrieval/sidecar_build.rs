@@ -393,7 +393,21 @@ pub(crate) fn build_blobs(
     push_header(&mut f16_bin, MAGIC_F16, n as u64, (stride * 2) as u32);
     push_pod_slice(&mut f16_bin, &f16_rows);
 
-    // 4. csr_offsets.bin / 5. csr_edges.bin
+    // 4. csr_offsets.bin / 5. csr_edges.bin（含 Hebbian 共现边 edge_type=5）
+    let mut coact_map: HashMap<u64, Vec<(u32, u8)>> = HashMap::new();
+    let row_of_card_id: HashMap<u64, u32> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.card_id, i as u32))
+        .collect();
+    for (id_a, id_b, cnt) in crate::storage::coactivation::load_coactivation_edges(library_root, 2)
+    {
+        if let (Some(&ra), Some(&rb)) = (row_of_card_id.get(&id_a), row_of_card_id.get(&id_b)) {
+            let w = (160_u32 + cnt.min(10) * 9).min(250) as u8;
+            coact_map.entry(id_a).or_default().push((rb, w));
+            coact_map.entry(id_b).or_default().push((ra, w));
+        }
+    }
     let mut csr_offsets = Vec::with_capacity(n + 1);
     let mut edges: Vec<CompactEdge> = Vec::new();
     for (i, card) in cards.iter().enumerate() {
@@ -435,6 +449,11 @@ pub(crate) fn build_blobs(
                         push_edge(other, 4, 128);
                     }
                 }
+            }
+        }
+        if let Some(co_targets) = coact_map.get(&card.card_id) {
+            for &(other_row, weight_q8) in co_targets {
+                push_edge(other_row, 5, weight_q8);
             }
         }
     }

@@ -15,7 +15,12 @@ pub(crate) fn recall_for_voice_turn(
     config: &AxonConfig,
     utterance: &str,
 ) -> Option<String> {
-    let query_text = utterance.trim();
+    let focused = axon_memory::extract_query_focus(utterance);
+    let query_text = if focused.trim().is_empty() {
+        utterance.trim()
+    } else {
+        focused.trim()
+    };
     if query_text.is_empty() {
         return None;
     }
@@ -44,6 +49,9 @@ pub(crate) fn recall_for_voice_turn(
     }
     let mut lines = Vec::with_capacity(hits.len());
     for hit in hits {
+        if hit.record.disputed || (!hit.record.palace_anchor && hit.score_basis_points < 2_400) {
+            continue;
+        }
         let summary = hit
             .record
             .record
@@ -54,6 +62,7 @@ pub(crate) fn recall_for_voice_turn(
         if summary.is_empty() {
             continue;
         }
+        let mut line = format!("- {summary}");
         if let Some(anti) = hit
             .record
             .anti_pattern
@@ -61,10 +70,12 @@ pub(crate) fn recall_for_voice_turn(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("- {summary}（避免：{anti}）"));
-        } else {
-            lines.push(format!("- {summary}"));
+            line.push_str(&format!("（避免：{anti}）"));
         }
+        if hit.record.upstream_disputed {
+            line.push_str("（上游存在争议，请核实）");
+        }
+        lines.push(line);
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }

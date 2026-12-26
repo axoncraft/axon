@@ -12,7 +12,10 @@ use axon_agent_runtime::{
 };
 use axon_config::ConfigLoader;
 use axon_domain::RunPrincipalContext;
-use axon_memory::{PersonalMemorySnapshot, load_personal_memory_snapshot};
+use axon_memory::{
+    PersonalMemorySnapshot, WorkspaceMemorySnapshot, load_personal_memory_snapshot,
+    load_workspace_memory_snapshot,
+};
 use axon_session_runtime::ProviderToolEnvironment;
 
 use crate::{
@@ -231,8 +234,17 @@ fn build_scoped_snapshot<'scope>(
     let skills = join(skills, "Skill")?;
     let workspace_instructions = workspace.value.clone()?;
     let skills_snapshot = skills.value.clone()?;
+    let workspace_memory = workspace_root.and_then(|root| {
+        let loaded = ConfigLoader::load_from_path(config_path).ok()?;
+        load_workspace_memory_snapshot(config_path, &loaded.config, root).ok()
+    });
     let prompt_context = timed(STARTUP_STAGE_PROMPT_CONTEXT, || {
-        prompt_context_snapshot(cwd, &workspace_instructions, &skills_snapshot)
+        prompt_context_snapshot(
+            cwd,
+            &workspace_instructions,
+            &skills_snapshot,
+            workspace_memory.as_ref(),
+        )
     });
     assemble_startup_snapshot(
         started,
@@ -371,12 +383,14 @@ fn prompt_context_snapshot(
     cwd: &Path,
     workspace_instructions: &[WorkspaceInstruction],
     skills: &RuntimeSkillsSnapshot,
+    workspace_memory: Option<&WorkspaceMemorySnapshot>,
 ) -> RunPromptContextSnapshot {
     let runtime = AgentModelPayloadRuntime;
     prompt_context_snapshot_with_stable_prefix(
         cwd,
         workspace_instructions,
         skills,
+        workspace_memory,
         runtime.compile_stable_prefix(),
         runtime.compile_subagent_stable_prefix(),
     )
@@ -386,6 +400,7 @@ fn prompt_context_snapshot_with_stable_prefix(
     cwd: &Path,
     workspace_instructions: &[WorkspaceInstruction],
     skills: &RuntimeSkillsSnapshot,
+    workspace_memory: Option<&WorkspaceMemorySnapshot>,
     stable_prefix: AgentModelStablePrefix,
     subagent_stable_prefix: AgentModelStablePrefix,
 ) -> RunPromptContextSnapshot {
@@ -395,6 +410,7 @@ fn prompt_context_snapshot_with_stable_prefix(
         workspace_instructions,
         available_skills_context: &available_skills,
         selected_skill_prompt: None,
+        workspace_memory,
     });
     RunPromptContextSnapshot {
         stable_prefix,
@@ -435,11 +451,16 @@ fn replace_workspace_snapshot(
         let execution_tools = join(execution_tools, "MCP registry")?;
         let workspace_instructions = workspace.value?;
         let skills_snapshot = skills.value?;
+        let workspace_memory = workspace_root.and_then(|root| {
+            let loaded = ConfigLoader::load_from_path(config_path).ok()?;
+            load_workspace_memory_snapshot(config_path, &loaded.config, root).ok()
+        });
         let prompt_context = timed(STARTUP_STAGE_PROMPT_CONTEXT, || {
             prompt_context_snapshot_with_stable_prefix(
                 cwd,
                 &workspace_instructions,
                 &skills_snapshot,
+                workspace_memory.as_ref(),
                 stable.prompt_context.stable_prefix.clone(),
                 stable.prompt_context.subagent_stable_prefix.clone(),
             )

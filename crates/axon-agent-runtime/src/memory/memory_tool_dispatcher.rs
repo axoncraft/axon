@@ -4,9 +4,7 @@ use std::{path::Path, time::Duration};
 
 use axon_config::AxonConfig;
 use axon_domain::{AxonError, AxonOwnerId, AxonResult, MemoryId};
-use axon_memory::{
-    MemoryHybridScope, MemoryWriteScope, memory_query_summary_for_scopes, personal_memory_scope,
-};
+use axon_memory::{MemoryHybridScope, MemoryWriteScope, personal_memory_scope};
 
 pub use crate::memory_tool_write::{CanonicalWriteExtras, CanonicalWriteReport};
 use crate::memory_tool_write::{execute_write_in_cwd, execute_write_in_cwd_on_hub};
@@ -142,6 +140,7 @@ impl MemoryToolDispatcher {
     }
 
     /// 多作用域合并查询（一次 query embedding 跨 Personal 与 Workspace 共享）。
+    #[allow(clippy::too_many_arguments)]
     pub fn search_scopes_combined(
         &self,
         config_path: &Path,
@@ -153,6 +152,35 @@ impl MemoryToolDispatcher {
         time_range: Option<(i64, i64)>,
         max_tokens: Option<usize>,
     ) -> AxonResult<String> {
+        self.search_scopes_combined_with_filters(
+            config_path,
+            config,
+            scopes,
+            query,
+            limit,
+            now_ms,
+            time_range,
+            max_tokens,
+            None,
+            None,
+        )
+    }
+
+    /// 多作用域合并查询，支持可选 `kinds`、`modality` 与 `max_tokens` 过滤。
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_scopes_combined_with_filters(
+        &self,
+        config_path: &Path,
+        config: &AxonConfig,
+        scopes: &[MemoryToolScope],
+        query: &str,
+        limit: usize,
+        now_ms: u64,
+        time_range: Option<(i64, i64)>,
+        max_tokens: Option<usize>,
+        kinds: Option<Vec<axon_domain::MemoryKind>>,
+        modality: Option<String>,
+    ) -> AxonResult<String> {
         let query = query.trim();
         if query.is_empty() || limit == 0 || scopes.is_empty() {
             return Err(AxonError::tool_invalid_arguments(
@@ -163,7 +191,7 @@ impl MemoryToolDispatcher {
             .iter()
             .map(MemoryToolScope::hybrid_scope)
             .collect::<AxonResult<Vec<_>>>()?;
-        memory_query_summary_for_scopes(
+        axon_memory::memory_query_summary_for_scopes_filtered(
             config_path,
             config,
             query,
@@ -173,6 +201,8 @@ impl MemoryToolDispatcher {
             &hybrid_scopes,
             time_range,
             max_tokens,
+            kinds,
+            modality,
         )
         .map_err(AxonError::runtime_protocol)
     }

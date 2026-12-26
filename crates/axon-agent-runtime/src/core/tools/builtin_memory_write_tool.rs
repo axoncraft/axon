@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_write tool 名称。
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
-/// memory_write tool schema version；新增图谱边与 `revise_in_place` 字段后升到 10。
-pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 10;
+/// memory_write tool schema version；新增 `palace_loci`、`modality`、`context_uris` 后升到 11。
+pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 11;
 /// memory_write tool ID。
 pub const MEMORY_WRITE_TOOL_ID: ToolId = ToolId(19);
 /// memory_write 记忆类型字段。
@@ -37,6 +37,12 @@ pub const MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD: &str = "depends_on";
 pub const MEMORY_WRITE_TOOL_CAUSED_BY_FIELD: &str = "caused_by";
 /// 派生来源卡片 URI 列表。
 pub const MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD: &str = "derived_from";
+/// 记忆宫殿巡检路线锚点列表。
+pub const MEMORY_WRITE_TOOL_PALACE_LOCI_FIELD: &str = "palace_loci";
+/// 卡片主模态字段。
+pub const MEMORY_WRITE_TOOL_MODALITY_FIELD: &str = "modality";
+/// 本轮已采纳的上下文记忆 URI 列表（写后自动关联）。
+pub const MEMORY_WRITE_TOOL_CONTEXT_URIS_FIELD: &str = "context_uris";
 /// memory_write 支持的通用记忆类型。
 pub const MEMORY_WRITE_TOOL_KINDS: &[&str] = &[
     "profile",
@@ -132,6 +138,21 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
                 MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD,
                 ToolSchemaFieldKind::StringArray,
                 "可选派生来源卡片 URI 列表（mem://...）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_PALACE_LOCI_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选记忆宫殿巡检路线锚点列表（例如 route:code-review#step1）。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_MODALITY_FIELD,
+                ToolSchemaFieldKind::String,
+                "可选主模态：text、image、audio、video 或 document。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_CONTEXT_URIS_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选本轮已采纳的上下文记忆 URI 列表（mem://...），写入后自动建立关联。",
             ),
         ],
     );

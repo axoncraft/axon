@@ -80,6 +80,14 @@ pub struct MemoryQualityEvaluationReport {
     pub media_cataloged_records: usize,
     /// 携带图谱边的卡片数。
     pub graph_linked_records: usize,
+    /// 无任何显式图谱边的活跃孤岛卡片数。
+    pub orphan_active_records: usize,
+    /// 活跃卡片图谱连通率（basis points）。
+    pub graph_connectivity_basis_points: u16,
+    /// Hebbian 共现记忆对数（count >= 2）。
+    pub coactivation_pair_count: usize,
+    /// 尚未解决的活跃极性矛盾卡对数。
+    pub unresolved_contradiction_count: usize,
     /// 是否通过质量门禁。
     pub quality_gate_passed: bool,
     /// 报告原因。
@@ -277,6 +285,14 @@ impl MemoryQualityEvaluationRuntime {
             .filter(|r| !r.modality.is_empty() && r.modality != "text")
             .count();
         let graph_linked_records = records.iter().filter(|r| r.graph_edge_count > 0).count();
+        let active_linked = records
+            .iter()
+            .filter(|r| r.archived_at_ms.is_none() && r.graph_edge_count > 0)
+            .count();
+        let orphan_active_records = active_records.saturating_sub(active_linked);
+        let graph_connectivity_basis_points = rate_basis_points(active_linked, active_records);
+        let coactivation_pair_count = input.orchestrator.count_coactivation_pairs();
+        let unresolved_contradiction_count = input.orchestrator.count_unresolved_contradictions();
         let quality_gate_passed = ref_only
             && pollution_basis_points == MEMORY_QUALITY_MAX_POLLUTION_BASIS_POINTS
             && stale_fact_basis_points == MEMORY_QUALITY_MAX_STALE_FACT_BASIS_POINTS
@@ -303,6 +319,10 @@ impl MemoryQualityEvaluationRuntime {
             negative_confidence_offset_records,
             media_cataloged_records,
             graph_linked_records,
+            orphan_active_records,
+            graph_connectivity_basis_points,
+            coactivation_pair_count,
+            unresolved_contradiction_count,
             quality_gate_passed,
             reason: if quality_gate_passed {
                 MEMORY_QUALITY_REASON_PASSED

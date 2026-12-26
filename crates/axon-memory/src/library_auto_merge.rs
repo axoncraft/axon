@@ -181,6 +181,66 @@ fn plan_library_clusters(lib: &LibraryRuntime) -> Vec<AutoMergeCluster> {
             break;
         }
     }
+    // 第二通道：无共享 tag 的跨标签高相似聚类（同 namespace + 同 kind + Jaccard >= 6800）
+    if plans.len() < MAX_CLUSTERS_PER_LIBRARY {
+        let mut by_ns_kind: BTreeMap<(String, String), Vec<&MemoryCard>> = BTreeMap::new();
+        for entry in snap.cards_by_path.values() {
+            let card = &entry.0;
+            if is_auto_merge_eligible(card, &snap) && !used_ids.contains(&card.card_id) {
+                by_ns_kind
+                    .entry((card.namespace_ref.clone(), card.kind.as_str().to_owned()))
+                    .or_default()
+                    .push(card);
+            }
+        }
+        for (_, mut cards) in by_ns_kind {
+            if cards.len() < MEMORY_AUTO_MERGE_MIN_CARDS || plans.len() >= MAX_CLUSTERS_PER_LIBRARY
+            {
+                continue;
+            }
+            cards.sort_by_key(|card| std::cmp::Reverse(quality_key(card)));
+            cards.truncate(MAX_GROUP_CARDS);
+            let mut cursor = 0usize;
+            while cursor < cards.len() && plans.len() < MAX_CLUSTERS_PER_LIBRARY {
+                let seed = cards[cursor];
+                cursor += 1;
+                if used_ids.contains(&seed.card_id) {
+                    continue;
+                }
+                let seed_tokens = token_cache
+                    .entry(seed.card_id)
+                    .or_insert_with(|| topic_tokens(seed))
+                    .clone();
+                let mut members = vec![seed];
+                for candidate in cards.iter().skip(cursor) {
+                    if members.len() >= MAX_MEMBERS_PER_CLUSTER {
+                        break;
+                    }
+                    if used_ids.contains(&candidate.card_id) || candidate.card_id == seed.card_id {
+                        continue;
+                    }
+                    let ct = token_cache
+                        .entry(candidate.card_id)
+                        .or_insert_with(|| topic_tokens(candidate));
+                    if token_jaccard_basis_points(&seed_tokens, ct) >= 6_800 {
+                        members.push(*candidate);
+                    }
+                }
+                if members.len() >= MEMORY_AUTO_MERGE_MIN_CARDS {
+                    for member in &members {
+                        used_ids.insert(member.card_id);
+                    }
+                    plans.push(AutoMergeCluster {
+                        canonical_id: members[0].card_id,
+                        canonical_uri: members[0].uri.clone(),
+                        merged_ids: members[1..].iter().map(|c| c.card_id).collect(),
+                        merged_uris: members[1..].iter().map(|c| c.uri.clone()).collect(),
+                        topic: "cross-tag".to_owned(),
+                    });
+                }
+            }
+        }
+    }
     plans
 }
 
@@ -296,6 +356,24 @@ impl LibraryRuntime {
                 updated.anti_pattern = member.anti_pattern.clone();
                 changed_canonical = true;
             }
+            for dep in &member.depends_on {
+                if dep != &updated.uri && !updated.depends_on.contains(dep) {
+                    updated.depends_on.push(dep.clone());
+                    changed_canonical = true;
+                }
+            }
+            for cause in &member.caused_by {
+                if cause != &updated.uri && !updated.caused_by.contains(cause) {
+                    updated.caused_by.push(cause.clone());
+                    changed_canonical = true;
+                }
+            }
+            for locus in &member.palace_loci {
+                if !updated.palace_loci.contains(locus) {
+                    updated.palace_loci.push(locus.clone());
+                    changed_canonical = true;
+                }
+            }
             accepted_members.push((path, member, status));
         }
         if accepted_members.len() + 1 < MEMORY_AUTO_MERGE_MIN_CARDS {
@@ -320,6 +398,15 @@ impl LibraryRuntime {
             archived_uris.push(member.uri.clone());
             next.insert_card_shared(path.clone(), member, status);
             self.update_known_stamp(&path);
+        }
+        for old_uri in &archived_uris {
+            crate::library_graph_evolution::cascade_supersedes_in_table(
+                self,
+                &mut next,
+                old_uri,
+                &updated.uri,
+                now_ms,
+            );
         }
         next.rebuild_relations();
         self.index_dirty.store(true, Ordering::Relaxed);

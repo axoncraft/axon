@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_search tool 名称。
 pub const MEMORY_SEARCH_TOOL_NAME: &str = "memory_search";
-/// memory_search tool schema version；新增必填 `intent` 后升到 2。
-pub const MEMORY_SEARCH_TOOL_SCHEMA_VERSION: u32 = 3;
+/// memory_search tool schema version；新增 `modality` 与 `memory_kinds` 后升到 4。
+pub const MEMORY_SEARCH_TOOL_SCHEMA_VERSION: u32 = 4;
 /// memory_search tool ID。
 pub const MEMORY_SEARCH_TOOL_ID: ToolId = ToolId(17);
 /// memory_search tool 必填 query 字段。
@@ -19,6 +19,12 @@ pub const MEMORY_SEARCH_SINCE_FIELD: &str = "since_ms";
 pub const MEMORY_SEARCH_UNTIL_FIELD: &str = "until_ms";
 /// memory_search 可选 token 预算字段。
 pub const MEMORY_SEARCH_MAX_TOKENS_FIELD: &str = "max_tokens";
+/// memory_search 可选模态过滤字段。
+pub const MEMORY_SEARCH_MODALITY_FIELD: &str = "modality";
+/// memory_search 可选记忆类型过滤字段。
+pub const MEMORY_SEARCH_KINDS_FIELD: &str = "memory_kinds";
+/// memory_search 支持的模态过滤枚举。
+pub const MEMORY_SEARCH_MODALITIES: &[&str] = &["text", "image", "audio", "video", "document"];
 /// memory_search 默认最大返回条目数。
 pub const MEMORY_SEARCH_DEFAULT_LIMIT: usize = 5;
 
@@ -56,6 +62,16 @@ pub(crate) fn memory_search_tool_definition() -> ToolDefinition {
                 MEMORY_SEARCH_MAX_TOKENS_FIELD,
                 ToolSchemaFieldKind::Integer,
                 "可选返回摘要的最大 token 预算（最小 64），超出预算的尾部结果会被截断。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_SEARCH_MODALITY_FIELD,
+                ToolSchemaFieldKind::StringEnum(MEMORY_SEARCH_MODALITIES),
+                "可选模态过滤：text、image、audio、video 或 document。",
+            ),
+            ToolSchemaField::new(
+                MEMORY_SEARCH_KINDS_FIELD,
+                ToolSchemaFieldKind::StringArray,
+                "可选记忆类型过滤列表：profile、preference、experience、knowledge 或 procedure。",
             ),
         ],
     );

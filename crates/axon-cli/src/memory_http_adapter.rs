@@ -112,6 +112,10 @@ impl MemoryHttpAdapter {
             "autoArchived": maintenance.auto_archived,
             "autoMergedClusters": maintenance.auto_merged_clusters,
             "autoMergedCards": maintenance.auto_merged_cards,
+            "graphLinksAdded": maintenance.graph_links_added,
+            "graphLinksRepointed": maintenance.graph_links_repointed,
+            "graphDanglingPruned": maintenance.graph_dangling_pruned,
+            "coactivationPromoted": maintenance.coactivation_promoted,
             "sidecarsCompacted": sidecars_compacted,
             "embeddingsQueued": embeddings_queued,
             "indexGeneration": index_generation,
@@ -169,6 +173,8 @@ impl MemoryHttpAdapter {
                 depends_on: &item.depends_on,
                 caused_by: &item.caused_by,
                 derived_from: &item.derived_from,
+                context_uris: &[],
+                auto_reinforce_on_duplicate: false,
             };
             let report = dispatcher
                 .write_canonical_on_hub(

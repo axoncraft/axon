@@ -159,6 +159,8 @@ pub struct MemoryCardRecord {
     pub modality: String,
     /// 是否处于争议/待复核态（非锚点且有效置信度低于 0.4）。
     pub disputed: bool,
+    /// 直接依赖的上游卡片是否存在争议态（检索期动态传播，不改落盘）。
+    pub upstream_disputed: bool,
     /// 连续曝光未被引用计数。
     pub unreferenced_streak: u16,
     /// 自治反馈置信度偏移（basis points）。
@@ -258,6 +260,7 @@ impl MemoryCardRecord {
             palace_loci: Vec::new(),
             modality: "text".to_owned(),
             disputed: false,
+            upstream_disputed: false,
             unreferenced_streak: 0,
             confidence_offset_bp: 0,
             graph_edge_count: 0,
@@ -385,6 +388,7 @@ impl MemoryCard {
                 self.modality.clone()
             },
             disputed: !self.palace_anchor && effective_confidence_bp < 4_000,
+            upstream_disputed: false,
             unreferenced_streak: stats.unreferenced_streak,
             confidence_offset_bp: stats.confidence_offset_bp,
             graph_edge_count: (self.depends_on.len()

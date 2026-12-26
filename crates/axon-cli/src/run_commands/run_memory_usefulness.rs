@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use axon_agent_runtime::agent_run_tool_receipt_completed_from_facts;
-use axon_memory::{MemoryTurnContext, memory_turn_citation_report};
+use axon_memory::{MemoryTurnContext, memory_turn_citation_report_with_summaries};
 
 use super::{
     RunRequest,
@@ -179,7 +179,12 @@ fn adopted_hits(request: &RunRequest, content: &str, receipts: &[RunToolReceipt]
         recalled_hits: recall.memory_turn_hits.clone(),
         injected_hits: recall.memory_turn_hits.clone(),
     };
-    let report = memory_turn_citation_report(&turn_context, content, &haystack);
+    let report = memory_turn_citation_report_with_summaries(
+        &turn_context,
+        content,
+        &haystack,
+        &recall.hit_summaries,
+    );
     AdoptedHits {
         cited_hit_refs: report.cited_hit_refs,
         adopted_hit_refs: report.adopted_hit_refs,
@@ -253,6 +258,7 @@ mod tests {
             hit_memory_ids: Vec::new(),
             hit_ref_pairs: Vec::new(),
             memory_turn_hits: Vec::new(),
+            hit_summaries: Vec::new(),
             hit_refs: traces.iter().map(|t| t.content_ref.clone()).collect(),
             scope: RunMemoryScopeEvent {
                 namespace: "workspace:test".to_owned(),

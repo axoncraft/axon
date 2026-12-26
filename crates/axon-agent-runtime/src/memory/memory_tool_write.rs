@@ -71,6 +71,10 @@ pub struct CanonicalWriteExtras<'a> {
     pub caused_by: &'a [String],
     /// 派生来源卡片 URI 列表。
     pub derived_from: &'a [String],
+    /// 本轮已采纳的上下文记忆 URI 列表（写后自动关联）。
+    pub context_uris: &'a [String],
+    /// 预测编码低惊奇度时是否自动强化既有卡而非报错拦截。
+    pub auto_reinforce_on_duplicate: bool,
 }
 
 pub(crate) fn execute_write_in_cwd(
@@ -207,17 +211,53 @@ pub(crate) fn execute_write_in_cwd_on_hub(
         extra.confidence_bp,
         extra,
     );
+    let query_vec =
+        if input.supersedes_memory_ids.is_empty() && input.config.memory.embedding.enabled {
+            axon_memory::memory_query_embedding(
+                input.config,
+                &draft.summary,
+                std::time::Duration::from_millis(1_200),
+            )
+            .embedding
+        } else {
+            None
+        };
     let similar_hint = precheck_similar_existing(
+        hub,
+        &scope,
+        &draft,
+        query_vec.as_deref(),
+        input.supersedes_memory_ids.is_empty(),
+        extra.auto_reinforce_on_duplicate,
+        cwd,
+    )?;
+    if extra.auto_reinforce_on_duplicate
+        && let Some(sim) = similar_hint.as_ref()
+        && sim.similarity_bp >= MEMORY_SIMILAR_BLOCK_BASIS_POINTS
+        && let Ok(Some(record)) =
+            hub.reinforce_card_by_id(sim.card_id, Some(&draft.evidence), input.now_ms)
+    {
+        return Ok(build_write_report(
+            Some(record),
+            admission,
+            true,
+            Vec::new(),
+            "disabled",
+            None,
+        ));
+    }
+    precheck_anti_pattern_conflict(
         hub,
         &scope,
         &draft,
         input.supersedes_memory_ids.is_empty(),
         cwd,
     )?;
-    precheck_anti_pattern_conflict(
+    precheck_polarity_contradiction(
         hub,
         &scope,
         &draft,
+        query_vec.as_deref(),
         input.supersedes_memory_ids.is_empty(),
         cwd,
     )?;
@@ -232,6 +272,9 @@ pub(crate) fn execute_write_in_cwd_on_hub(
             cwd_buf.as_deref(),
         )
         .map_err(|error| AxonError::tool_execution_failed(error.to_string()))?;
+    if !outcome.merged_existing {
+        let _ = hub.auto_link_card_by_id(outcome.card.card_id, extra.context_uris, input.now_ms);
+    }
     let superseded_ids = outcome
         .superseded_ids
         .iter()
@@ -256,87 +299,11 @@ pub(crate) fn execute_write_in_cwd_on_hub(
     ))
 }
 
-fn precheck_similar_existing(
-    hub: &std::sync::Arc<axon_memory::MemoryHub>,
-    scope: &axon_memory::MemoryHybridScope,
-    draft: &CardWriteDraft,
-    enabled: bool,
-    cwd: Option<&Path>,
-) -> AxonResult<Option<axon_memory::SimilarExistingCard>> {
-    if !enabled {
-        return Ok(None);
-    }
-    let Some(similar) = hub.find_similar_card_by_tokens(
-        draft.kind,
-        scope,
-        draft.title.as_deref().unwrap_or(""),
-        &draft.tags,
-        &draft.summary,
-        cwd,
-        cwd,
-    )?
-    else {
-        return Ok(None);
-    };
-    if similar.similarity_bp >= MEMORY_SIMILAR_BLOCK_BASIS_POINTS {
-        if similar.summary.trim() == draft.summary.trim() {
-            return Ok(None);
-        }
-        let surprise_bp = axon_memory::compute_surprise_basis_points(
-            similar.similarity_bp,
-            false,
-            draft
-                .anti_pattern
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty()),
-            false,
-        );
-        let preview = similar.summary.trim().chars().take(60).collect::<String>();
-        return Err(AxonError::tool_invalid_arguments(format!(
-            "检测到近似重复记忆（相似度 {:.1}%，similarityBp={}，surpriseBp={}，memoryId={}，uri={}，摘要：{}）：请用 supersedes_memory_ids 替代旧卡或用 revise_in_place 原地修订，不要重复新写。",
-            f64::from(similar.similarity_bp) / 100.0,
-            similar.similarity_bp,
-            surprise_bp,
-            similar.card_id,
-            similar.uri,
-            preview
-        )));
-    }
-    Ok(Some(similar))
-}
-
-fn precheck_anti_pattern_conflict(
-    hub: &std::sync::Arc<axon_memory::MemoryHub>,
-    scope: &axon_memory::MemoryHybridScope,
-    draft: &CardWriteDraft,
-    enabled: bool,
-    cwd: Option<&Path>,
-) -> AxonResult<()> {
-    if !enabled {
-        return Ok(());
-    }
-    let Some(conflict) = hub.find_anti_pattern_conflict(
-        draft.kind,
-        scope,
-        draft.title.as_deref().unwrap_or(""),
-        &draft.summary,
-        cwd,
-        cwd,
-    )?
-    else {
-        return Ok(());
-    };
-    let preview = conflict
-        .anti_pattern
-        .trim()
-        .chars()
-        .take(80)
-        .collect::<String>();
-    Err(AxonError::tool_invalid_arguments(format!(
-        "命中已有反模式约束（antiPatternBp={}，memoryId={}，uri={}，anti_pattern：{}）：本次写入与既有规则的反模式冲突，请勿重复记录该反模式；若确需改判，请用 supersedes_memory_ids 替代旧卡或 revise_in_place 原地修订。",
-        conflict.similarity_bp, conflict.card_id, conflict.uri, preview
-    )))
-}
+#[path = "memory_write_precheck.rs"]
+mod precheck;
+use precheck::{
+    precheck_anti_pattern_conflict, precheck_polarity_contradiction, precheck_similar_existing,
+};
 
 fn build_write_report(
     record: Option<MemoryCardRecord>,

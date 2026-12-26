@@ -6,7 +6,7 @@ use super::skeleton::{TurnSkeleton, collect_recent_turn_skeletons};
 use crate::agent_model_tool_history::normalize_provider_history;
 use crate::{
     AVAILABLE_SKILLS_START_MARKER, AgentModelMessage, AgentModelMessageKind, AgentRuntimeNoteKind,
-    CanonicalCheckpoint, WORKSPACE_INSTRUCTIONS_START_MARKER,
+    CanonicalCheckpoint, WORKSPACE_INSTRUCTIONS_START_MARKER, WORKSPACE_MEMORY_START_MARKER,
     agent_session_stable_context::{
         is_cross_workspace_stable_message, is_stable_prefix_context_message,
         is_workspace_stable_message,
@@ -242,6 +242,7 @@ fn prepend_carried_workspace_context(
     for marker in [
         WORKSPACE_INSTRUCTIONS_START_MARKER,
         AVAILABLE_SKILLS_START_MARKER,
+        WORKSPACE_MEMORY_START_MARKER,
     ] {
         if stable_messages
             .iter()

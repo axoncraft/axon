@@ -35,6 +35,13 @@ pub(super) fn pack_recall_hits(
     max_tokens: usize,
 ) -> (Vec<MemoryHybridHit>, RecallBudgetStats) {
     let candidate_count = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    // 尾部相对截断：当最高分已强命中时，剔除非锚点且远低于头部的弱噪尾项。
+    if let Some(top_score) = candidates.iter().map(|h| h.score_basis_points).max()
+        && top_score >= 4_000
+    {
+        let floor = (u32::from(top_score) * 38 / 100) as u16;
+        candidates.retain(|h| h.record.palace_anchor || h.score_basis_points >= floor);
+    }
     let mut compacted_count = 0_u32;
     let mut saved_tokens = 0_u32;
     for hit in &mut candidates {

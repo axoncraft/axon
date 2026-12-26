@@ -150,6 +150,7 @@ pub(crate) fn memory_view(record: &MemoryCardRecord, include_full: bool) -> Valu
         "supersededByUri": record.superseded_by_uri,
         "relativePath": record.relative_path,
         "disputed": record.disputed,
+        "upstreamDisputed": record.upstream_disputed,
         "palaceAnchor": record.palace_anchor,
         "palaceLoci": record.palace_loci,
         "modality": record.modality,

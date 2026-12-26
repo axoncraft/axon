@@ -95,6 +95,63 @@ impl LibraryRuntime {
         })
     }
 
+    /// 结合词面 Jaccard 与可选语义向量余弦相似度查找最相似活跃卡（取两者高分）。
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn find_similar_card_semantic(
+        &self,
+        namespace_ref: &str,
+        kind: MemoryKind,
+        title: &str,
+        tags: &[String],
+        summary: &str,
+        query_vec: Option<&[f32]>,
+        vector_store: &crate::embedding::MemoryVectorStore,
+        min_similarity_bp: u16,
+    ) -> Option<SimilarExistingCard> {
+        let candidate = similarity_tokens(title, tags, summary);
+        let table = self.read_snapshot();
+        let mut best: Option<(u16, &MemoryCard)> = None;
+        for entry in table.cards_by_path.values() {
+            let card = &entry.0;
+            if card.namespace_ref != namespace_ref
+                || card.kind != kind
+                || card.archived
+                || table.is_superseded(card)
+            {
+                continue;
+            }
+            let lex_bp = if candidate.is_empty() {
+                0
+            } else {
+                let existing = similarity_tokens(&card.title, &card.tags, &card.summary);
+                token_jaccard_basis_points(&candidate, &existing)
+            };
+            let vec_bp = query_vec
+                .and_then(|qv| {
+                    let existing_vec = self.vector_for_card(card, vector_store)?;
+                    if existing_vec.len() != qv.len() {
+                        return None;
+                    }
+                    let sim = axon_memory_simd::cosine_similarity(qv, &existing_vec);
+                    (sim >= 0.90).then(|| (sim * 10_000.0).round().clamp(0.0, 10_000.0) as u16)
+                })
+                .unwrap_or(0);
+            let similarity_bp = lex_bp.max(vec_bp);
+            if similarity_bp >= min_similarity_bp
+                && best.is_none_or(|(current, _)| similarity_bp > current)
+            {
+                best = Some((similarity_bp, card));
+            }
+        }
+        best.map(|(similarity_bp, card)| SimilarExistingCard {
+            card_id: card.card_id,
+            uri: card.uri.clone(),
+            summary: card.summary.clone(),
+            similarity_bp,
+        })
+    }
+
     /// 按候选标题+摘要 token 覆盖度查找同命名空间、同 kind 已有卡片的反模式约束。
     #[must_use]
     pub fn find_anti_pattern_conflict(

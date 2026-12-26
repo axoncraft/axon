@@ -78,9 +78,19 @@ fn memory_recall_line(hit: &MemoryHybridHit) -> Option<String> {
     } else {
         ""
     };
+    let upstream_disputed_part = if hit.record.upstream_disputed {
+        " upstream_disputed=true"
+    } else {
+        ""
+    };
+    let edges_part = if hit.record.graph_edge_count > 0 {
+        format!(" related_edges={}", hit.record.graph_edge_count)
+    } else {
+        String::new()
+    };
 
     Some(format!(
-        "layer={} memory_id={} uri={} kind={} content_ref={}{title_part}{cue_part}{anti_part}{disputed_part} summary={}",
+        "layer={} memory_id={} uri={} kind={} content_ref={}{title_part}{cue_part}{anti_part}{disputed_part}{upstream_disputed_part}{edges_part} summary={}",
         memory_recall_layer_label(layer),
         hit.record.record.id.0,
         hit.record.uri,

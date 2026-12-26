@@ -6,8 +6,7 @@ use axon_domain::MemoryKind;
 
 use crate::card::types::{MemoryCard, MemoryCardRecord};
 use crate::embedding::MemoryVectorStore;
-use crate::index::lexical::LexicalIndex;
-use crate::retrieval::{MemoryHybridExplain, MemoryHybridHit, MemoryHybridQuery};
+use crate::retrieval::{MemoryHybridHit, MemoryHybridQuery};
 
 use super::library::LibraryRuntime;
 use crate::library_card_ops::read_palace_documents;
@@ -107,193 +106,13 @@ impl LibraryRuntime {
         vector_store: &MemoryVectorStore,
         snap: &crate::library::CardTableSnapshot,
     ) -> Vec<MemoryHybridHit> {
-        let matches_filters = |card: &MemoryCard| -> bool {
-            if card.archived || snap.is_superseded(card) {
-                return false;
-            }
-            if let Some(m) = query
-                .modality
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !card.modality.eq_ignore_ascii_case(m)
-            {
-                return false;
-            }
-            if let Some(sc) = query.scope.as_ref() {
-                let ns = sc.namespace_ref.trim();
-                if ns == crate::scope::MEMORY_GLOBAL_NAMESPACE_REF {
-                    if !card.is_personal() {
-                        return false;
-                    }
-                } else if !ns.is_empty() && card.namespace_ref != ns {
-                    return false;
-                }
-                if let Some(user_ref) = sc
-                    .user_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|u| !u.is_empty())
-                    && card.user_ref.as_deref() != Some(user_ref)
-                {
-                    return false;
-                }
-            }
-            if let Some(kinds) = query.kinds.as_ref()
-                && !kinds.contains(&card.kind)
-            {
-                return false;
-            }
-            if let Some((start, end)) = query.time_range {
-                let ts = card.updated_at_ms as i64;
-                if ts < start || ts > end {
-                    return false;
-                }
-            }
-            true
-        };
-
-        let active_cards: Vec<&MemoryCard> = snap
-            .cards_by_path
-            .values()
-            .map(|entry| &entry.0)
-            .filter(|card| matches_filters(card))
-            .collect();
-        if active_cards.is_empty() {
-            return Vec::new();
-        }
-
-        let lex_input: Vec<(usize, String, String)> = active_cards
-            .iter()
-            .enumerate()
-            .map(|(idx, c)| {
-                (
-                    idx,
-                    format!(
-                        "{} {} {} {} {}",
-                        c.title,
-                        c.tags.join(" "),
-                        c.summary,
-                        c.evidence,
-                        c.body
-                    ),
-                    c.trigger_cue.clone(),
-                )
-            })
-            .collect();
-        let lex_index = LexicalIndex::build(&lex_input);
-
-        let eff_limit = if query.max_tokens.is_some() {
-            query
-                .limit
-                .max(crate::retrieval::knapsack::TOKEN_BUDGET_CANDIDATE_POOL)
-        } else {
-            query.limit
-        };
-        let candidate_limit = (eff_limit * 6).clamp(64, 1_200);
-        let mut lex_map: HashMap<usize, (usize, f32, bool)> = HashMap::new();
-        for (rank, (idx, score, trig)) in lex_index
-            .search(&query.query_text, candidate_limit, None)
-            .into_iter()
-            .enumerate()
-        {
-            lex_map.insert(idx, (rank + 1, score, trig));
-        }
-
-        let mut vec_map: HashMap<usize, (usize, f32)> = HashMap::new();
-        if let Some(qv) = query_embedding.filter(|v| !v.is_empty()) {
-            let mut scored: Vec<(usize, f32)> = active_cards
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, card)| {
-                    vector_store.get(&card.uri).and_then(|vec| {
-                        (vec.len() == qv.len())
-                            .then(|| (idx, crate::embedding::cosine_distance(qv, &vec)))
-                    })
-                })
-                .collect();
-            scored.sort_by(|a, b| a.1.total_cmp(&b.1));
-            for (rank, (idx, dist)) in scored.into_iter().take(candidate_limit).enumerate() {
-                vec_map.insert(idx, (rank + 1, dist));
-            }
-        }
-
-        let mut candidates: Vec<(f32, usize)> = Vec::new();
-        let mut seen: HashSet<usize> = lex_map.keys().copied().collect();
-        seen.extend(vec_map.keys().copied());
-        for idx in seen {
-            let lr = lex_map.get(&idx);
-            let vr = vec_map.get(&idx);
-            if lr.is_none() && vr.is_none_or(|(_, d)| *d > 0.55) {
-                continue;
-            }
-            let text_part = lr.map_or(0.0, |(_, s, _)| *s);
-            let vec_dist = vr.map(|(_, d)| *d);
-            let trig_hit = lr.is_some_and(|(_, _, t)| *t);
-            let stats =
-                self.card_stats_with_snapshot(active_cards[idx], self.sidecar.load().as_deref());
-            let fused = crate::retrieval::pipeline_types::fused_score(
-                text_part,
-                vec_dist,
-                trig_hit,
-                active_cards[idx],
-                stats,
-                query.now_ms,
-            );
-            candidates.push((fused, idx));
-        }
-        candidates.sort_by(|a, b| {
-            b.0.total_cmp(&a.0).then_with(|| {
-                active_cards[b.1]
-                    .updated_at_ms
-                    .cmp(&active_cards[a.1].updated_at_ms)
-                    .then_with(|| active_cards[a.1].card_id.cmp(&active_cards[b.1].card_id))
-            })
-        });
-        if query.max_tokens.is_none() {
-            candidates.truncate(query.limit);
-        }
-
-        let hits: Vec<MemoryHybridHit> = candidates
-            .into_iter()
-            .map(|(fused, idx)| {
-                let card = active_cards[idx];
-                let stats = self.card_stats_with_snapshot(card, self.sidecar.load().as_deref());
-                let record = card.to_record(query.now_ms, None, stats);
-                let gov_bp = record.decayed_score_basis_points_for(query.now_ms);
-                let lr = lex_map.get(&idx);
-                let vr = vec_map.get(&idx);
-                MemoryHybridHit {
-                    record,
-                    score_basis_points: (fused * 10_000.0).round().clamp(1.0, 10_000.0) as u16,
-                    text_score: lr.map(|(_, s, _)| *s),
-                    vector_distance: vr.map(|(_, d)| *d),
-                    text_rank: lr.map(|(r, _, _)| *r),
-                    vector_rank: vr.map(|(r, _)| *r),
-                    explain: MemoryHybridExplain {
-                        text_component_basis_points: lr.map_or(0, |(_, s, _)| {
-                            (s / (s + 4.0) * 10_000.0).clamp(0.0, 10_000.0) as u16
-                        }),
-                        vector_component_basis_points: vr.map_or(0, |(_, d)| {
-                            ((1.0 - d) * 10_000.0).clamp(0.0, 10_000.0) as u16
-                        }),
-                        governance_component_basis_points: gov_bp,
-                        weights: if vr.is_some() {
-                            "0.45*bm25+0.45*vector+0.10*governance"
-                        } else {
-                            "0.85*bm25+0.15*governance"
-                        },
-                    },
-                }
-            })
-            .collect();
-        if let Some(budget) = query.max_tokens {
-            let mut packed = crate::retrieval::pack_scored_hits_by_token_budget(hits, budget);
-            packed.truncate(query.limit);
-            packed
-        } else {
-            hits
-        }
+        crate::retrieval::fallback_search::search_in_memory_table(
+            self,
+            query,
+            query_embedding,
+            vector_store,
+            snap,
+        )
     }
 
     /// 分页列出卡片（支持 kind=Any、status、namespace、owner 可见性与关键词过滤）。
@@ -363,23 +182,27 @@ impl LibraryRuntime {
                     }
                     _ => {}
                 }
-                if let Some(ref ids) = q_matched {
-                    if !ids.contains(&card.card_id) {
-                        return false;
-                    }
-                } else if let Some(ref needle) = q_lower {
-                    let hay = format!(
-                        "{} {} {} {} {} {}",
-                        card.title,
-                        card.tags.join(" "),
-                        card.trigger_cue,
-                        card.summary,
-                        card.evidence,
-                        card.body
-                    )
-                    .to_lowercase();
-                    if !hay.contains(needle.as_str()) {
-                        return false;
+                if let Some(ref needle) = q_lower {
+                    let matched_by_search = q_matched
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&card.card_id));
+                    if !matched_by_search {
+                        let hay = format!(
+                            "{} {} {} {} {} {} {}",
+                            card.uri,
+                            card.title,
+                            card.tags.join(" "),
+                            card.trigger_cue,
+                            card.summary,
+                            card.evidence,
+                            card.body
+                        )
+                        .to_lowercase();
+                        let matched_by_text = hay.contains(needle.as_str())
+                            || needle.split_whitespace().all(|term| hay.contains(term));
+                        if !matched_by_text {
+                            return false;
+                        }
                     }
                 }
                 true
@@ -643,6 +466,52 @@ impl LibraryRuntime {
                 })
             })
             .count()
+    }
+
+    /// 返回卡片的 1 跳图谱邻居：`(edge_type, target_uri, target_summary)`，按 `(edge_type, target_uri)` 去重并限量。
+    #[must_use]
+    pub fn related_neighbors(
+        &self,
+        card_id: u64,
+        limit: usize,
+    ) -> Vec<(String, String, Option<String>)> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let snap = self.read_snapshot();
+        let Some(card) = snap
+            .id_to_path
+            .get(&card_id)
+            .map(|path| &snap.cards_by_path[path].0)
+        else {
+            return Vec::new();
+        };
+        let mut by_uri: HashMap<&str, &str> = HashMap::with_capacity(snap.cards_by_path.len());
+        for entry in snap.cards_by_path.values() {
+            by_uri.insert(entry.0.uri.as_str(), entry.0.summary.as_str());
+        }
+        let mut out = Vec::new();
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let groups: [(&str, &[String]); 4] = [
+            ("depends_on", card.depends_on.as_slice()),
+            ("caused_by", card.caused_by.as_slice()),
+            ("derived_from", card.derived_from.as_slice()),
+            ("supersedes", card.supersedes.as_slice()),
+        ];
+        for (edge_type, targets) in groups {
+            for target_uri in targets {
+                let target = target_uri.trim();
+                if target.is_empty() || !seen.insert((edge_type, target)) {
+                    continue;
+                }
+                let summary = by_uri.get(target).map(|s| (*s).to_owned());
+                out.push((edge_type.to_owned(), target.to_owned(), summary));
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        out
     }
 
     /// 解析诊断列表。

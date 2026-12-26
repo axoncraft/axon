@@ -8,8 +8,8 @@ use axon_config::ConfigLoader;
 use axon_memory::MemoryHub;
 use axon_session::WorkspaceStore;
 
-/// 记忆后台维护周期（6 小时）。
-pub(crate) const MEMORY_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 3_600);
+/// 记忆后台维护周期（1 小时）。
+pub(crate) const MEMORY_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(3_600);
 
 static MAINTENANCE_INFLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -70,15 +70,23 @@ pub(crate) fn maintain_memory_if_due(config_path: &Path, last_run: &mut Instant)
                     if maintenance.trash_cleaned > 0
                         || maintenance.auto_archived > 0
                         || maintenance.auto_merged_clusters > 0
+                        || maintenance.graph_links_added > 0
+                        || maintenance.graph_links_repointed > 0
+                        || maintenance.graph_dangling_pruned > 0
+                        || maintenance.coactivation_promoted > 0
                         || backfilled > 0
                         || compacted > 0
                     {
                         axon_logger::debug(&format!(
-                            "记忆后台维护完成: trash_cleaned={}, auto_archived={}, auto_merged_clusters={}, auto_merged_cards={}, backfilled={backfilled}, compacted={compacted}",
+                            "记忆后台维护完成: trash_cleaned={}, auto_archived={}, auto_merged_clusters={}, auto_merged_cards={}, graph_added={}, graph_repointed={}, graph_pruned={}, coact_promoted={}, backfilled={backfilled}, compacted={compacted}",
                             maintenance.trash_cleaned,
                             maintenance.auto_archived,
                             maintenance.auto_merged_clusters,
-                            maintenance.auto_merged_cards
+                            maintenance.auto_merged_cards,
+                            maintenance.graph_links_added,
+                            maintenance.graph_links_repointed,
+                            maintenance.graph_dangling_pruned,
+                            maintenance.coactivation_promoted
                         ));
                     }
                 }

@@ -82,6 +82,8 @@ pub(super) struct DurableGovernancePayload {
 struct DurableMemoryRecall {
     hit_memory_ids: Vec<u64>,
     memory_turn_hits: Vec<DurableMemoryTurnHit>,
+    #[serde(default)]
+    hit_summaries: Vec<(String, String)>,
     hit_refs: Vec<String>,
     namespace: String,
     repo: Option<String>,
@@ -210,6 +212,7 @@ impl DurableMemoryRecall {
                     content_ref: hit.content_ref.clone(),
                 })
                 .collect(),
+            hit_summaries: event.hit_summaries.clone(),
             hit_refs: event.hit_refs.clone(),
             namespace: event.scope.namespace.clone(),
             repo: event.scope.repo.clone(),
@@ -260,6 +263,7 @@ impl DurableMemoryRecall {
                 .map(|hit| (hit.memory_id, hit.content_ref.clone()))
                 .collect(),
             memory_turn_hits,
+            hit_summaries: self.hit_summaries,
             hit_refs: self.hit_refs,
             scope: RunMemoryScopeEvent {
                 namespace: self.namespace,

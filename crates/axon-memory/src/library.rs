@@ -13,8 +13,9 @@ use crate::card::types::{
 };
 use crate::embedding::MemoryVectorStore;
 use crate::library_card_ops::{
-    allocate_id_and_uri, apply_optional_fields, normalize_library_root, normalize_tags,
-    relative_card_path, scan_cards_from_paths, validate_draft,
+    allocate_id_and_uri, apply_optional_fields_merge, apply_optional_fields_replace,
+    auto_extract_tags, normalize_library_root, normalize_tags, relative_card_path,
+    scan_cards_from_paths, validate_draft,
 };
 use crate::retrieval::pipeline_types::OverlayState;
 use crate::retrieval::sidecar_snapshot::IndexSnapshot;
@@ -350,7 +351,7 @@ impl LibraryRuntime {
                         .trim()
                         .to_owned();
             }
-            apply_optional_fields(&mut updated, &draft);
+            apply_optional_fields_merge(&mut updated, &draft);
             for uri in &supersedes_uris {
                 if !updated.supersedes.contains(uri) {
                     updated.supersedes.push(uri.clone());
@@ -373,7 +374,11 @@ impl LibraryRuntime {
                     draft.anti_pattern.as_deref().unwrap_or(""),
                 ),
                 kind: draft.kind,
-                tags: normalize_tags(draft.tags.clone()),
+                tags: if draft.tags.is_empty() {
+                    auto_extract_tags(draft.title.as_deref().unwrap_or(""), canonical_summary)
+                } else {
+                    normalize_tags(draft.tags.clone())
+                },
                 archived: false,
                 confidence_bp: draft.confidence_bp.min(10_000),
                 importance_bp: draft.importance_bp.min(10_000),
@@ -478,6 +483,9 @@ impl LibraryRuntime {
                     next.insert_card_shared(old_path.clone(), old_updated, old_status);
                     self.update_known_stamp(&old_path);
                 }
+                crate::library_graph_evolution::cascade_supersedes_in_table(
+                    self, &mut next, old_uri, &card.uri, now_ms,
+                );
                 superseded_ids.push(old_id);
             }
         }
@@ -522,7 +530,7 @@ impl LibraryRuntime {
         let mut updated = existing;
         updated.summary = draft.summary.trim().to_owned();
         updated.evidence = draft.evidence.trim().to_owned();
-        apply_optional_fields(&mut updated, draft);
+        apply_optional_fields_replace(&mut updated, draft);
         updated.tags = normalize_tags(draft.tags.clone());
         updated.body = draft
             .body
@@ -539,6 +547,22 @@ impl LibraryRuntime {
         self.replace_table(next);
         self.update_known_stamp(&path);
         Ok(updated)
+    }
+
+    /// 预测编码强化既有活跃卡：幂等追加证据并刷新 `updated_at_ms`。
+    pub fn reinforce_existing_card(
+        &self,
+        card_id: u64,
+        extra_evidence: Option<&str>,
+        now_ms: u64,
+    ) -> AxonResult<MemoryCard> {
+        self.mutate_card(card_id, now_ms, |card| {
+            if let Some(ev) = extra_evidence.map(str::trim).filter(|s| !s.is_empty())
+                && !card.evidence.lines().any(|line| line.trim() == ev)
+            {
+                card.evidence = format!("{}\n{ev}", card.evidence.trim()).trim().to_owned();
+            }
+        })
     }
 
     /// 归档 / 取消归档。
@@ -563,6 +587,7 @@ impl LibraryRuntime {
             .get(&card_id)
             .cloned()
             .ok_or_else(|| AxonError::memory_persistence(format!("卡片不存在: {card_id}")))?;
+        let removed_uri = next.find_by_id(card_id).map(|(c, _)| c.uri.clone());
         if path.exists() {
             std::fs::remove_file(&path)
                 .map_err(|e| AxonError::memory_persistence(format!("删除卡片失败: {e}")))?;
@@ -570,6 +595,14 @@ impl LibraryRuntime {
         next.remove_card_shared(&path);
         if let Ok(mut g) = self.refresh_state.lock() {
             g.known.remove(&path);
+        }
+        if let Some(uri) = removed_uri.as_deref() {
+            crate::library_graph_evolution::prune_dangling_refs_in_table(
+                self,
+                &mut next,
+                uri,
+                crate::now_unix_ms(),
+            );
         }
         next.rebuild_relations();
         self.replace_table(next);
@@ -586,6 +619,7 @@ impl LibraryRuntime {
             .get(&card_id)
             .cloned()
             .ok_or_else(|| AxonError::memory_persistence(format!("卡片不存在: {card_id}")))?;
+        let removed_uri = next.find_by_id(card_id).map(|(c, _)| c.uri.clone());
         let trash_dir = self.library_root.join(".trash");
         std::fs::create_dir_all(&trash_dir)
             .map_err(|e| AxonError::memory_persistence(format!("创建回收目录失败: {e}")))?;
@@ -597,6 +631,11 @@ impl LibraryRuntime {
         next.remove_card_shared(&path);
         if let Ok(mut g) = self.refresh_state.lock() {
             g.known.remove(&path);
+        }
+        if let Some(uri) = removed_uri.as_deref() {
+            crate::library_graph_evolution::prune_dangling_refs_in_table(
+                self, &mut next, uri, now_ms,
+            );
         }
         next.rebuild_relations();
         self.replace_table(next);

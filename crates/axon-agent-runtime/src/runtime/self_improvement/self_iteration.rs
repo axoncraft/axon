@@ -22,8 +22,8 @@ pub const SELF_ITERATION_MEMORY_WEAK_TASK_MESSAGE: &str = "仅复盘随附的 tu
 const SELF_ITERATION_CONTEXT_HEADER: &str =
     "\n\n以下 JSON 是运行时构建的有界事实包，禁止补造其中不存在的执行事实：\n";
 const SELF_ITERATION_CARD_CONTEXT_HEADER: &str = "\n\n以下 JSON 是运行时构建的反思索引卡，只含引用、指纹与显著度，不含任何正文：需要原文时按 trace_id 或 receipt_ref 调用 builtin.turn_trace，禁止补造卡片里不存在的执行事实：\n";
-/// 反思候选可携带的卡片短标题与触发线索提示。
-pub const SELF_ITERATION_CARD_FIELDS_HINT: &str = "候选对象可额外带 title（≤24 字短标题）与 triggerCue（≤60 字，写清在什么任务、报错或语境下应想起这条记忆）。";
+/// 反思候选可携带的卡片短标题、触发线索与关系图谱提示。
+pub const SELF_ITERATION_CARD_FIELDS_HINT: &str = "候选对象可额外带 title（<=24 字短标题）、triggerCue（<=60 字，写清在什么任务、报错或语境下应想起这条记忆）、antiPattern（反模式/禁用做法）、palaceLoci（巡检路线锚点数组）、dependsOn / causedBy / derivedFrom（关联的 mem:// URI 数组）。";
 
 /// 自我迭代规划输入。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -84,6 +84,10 @@ pub(super) fn run_memory_quality(
         "negativeConfidenceOffsetRecords": report.negative_confidence_offset_records,
         "mediaCatalogedRecords": report.media_cataloged_records,
         "graphLinkedRecords": report.graph_linked_records,
+        "orphanActiveRecords": report.orphan_active_records,
+        "graphConnectivityBasisPoints": report.graph_connectivity_basis_points,
+        "coactivationPairCount": report.coactivation_pair_count,
+        "unresolvedContradictionCount": report.unresolved_contradiction_count,
         "qualityGatePassed": report.quality_gate_passed,
         "reason": report.reason,
     });

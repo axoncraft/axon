@@ -9,7 +9,7 @@ use crate::card::codec::read_card_file;
 use crate::card::types::{CARD_BODY_MAX_CHARS, CardDiagnostic, CardWriteDraft, MemoryCard};
 use crate::library::CardTableSnapshot;
 
-pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraft) {
+pub(crate) fn apply_optional_fields_replace(card: &mut MemoryCard, draft: &CardWriteDraft) {
     if let Some(title) = draft.title.as_deref() {
         card.title = title.trim().to_owned();
     }
@@ -45,6 +45,77 @@ pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraf
     card.depends_on = normalize_uri_list(&draft.depends_on);
     card.derived_from = normalize_uri_list(&draft.derived_from);
     card.caused_by = normalize_uri_list(&draft.caused_by);
+}
+
+/// 同摘要合并写入时使用：保留旧卡已有的锚点、巡检位置、标签与图谱关系（只做并集追加与布尔 OR）。
+pub(crate) fn apply_optional_fields_merge(card: &mut MemoryCard, draft: &CardWriteDraft) {
+    if let Some(title) = draft
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card.title = title.to_owned();
+    }
+    if let Some(cue) = draft
+        .trigger_cue
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card.trigger_cue = cue.to_owned();
+    }
+    if let Some(anti_pattern) = draft
+        .anti_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card.anti_pattern = crate::card::types::normalize_anti_pattern(anti_pattern);
+    }
+    if !draft.tags.is_empty() {
+        let mut combined = card.tags.clone();
+        combined.extend(draft.tags.iter().cloned());
+        card.tags = normalize_tags(combined);
+    }
+    if let Some(body) = draft
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card.body = body.chars().take(CARD_BODY_MAX_CHARS).collect();
+    }
+    card.palace_anchor |= draft.palace_anchor;
+    merge_string_list(&mut card.palace_loci, &draft.palace_loci);
+    if let Some(m) = draft
+        .modality
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower = m.to_ascii_lowercase();
+        if lower != "text" || card.modality.trim().is_empty() {
+            card.modality = lower;
+        }
+    } else if card.modality.trim().is_empty() {
+        card.modality = "text".to_owned();
+    }
+    merge_string_list(&mut card.depends_on, &normalize_uri_list(&draft.depends_on));
+    merge_string_list(
+        &mut card.derived_from,
+        &normalize_uri_list(&draft.derived_from),
+    );
+    merge_string_list(&mut card.caused_by, &normalize_uri_list(&draft.caused_by));
+}
+
+fn merge_string_list(target: &mut Vec<String>, incoming: &[String]) {
+    for value in incoming {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() && !target.iter().any(|existing| existing == trimmed) {
+            target.push(trimmed.to_owned());
+        }
+    }
 }
 
 pub(crate) fn normalize_uri_list(values: &[String]) -> Vec<String> {
@@ -145,6 +216,21 @@ pub(crate) fn validate_draft(draft: &CardWriteDraft) -> AxonResult<()> {
         return Err(AxonError::invalid_input("evidence 不能超过 20000 字符"));
     }
     Ok(())
+}
+
+/// 当写入未指定标签时，从 `title + summary` 自动提取最多 3 个高信息短词作为默认标签。
+pub(crate) fn auto_extract_tags(title: &str, summary: &str) -> Vec<String> {
+    let text = format!("{title} {summary}");
+    let mut freq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for tok in crate::index::tokenize::informative_tokens(&text) {
+        let len = tok.chars().count();
+        if (2..=16).contains(&len) {
+            *freq.entry(tok).or_insert(0) += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = freq.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(3).map(|(k, _)| k).collect()
 }
 
 pub(crate) fn normalize_tags(tags: Vec<String>) -> Vec<String> {

@@ -24,8 +24,10 @@ thread_local! {
 struct Bm25Scratch {
     scores: Vec<f32>,
     trig: Vec<bool>,
+    info_hits: Vec<u16>,
+    matched_idf: Vec<f32>,
     touched: Vec<u32>,
-    out: Vec<(u32, f32, bool)>,
+    out: Vec<(u32, f32, bool, u16, f32)>,
 }
 
 /// 已挂载的不可变代际索引快照（mmap 向量矩阵保活，热元数据与倒排预载为连续 Vec，Arc 共享给并发读线程）。
@@ -309,20 +311,25 @@ impl IndexSnapshot {
         total_docs: f32,
         avg_doc_len: f32,
         top_k: usize,
-        out: &mut Vec<(u32, f32, bool)>,
+        query_idf_total_out: &mut f32,
+        out: &mut Vec<(u32, f32, bool, u16, f32)>,
     ) {
         out.clear();
+        *query_idf_total_out = 0.0;
         BM25_SCRATCH.with(|cell| {
             let mut buf = cell.borrow_mut();
             buf.touched.clear();
             if buf.scores.len() < self.record_count {
                 buf.scores.resize(self.record_count, 0.0);
                 buf.trig.resize(self.record_count, false);
+                buf.info_hits.resize(self.record_count, 0);
+                buf.matched_idf.resize(self.record_count, 0.0);
             }
             let doc_lens = self.doc_lens();
             let inv_avg_scale = 2.2 * avg_doc_len;
             let norm_bias = 0.3 * avg_doc_len;
             for (ti, term) in terms.iter().enumerate() {
+                let is_info_term = term.chars().count() >= 2;
                 let Some(post_bytes) = self.inverted_postings_bytes(term.as_str()) else {
                     if let Some(slot) = df_out.get_mut(ti) {
                         *slot = 0;
@@ -348,7 +355,12 @@ impl IndexSnapshot {
                     *slot = df;
                 }
                 let total_df = (df + extra_overlay_df.get(ti).copied().unwrap_or(0)).max(1) as f32;
-                let idf = ((total_docs - total_df + 0.5) / (total_df + 0.5) + 1.0).ln();
+                let idf = ((total_docs - total_df + 0.5) / (total_df + 0.5) + 1.0)
+                    .ln()
+                    .max(0.0);
+                if is_info_term && (df > 0 || extra_overlay_df.get(ti).copied().unwrap_or(0) > 0) {
+                    *query_idf_total_out += idf;
+                }
                 for chunk in chunks {
                     let row = u32::from_le_bytes(chunk[0..4].try_into().unwrap_or([0; 4]));
                     if (row as usize) >= self.record_count {
@@ -381,17 +393,23 @@ impl IndexSnapshot {
                         let norm =
                             (ttf * inv_avg_scale) / (ttf * avg_doc_len + norm_bias + 0.9 * doc_len);
                         buf.scores[idx] += idf * norm;
+                        if is_info_term {
+                            buf.info_hits[idx] = buf.info_hits[idx].saturating_add(1);
+                            buf.matched_idf[idx] += idf;
+                        }
                     }
                 }
             }
             let Bm25Scratch {
                 scores,
                 trig,
+                info_hits,
+                matched_idf,
                 touched,
                 out: scratch_out,
             } = &mut *buf;
             scratch_out.clear();
-            let cmp_score = |a: &(u32, f32, bool), b: &(u32, f32, bool)| {
+            let cmp_score = |a: &(u32, f32, bool, u16, f32), b: &(u32, f32, bool, u16, f32)| {
                 b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
             };
             if top_k > 0 && touched.len() > top_k * 4 {
@@ -401,8 +419,12 @@ impl IndexSnapshot {
                     let idx = r as usize;
                     let sc = scores[idx];
                     let tg = trig[idx];
+                    let ih = info_hits[idx];
+                    let mi = matched_idf[idx];
                     scores[idx] = 0.0;
                     trig[idx] = false;
+                    info_hits[idx] = 0;
+                    matched_idf[idx] = 0.0;
                     if sc <= 0.0 {
                         continue;
                     }
@@ -411,7 +433,7 @@ impl IndexSnapshot {
                     {
                         continue;
                     }
-                    scratch_out.push((r, sc, tg));
+                    scratch_out.push((r, sc, tg, ih, mi));
                     if scratch_out.len() >= top_k * 2 {
                         scratch_out.select_nth_unstable_by(top_k - 1, cmp_score);
                         scratch_out.truncate(top_k);
@@ -424,10 +446,14 @@ impl IndexSnapshot {
                     let idx = r as usize;
                     let sc = scores[idx];
                     let tg = trig[idx];
+                    let ih = info_hits[idx];
+                    let mi = matched_idf[idx];
                     scores[idx] = 0.0;
                     trig[idx] = false;
+                    info_hits[idx] = 0;
+                    matched_idf[idx] = 0.0;
                     if sc > 0.0 {
-                        scratch_out.push((r, sc, tg));
+                        scratch_out.push((r, sc, tg, ih, mi));
                     }
                 }
             }

@@ -268,6 +268,7 @@ fn stable_message_segment_label(
                 "workspace_instructions".to_owned()
             }
             Some(WorkspaceStableContextKind::AvailableSkills) => "available_skills".to_owned(),
+            Some(WorkspaceStableContextKind::WorkspaceMemory) => "workspace_memory".to_owned(),
             None => "workspace_stable".to_owned(),
         },
         PromptCacheSegmentKind::Config => "config".to_owned(),

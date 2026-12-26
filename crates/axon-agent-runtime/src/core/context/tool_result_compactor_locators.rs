@@ -79,6 +79,13 @@ fn format_tool_locator(
     }) {
         details.push(format!("ref={ref_path}"));
     }
+    if tool.starts_with("builtin.memory_") {
+        if let Some(uri) = locator_field_str(obj, meta, "uri") {
+            details.push(format!("uri={uri}"));
+        } else if let Some(uris) = memory_uris(obj, meta) {
+            details.push(format!("uris=[{}]", uris.join(", ")));
+        }
+    }
     if details.is_empty() {
         return None;
     }
@@ -184,4 +191,36 @@ fn locator_ref(obj: &Map<String, Value>, meta: Option<&Map<String, Value>>) -> O
     locator_field_str(obj, meta, "artifactPath")
         .or_else(|| locator_field_str(obj, meta, "archivePath"))
         .map(ToOwned::to_owned)
+}
+
+fn memory_uris(obj: &Map<String, Value>, meta: Option<&Map<String, Value>>) -> Option<Vec<String>> {
+    let mut uris = Vec::new();
+    let collect = |items: &[Value], out: &mut Vec<String>| {
+        for item in items {
+            if let Some(uri) = item
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !out.iter().any(|existing| existing == uri)
+            {
+                out.push(uri.to_owned());
+            }
+        }
+    };
+    if let Some(cards) = obj
+        .get("cards")
+        .or_else(|| meta.and_then(|m| m.get("cards")))
+        .and_then(Value::as_array)
+    {
+        collect(cards, &mut uris);
+    }
+    if let Some(hits) = obj
+        .get("hits")
+        .or_else(|| meta.and_then(|m| m.get("hits")))
+        .and_then(Value::as_array)
+    {
+        collect(hits, &mut uris);
+    }
+    (!uris.is_empty()).then_some(uris)
 }

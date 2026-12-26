@@ -51,6 +51,8 @@ pub(crate) struct RunMemoryRecallEvent {
     pub(super) hit_ref_pairs: Vec<(u64, String)>,
     #[serde(skip)]
     pub(super) memory_turn_hits: Vec<MemoryTurnHit>,
+    #[serde(skip)]
+    pub(super) hit_summaries: Vec<(String, String)>,
     pub(super) hit_refs: Vec<String>,
     pub(super) scope: RunMemoryScopeEvent,
     pub(super) trace: Vec<RunMemoryRecallTraceEvent>,
@@ -155,9 +157,15 @@ pub(super) fn prepare_memory_recall_for_run(
             namespace_ref: workspace_ns,
         });
     }
+    let focused_query = axon_memory::extract_query_focus(prompt);
+    let search_prompt = if focused_query.is_empty() {
+        prompt
+    } else {
+        focused_query.as_str()
+    };
     let (merged_hits, embedding_status, reason) = orchestrator.search_scopes_with_budget(
         config,
-        prompt,
+        search_prompt,
         &image_refs,
         MEMORY_HIT_LIMIT,
         recall_now_ms,
@@ -178,8 +186,37 @@ pub(super) fn prepare_memory_recall_for_run(
         .collect::<Vec<_>>();
     let usage_events = recalled_usage_events(&hits, recall_now_ms);
     let _ = record_read_usage_async(orchestrator.clone(), usage_events);
+    let mut palace_route_guidance: Vec<String> = Vec::new();
+    if let Ok(plib) = orchestrator.personal_library() {
+        for r in plib.matched_palace_routes(search_prompt) {
+            if palace_route_guidance.len() < 2 {
+                palace_route_guidance.push(format!(
+                    "palace route [{}]: {}",
+                    r.route_id,
+                    r.hints.join(" -> ")
+                ));
+            }
+        }
+    }
+    for sc in &scopes {
+        if sc.namespace_ref != MEMORY_GLOBAL_NAMESPACE_REF
+            && !sc.namespace_ref.starts_with("personal:")
+        {
+            for wlib in orchestrator.workspace_libraries_for_namespace(&sc.namespace_ref) {
+                for r in wlib.matched_palace_routes(search_prompt) {
+                    if palace_route_guidance.len() < 2 {
+                        palace_route_guidance.push(format!(
+                            "palace route [{}]: {}",
+                            r.route_id,
+                            r.hints.join(" -> ")
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let status = memory_recall_status(orchestrator.retrieval_mode(), embedding_status);
-    let event = recall_event(
+    let mut event = recall_event(
         status,
         &hits,
         &scope,
@@ -187,6 +224,7 @@ pub(super) fn prepare_memory_recall_for_run(
         embedding_status,
         reason,
     );
+    event.tool_guidance.extend(palace_route_guidance);
 
     // 认知遥测：只登记形状与计数，不落查询正文与记忆内容；失败只告警。
     crate::runtime_memory_metrics::record_recall(
@@ -276,6 +314,20 @@ fn recall_event(
         .map(|(_, hit_ref)| hit_ref.clone())
         .collect::<Vec<_>>();
     let memory_turn_hits = MemoryTurnContext::from_injected_hits("cli_run", hits).injected_hits;
+    let hit_summaries = hits
+        .iter()
+        .filter_map(|hit| {
+            let content_ref = hit_ref(hit)?;
+            let summary = hit
+                .record
+                .record
+                .source_trace
+                .as_ref()
+                .map(|t| t.summary.trim().to_owned())
+                .unwrap_or_default();
+            Some((content_ref, summary))
+        })
+        .collect::<Vec<_>>();
     let debugging_experience_hit_count =
         origin_hit_count(hits, axon_domain::MemorySourceOrigin::DebuggingExperience);
     let trace = recall_trace(hits, scope, persisted);
@@ -285,6 +337,7 @@ fn recall_event(
         hit_memory_ids,
         hit_ref_pairs,
         memory_turn_hits,
+        hit_summaries,
         hit_refs,
         scope: scope.clone(),
         trace,

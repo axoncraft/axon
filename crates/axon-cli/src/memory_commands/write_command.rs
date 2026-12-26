@@ -77,6 +77,15 @@ pub(super) fn run_memory_write(
     if command.summary.trim().is_empty() || command.evidence.trim().is_empty() {
         return cli_error("summary 与 evidence 均不能为空");
     }
+    if axon_memory::contains_secret_material(&command.summary)
+        || axon_memory::contains_secret_material(&command.evidence)
+        || command
+            .body
+            .as_deref()
+            .is_some_and(axon_memory::contains_secret_material)
+    {
+        return cli_error("检测到疑似明文密钥或私钥，已拒绝落盘到长期记忆卡片");
+    }
     let is_personal = axon_memory::is_personal_kind(kind);
     let owner = crate::memory_http_scope::owner_id_for_root(&context.orchestrator.axon_root)
         .unwrap_or_else(|_| "local".to_owned());
@@ -112,7 +121,7 @@ pub(super) fn run_memory_write(
         ),
         None => (workspace_ns, None),
     };
-    let tags = command
+    let mut tags = command
         .tags
         .as_deref()
         .map(|s| {
@@ -177,6 +186,11 @@ pub(super) fn run_memory_write(
         let catalog_note = std::fs::read(media_src).ok().map(|bytes| {
             let info = axon_memory::storage::media_store::catalog_media_bytes(&bytes, ext);
             modality = Some(info.modality.to_owned());
+            for kw in info.keywords {
+                if !tags.iter().any(|t| t == &kw) {
+                    tags.push(kw);
+                }
+            }
             info.summary_line
         });
         match axon_memory::storage::media_store::ingest_media_file(
@@ -246,27 +260,59 @@ pub(super) fn run_memory_write(
             Ok(None) => {}
             Err(error) => return cli_error(error.to_string()),
         }
+        match context.orchestrator.find_polarity_contradiction(
+            kind,
+            &scope,
+            command.title.as_deref().unwrap_or(""),
+            command.summary.trim(),
+            None,
+            cwd,
+            cwd,
+        ) {
+            Ok(Some(conflict)) => {
+                return cli_error(format!(
+                    "检测到极性逻辑矛盾（topicBp={}，memoryId={}，uri={}，既有规则：{}）：请用 --supersedes 替代旧卡或原地修订。",
+                    conflict.topic_bp,
+                    conflict.card_id,
+                    conflict.uri,
+                    conflict.summary.chars().take(80).collect::<String>()
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return cli_error(error.to_string()),
+        }
     }
     match context
         .orchestrator
         .write_card_for_scope(kind, &scope, draft, now_ms(), cwd, cwd)
     {
-        Ok(outcome) => render_value(
-            format,
-            &json!({
-                "status": "memory_written",
-                "memoryId": outcome.card.card_id.to_string(),
-                "uri": outcome.card.uri,
-                "cardPath": outcome.card.relative_path,
-                "libraryRoot": outcome.card.library_root,
-                "mergedExisting": outcome.merged_existing,
-                "antiPattern": outcome.card.anti_pattern,
-                "supersededIds": outcome.superseded_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-                "embeddingStatus": outcome.embedding_status.as_str(),
-                "mediaPath": media_rel,
-                "modality": outcome.card.modality,
-            }),
-        ),
+        Ok(outcome) => {
+            let auto_links_added = if !outcome.merged_existing {
+                context
+                    .orchestrator
+                    .auto_link_card_by_id(outcome.card.card_id, &[], now)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            render_value(
+                format,
+                &json!({
+                        "status": "memory_written",
+                        "memoryId": outcome.card.card_id.to_string(),
+                        "uri": outcome.card.uri,
+                        "cardPath": outcome.card.relative_path,
+                        "autoLinksAdded": auto_links_added,
+                    "libraryRoot": outcome.card.library_root,
+                    "mergedExisting": outcome.merged_existing,
+                    "antiPattern": outcome.card.anti_pattern,
+                    "supersededIds": outcome.superseded_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+                    "embeddingStatus": outcome.embedding_status.as_str(),
+                    "mediaPath": media_rel,
+                    "modality": outcome.card.modality,
+                }),
+            )
+        }
         Err(error) => cli_error(error.to_string()),
     }
 }

@@ -230,3 +230,20 @@ media/YYYY-MM/                     内容寻址多模态媒体存储（<sha256_1
 | 时间与代谢 | 艾宾浩斯遗忘曲线：访问强化、动态衰减、冷热沉降 | 按 kind 基线（365 / 180 / 60 天）× success/fail 反馈计算动态半衰期（14 到 365 天）指数衰减，Recalled/Injected/Cited 事件刷新 `last_active_ms`，`feedback_mult` 按 success/cited/fail 调权；`should_auto_archive` 归档极低活性卡，6 小时后台维护自动沉降 | `aging/decay.rs`、`storage/stats_wal.rs`、`daemon_memory_maintenance.rs` |
 | 演化与提纯 | 睡眠巩固 + 预测编码：只重记惊奇与纠偏 | 写入闸门：同 kind 活跃卡 token Jaccard ≥ 0.85 拒写、`anti_pattern` 覆盖度 ≥ 60% 拒写（纠偏走 `supersedes_memory_ids` / `revise_in_place`）；同主题 ≥3 条碎片卡自动合并并归档；6 小时后台维护清理回收站、自动归档、回补向量与侧车压实；`consolidate --propose` 输出语义相似簇建议 | `library_similar.rs`、`library_auto_merge.rs`、`memory_tool_write.rs`、`memory_consolidation.rs` |
 | 效率与自愈 | 快慢系统 + 条件反射：热区直觉、按需深挖、动态调权 | 快：自动召回预算装箱（1024 token，摘要压缩到 160）；慢：`builtin.memory_search` / `memory_read` 按需全文；成败反馈注入 `feedback_mult`；删 `.index/` 或损坏时先用内存索引正常召回并在数秒内后台重建 | `run_memory_recall.rs`、`pipeline_types.rs`、`sidecar_snapshot_loader.rs` |
+
+## 10. 超低噪召回与自演化关系图谱
+
+- **超低噪召回**：中英文停用词过滤、`extract_query_focus` 自动召回焦点提纯（剥离代码块与堆栈帧）、字段信噪比加权（CJK 单字 `0.30x`、精确 `trigger_cue`）、校准 RRF、大库（`>= 16` 卡）IDF 覆盖度闸门（纯文本多词查询覆盖 `< 0.22` 且低分拦截）、`QueryIntent` 破平亲和度（`1.08x`）以及轻量软 MMR 多样性去重；无 `.index/` 内存回退检索（`retrieval/fallback_search.rs`）与侧车路径保持同一策略。
+- **写入质量与单一密钥守卫**：明文密钥/私钥扫描器统一收敛于 `axon-memory/src/storage/secret_guard.rs`；新增极性逻辑矛盾检测（`library_contradiction.rs`，禁止 vs 必须）、空标签自动提取（最多 3 个高信息短词）、同摘要合并保留既有锚点与图谱边（只做并集与布尔 OR）、预测编码低惊奇度自动强化既有卡以及多模态（PNG/GIF/JPEG/WebP/WAV/PDF/文本）本地关键词编目。
+- **关系持续自动联动**：`telemetry/coactivation.json` 持久化 Hebbian 共现对（独立于 `.index/`，不改 `.md`）；`supersedes` 级联重定向下游 `depends_on`/`caused_by`，`forget`/`delete` 自动清理悬空边，上游 `disputed` 动态传播 `upstream_disputed=true`（`0.82x`）；写后自动关联上下文与语义/词面邻居；后台巩固每小时执行替代链压缩、悬空清理、孤岛补边与高频共现晋升为永久 `.md` 边。
+- **活体图谱质量指标**：`axon memory quality` 输出 `orphanActiveRecords`、`graphConnectivityBasisPoints`、`coactivationPairCount`、`unresolvedContradictionCount`。
+
+## 五、 窗口级 L0 自动装载、缓存安全与多层级工具协同
+
+- **Workspace L0 锚点快照**：会话启动或换窗时从当前工作区的 `palace/` 与强锚点卡片（非归档、未被替代、置信度 >= 0.4）生成确定性 `<workspace-memory-context>`，按 `(created_at_ms ASC, card_id ASC)` 追加稳定排序并随窗口冻结；属于 Workspace 级稳定前缀（不跨 Workspace 污染），换窗时与 `AGENTS.md` / `available-skills-context` 一并保留。
+- **跨层与同窗口命中去重**：在 `<runtime-constraints>` 与 `<agent-context-snapshot>` 生成前过滤已出现在 `<personal-memory-context>` / `<workspace-memory-context>` 或历史 `<agent-context-snapshot>` 中的命中摘要（绝不因 `AGENTS.md` 或技能目录误伤普通记忆命中）。换窗后旧快照退出历史，非 L0 记忆自动恢复召回。
+- **换窗骨架记忆定位符**：`collect_recent_tool_locators` 从 `builtin.memory_search` / `builtin.memory_read` / `builtin.memory_write` 工具结果中提取 `uri` / `uris`，新窗口可直接回读对应卡片而不失忆。
+- **多层级工具契约**：
+  - `builtin.memory_search`（schema v4）支持可选 `modality` 与 `memory_kinds` 过滤，命中 JSON 返回 `upstreamDisputed` 与 `graphEdgeCount`。
+  - `builtin.memory_read` 返回 1 跳 `relatedNeighbors`（`edgeType` / `targetUri` / `summary`，子代理自动隔离 `mem://p/`）、`upstreamDisputed`、`graphEdgeCount`，并异步记录 `Cited` 与同次共读的 Hebbian 共激活。
+  - `builtin.memory_write`（schema v11）支持可选 `palace_loci`、`modality`、`context_uris`。

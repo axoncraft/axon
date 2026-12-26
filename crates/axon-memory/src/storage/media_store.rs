@@ -110,7 +110,7 @@ pub fn catalog_media_bytes(bytes: &[u8], ext: &str) -> MediaCatalogInfo {
             keywords: vec!["image".to_owned(), ext_lower],
         };
     }
-    if matches!(ext_lower.as_str(), "md" | "txt" | "csv")
+    if matches!(ext_lower.as_str(), "md" | "txt" | "csv" | "json")
         && let Ok(text) = std::str::from_utf8(bytes)
     {
         let first_lines: Vec<&str> = text
@@ -121,18 +121,76 @@ pub fn catalog_media_bytes(bytes: &[u8], ext: &str) -> MediaCatalogInfo {
             .collect();
         let snippet: String = first_lines.join(" | ").chars().take(160).collect();
         if !snippet.is_empty() {
+            let mut keywords = vec!["document".to_owned(), ext_lower.clone()];
+            keywords.extend(extract_top_keywords(text, 5));
             return MediaCatalogInfo {
                 modality,
                 summary_line: format!("document/{ext_lower} ({size_kb} KB): {snippet}"),
-                keywords: vec!["document".to_owned(), ext_lower],
+                keywords,
             };
         }
+    }
+    if ext_lower == "wav"
+        && let Some((rate, secs)) = parse_wav_summary(bytes)
+    {
+        return MediaCatalogInfo {
+            modality,
+            summary_line: format!("audio/wav {rate}Hz ~{secs}s ({size_kb} KB)"),
+            keywords: vec!["audio".to_owned(), "wav".to_owned()],
+        };
+    }
+    if ext_lower == "pdf"
+        && let Some(title) = extract_pdf_title(bytes)
+    {
+        let mut keywords = vec!["document".to_owned(), "pdf".to_owned()];
+        keywords.extend(extract_top_keywords(&title, 4));
+        return MediaCatalogInfo {
+            modality,
+            summary_line: format!("document/pdf ({size_kb} KB): {title}"),
+            keywords,
+        };
     }
     MediaCatalogInfo {
         modality,
         summary_line: format!("{modality}/{ext_lower} ({size_kb} KB)"),
         keywords: vec![modality.to_owned(), ext_lower],
     }
+}
+
+fn extract_top_keywords(text: &str, max_items: usize) -> Vec<String> {
+    let mut freq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for tok in crate::index::tokenize::informative_tokens(text) {
+        if tok.chars().count() <= 24 {
+            *freq.entry(tok).or_insert(0) += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = freq.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(max_items).map(|(k, _)| k).collect()
+}
+
+fn parse_wav_summary(bytes: &[u8]) -> Option<(u32, u64)> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let sample_rate = u32::from_le_bytes(bytes[24..28].try_into().ok()?);
+    let byte_rate = u32::from_le_bytes(bytes[28..32].try_into().ok()?) as u64;
+    if sample_rate == 0 || byte_rate == 0 {
+        return None;
+    }
+    let data_bytes = bytes.len().saturating_sub(44) as u64;
+    Some((sample_rate, data_bytes / byte_rate))
+}
+
+fn extract_pdf_title(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(65_536)];
+    let needle = b"/Title (";
+    let pos = head.windows(needle.len()).position(|w| w == needle)?;
+    let start = pos + needle.len();
+    let end = head[start..].iter().position(|&b| b == b')')?;
+    let raw = std::str::from_utf8(&head[start..start + end]).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(120).collect())
 }
 
 fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -146,6 +204,42 @@ fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
         let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
         let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
+        return Some((w, h));
+    }
+    // JPEG: scan SOF0 (0xC0) / SOF2 (0xC2)
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2_usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            if marker == 0xC0 || marker == 0xC2 {
+                let h = u16::from_be_bytes(bytes[i + 5..i + 7].try_into().ok()?) as u32;
+                let w = u16::from_be_bytes(bytes[i + 7..i + 9].try_into().ok()?) as u32;
+                return Some((w, h));
+            }
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker)
+            {
+                i += 2;
+                continue;
+            }
+            let seg_len = u16::from_be_bytes(bytes[i + 2..i + 4].try_into().ok()?) as usize;
+            if seg_len < 2 {
+                break;
+            }
+            i += 2 + seg_len;
+        }
+    }
+    // WebP: RIFF....WEBP + VP8X
+    if bytes.len() >= 30
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WEBP"
+        && &bytes[12..16] == b"VP8X"
+    {
+        let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+        let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
         return Some((w, h));
     }
     None

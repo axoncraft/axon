@@ -230,7 +230,12 @@ pub(super) fn apply_reflection_report(
             outcome.skipped = outcome.skipped.saturating_add(1);
             continue;
         }
-        let written = runtime.trigger_with_options(
+        let context_uris: Vec<String> = request
+            .memory_recall
+            .as_ref()
+            .map(|r| r.hit_refs.clone())
+            .unwrap_or_default();
+        let written = runtime.trigger_with_full_extras(
             AgentMemoryWriteInput {
                 config_path: &request.config_path,
                 cwd: &request.cwd,
@@ -251,6 +256,14 @@ pub(super) fn apply_reflection_report(
             draft.tags.clone(),
             None,
             false,
+            draft.palace_anchor,
+            &draft.palace_loci,
+            None,
+            &draft.depends_on,
+            &draft.caused_by,
+            &draft.derived_from,
+            &context_uris,
+            true,
         );
         match written {
             Ok(report) if report.record.is_some() => {

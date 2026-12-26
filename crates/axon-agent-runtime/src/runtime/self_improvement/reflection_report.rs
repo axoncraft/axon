@@ -43,6 +43,21 @@ pub struct ReflectionCandidateDraft {
     /// 可选标签列表。
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 是否设为记忆宫殿强锚点。
+    #[serde(default)]
+    pub palace_anchor: bool,
+    /// 可选记忆宫殿巡检路线锚点列表。
+    #[serde(default)]
+    pub palace_loci: Vec<String>,
+    /// 可选依赖记忆 URI 列表。
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// 可选因果来源记忆 URI 列表。
+    #[serde(default)]
+    pub caused_by: Vec<String>,
+    /// 可选派生来源记忆 URI 列表。
+    #[serde(default)]
+    pub derived_from: Vec<String>,
 }
 
 /// 一条被明确跳过的候选。
@@ -224,6 +239,11 @@ mod tests {
                 trigger_cue: None,
                 anti_pattern: None,
                 tags: Vec::new(),
+                palace_anchor: false,
+                palace_loci: Vec::new(),
+                depends_on: Vec::new(),
+                caused_by: Vec::new(),
+                derived_from: Vec::new(),
             });
         }
         candidates.push(ReflectionCandidateDraft {
@@ -236,6 +256,11 @@ mod tests {
             trigger_cue: None,
             anti_pattern: None,
             tags: Vec::new(),
+            palace_anchor: false,
+            palace_loci: Vec::new(),
+            depends_on: Vec::new(),
+            caused_by: Vec::new(),
+            derived_from: Vec::new(),
         });
         let report = ReflectionReportDraft {
             candidates,

@@ -3,8 +3,9 @@
 use axon_agent_runtime::{
     AgentModelMessage, PromptFragment, PromptFragmentMetadata, PromptFragmentPipeline,
     SESSION_STABLE_PERSONAL_MEMORY_END_MARKER, SESSION_STABLE_PERSONAL_MEMORY_START_MARKER,
+    WORKSPACE_MEMORY_END_MARKER, WORKSPACE_MEMORY_START_MARKER,
 };
-use axon_memory::PersonalMemorySnapshot;
+use axon_memory::{PersonalMemorySnapshot, WorkspaceMemorySnapshot};
 
 use crate::{
     runtime_skill_context_fragments::{
@@ -26,6 +27,8 @@ pub(crate) struct RuntimePromptFragmentsInput<'a> {
     pub(crate) available_skills_context: &'a str,
     /// Selected skill body, if the user explicitly selected one.
     pub(crate) selected_skill_prompt: Option<String>,
+    /// Loaded Workspace L0 anchor memory snapshot (stable within a window).
+    pub(crate) workspace_memory: Option<&'a WorkspaceMemorySnapshot>,
 }
 
 /// Build contextual developer fragments shared by all local model-entry surfaces.
@@ -35,6 +38,11 @@ pub(crate) fn runtime_prompt_fragments(
     let mut fragments: Vec<Box<dyn PromptFragment>> = Vec::new();
     if let Some(fragment) =
         workspace_instructions_developer_fragment(Some(input.cwd), input.workspace_instructions)
+    {
+        fragments.push(Box::new(fragment));
+    }
+    if let Some(snapshot) = input.workspace_memory
+        && let Some(fragment) = WorkspaceMemoryDeveloperFragment::from_snapshot(snapshot)
     {
         fragments.push(Box::new(fragment));
     }
@@ -136,10 +144,59 @@ pub(crate) fn personal_memory_context_message(
     pipeline.into_messages().into_iter().next()
 }
 
+/// Workspace 级 L0 锚点记忆稳定上下文 fragment（可缓存，随窗口冻结）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceMemoryDeveloperFragment {
+    facts: Vec<String>,
+}
+
+impl WorkspaceMemoryDeveloperFragment {
+    pub(crate) fn from_snapshot(snapshot: &WorkspaceMemorySnapshot) -> Option<Self> {
+        let facts = snapshot
+            .context
+            .iter()
+            .map(|fact| fact.trim())
+            .filter(|fact| !fact.is_empty())
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+        (!facts.is_empty()).then_some(Self { facts })
+    }
+}
+
+impl PromptFragment for WorkspaceMemoryDeveloperFragment {
+    fn metadata(&self) -> PromptFragmentMetadata {
+        PromptFragmentMetadata::stable_developer()
+    }
+
+    fn markers(&self) -> (&'static str, &'static str) {
+        Self::type_markers()
+    }
+
+    fn type_markers() -> (&'static str, &'static str) {
+        (WORKSPACE_MEMORY_START_MARKER, WORKSPACE_MEMORY_END_MARKER)
+    }
+
+    fn body(&self) -> String {
+        let facts = self
+            .facts
+            .iter()
+            .map(|fact| format!("- {fact}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("\n以下是当前工作区的核心长期记忆锚点：\n{facts}\n")
+    }
+}
+
 fn is_personal_memory_context_message(message: &AgentModelMessage) -> bool {
     message.role == "developer"
         && !message.cache_excluded
         && PersonalMemoryDeveloperFragment::matches_text(&message.content)
+}
+
+fn is_workspace_memory_context_message(message: &AgentModelMessage) -> bool {
+    message.role == "developer"
+        && !message.cache_excluded
+        && WorkspaceMemoryDeveloperFragment::matches_text(&message.content)
 }
 
 /// Detect runtime prompt fragments inherited from a parent payload.
@@ -148,7 +205,8 @@ pub(crate) fn is_runtime_prompt_fragment_message(message: &AgentModelMessage) ->
         && (WorkspaceInstructionsDeveloperFragment::matches_text(&message.content)
             || AvailableSkillsDeveloperFragment::matches_text(&message.content)
             || SelectedSkillDeveloperFragment::matches_text(&message.content)
-            || is_personal_memory_context_message(message))
+            || is_personal_memory_context_message(message)
+            || is_workspace_memory_context_message(message))
 }
 
 #[cfg(test)]
@@ -210,6 +268,7 @@ mod tests {
             workspace_instructions: &workspace_instructions,
             available_skills_context: "name: review",
             selected_skill_prompt: Some("Review body".to_owned()),
+            workspace_memory: None,
         });
 
         let rendered = fragments
@@ -233,6 +292,7 @@ mod tests {
             workspace_instructions: &workspace_instructions,
             available_skills_context: "name: review",
             selected_skill_prompt: Some("Review body".to_owned()),
+            workspace_memory: None,
         }));
         let messages = pipeline.into_messages();
         assert_eq!(messages.len(), 3);

@@ -37,6 +37,10 @@ pub(crate) struct AgentMemorySearchInput<'a> {
     pub(crate) is_root_agent: bool,
     /// 可选更新时间窗 `[start_ms, end_ms]`；`None` 表示不按时间收窄。
     pub(crate) time_range: Option<(i64, i64)>,
+    /// 可选记忆类型过滤列表。
+    pub(crate) kinds: Option<Vec<axon_domain::MemoryKind>>,
+    /// 可选模态过滤（`text` / `image` / `audio` / `video` / `document`）。
+    pub(crate) modality: Option<String>,
 }
 
 pub(crate) struct AgentMemoryWriteInput<'a> {
@@ -115,6 +119,7 @@ impl AgentMemoryWriteRuntime {
         self.trigger_with_options(input, None, None, None, Vec::new(), None, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn trigger_with_options(
         &self,
         input: AgentMemoryWriteInput<'_>,
@@ -140,6 +145,7 @@ impl AgentMemoryWriteRuntime {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn trigger_with_options_ext(
         &self,
@@ -154,6 +160,44 @@ impl AgentMemoryWriteRuntime {
         depends_on: &[String],
         caused_by: &[String],
         derived_from: &[String],
+    ) -> Result<CanonicalWriteReport, String> {
+        self.trigger_with_full_extras(
+            input,
+            title,
+            trigger_cue,
+            anti_pattern,
+            tags,
+            body,
+            revise_in_place,
+            palace_anchor,
+            &[],
+            None,
+            depends_on,
+            caused_by,
+            derived_from,
+            &[],
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn trigger_with_full_extras(
+        &self,
+        input: AgentMemoryWriteInput<'_>,
+        title: Option<String>,
+        trigger_cue: Option<String>,
+        anti_pattern: Option<String>,
+        tags: Vec<String>,
+        body: Option<String>,
+        revise_in_place: bool,
+        palace_anchor: bool,
+        palace_loci: &[String],
+        modality: Option<String>,
+        depends_on: &[String],
+        caused_by: &[String],
+        derived_from: &[String],
+        context_uris: &[String],
+        auto_reinforce_on_duplicate: bool,
     ) -> Result<CanonicalWriteReport, String> {
         let namespace = self.registry_namespace(input.config_path, input.cwd);
         if !matches!(input.kind, "profile" | "preference") && namespace.is_none() {
@@ -178,11 +222,13 @@ impl AgentMemoryWriteRuntime {
             revise_in_place,
             confidence_bp: (!input.is_root_agent).then_some(7_000),
             palace_anchor,
-            palace_loci: &[],
-            modality: None,
+            palace_loci,
+            modality,
             depends_on,
             caused_by,
             derived_from,
+            context_uris,
+            auto_reinforce_on_duplicate,
         };
         MemoryToolDispatcher::new(MEMORY_WRITE_TIMEOUT)
             .write_canonical_in_cwd(
@@ -224,7 +270,7 @@ impl AgentMemoryWriteRuntime {
         );
         let scopes: Vec<MemoryToolScope> = scope_pairs.into_iter().map(|(_, s)| s).collect();
         let raw_summary = dispatcher
-            .search_scopes_combined(
+            .search_scopes_combined_with_filters(
                 input.config_path,
                 &loaded.config,
                 &scopes,
@@ -233,6 +279,8 @@ impl AgentMemoryWriteRuntime {
                 input.now_ms,
                 input.time_range,
                 max_tokens,
+                input.kinds,
+                input.modality,
             )
             .map_err(|error| format!("{error:?}"))?;
         let mut payload: Value = serde_json::from_str(&raw_summary)
