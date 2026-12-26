@@ -275,10 +275,14 @@ fn cli_payload_exposes_mcp_tools_without_deferred_catalog() {
     .unwrap();
 
     assert!(
-        payload
-            .messages
-            .iter()
-            .all(|message| !message.content.contains("<personal-memory-context>"))
+        payload.messages.iter().all(|message| {
+            !message
+                .content
+                .trim_start()
+                .starts_with("<personal-memory-context>")
+                && !message.content.contains("不应注入子代理")
+        }),
+        "子代理 payload 不得注入 Personal 记忆块"
     );
     assert!(
         payload
@@ -324,7 +328,7 @@ fn message_index(payload: &AgentModelPayload, marker: &str) -> usize {
         .iter()
         .position(|message| {
             matches!(message.role.as_str(), "system" | "developer")
-                && message.content.contains(marker)
+                && message.content.trim_start().starts_with(marker)
         })
         .unwrap_or_else(|| panic!("payload 应包含 stable context marker {marker}"))
 }

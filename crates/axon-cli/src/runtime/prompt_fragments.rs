@@ -187,6 +187,13 @@ impl PromptFragment for WorkspaceMemoryDeveloperFragment {
     }
 }
 
+/// 判断消息是否为 Personal / Workspace 稳定记忆注入块：要求起止标记完整，
+/// 避免系统提示词或项目文档提到标签名时被误判为记忆块。
+pub(crate) fn is_stable_memory_fragment_message(message: &AgentModelMessage) -> bool {
+    PersonalMemoryDeveloperFragment::matches_text(&message.content)
+        || WorkspaceMemoryDeveloperFragment::matches_text(&message.content)
+}
+
 fn is_personal_memory_context_message(message: &AgentModelMessage) -> bool {
     message.role == "developer"
         && !message.cache_excluded

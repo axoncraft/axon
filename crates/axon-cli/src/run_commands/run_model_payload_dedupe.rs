@@ -10,13 +10,10 @@ use axon_agent_runtime::{
 };
 
 const CLOCK_CONTEXT_MARKER: &str = "<clock-context>";
-const PERSONAL_MEMORY_MARKER: &str = "<personal-memory-context>";
-const WORKSPACE_MEMORY_MARKER: &str = "<workspace-memory-context>";
 const AGENT_CONTEXT_SNAPSHOT_MARKER: &str = "<agent-context-snapshot>";
 
 fn is_stable_memory_message(message: &AgentModelMessage) -> bool {
-    message.content.contains(PERSONAL_MEMORY_MARKER)
-        || message.content.contains(WORKSPACE_MEMORY_MARKER)
+    crate::runtime_prompt_fragments::is_stable_memory_fragment_message(message)
 }
 
 fn is_history_memory_message(message: &AgentModelMessage) -> bool {
@@ -390,5 +387,33 @@ mod tests {
             .map(|h| h.record.record.id.0)
             .collect();
         assert_eq!(after_ids, vec![3, 4]);
+    }
+
+    #[test]
+    fn prompt_text_mentioning_memory_tag_is_not_a_memory_block() {
+        let prompt = AgentModelMessage::context(
+            "system",
+            "L0 核心锚点（`<personal-memory-context>` / `<workspace-memory-context>`）已冻结：服务使用 JSON 结构化日志",
+        );
+        let agents = injected(
+            "# AGENTS.md instructions for /ws/a\n\n<INSTRUCTIONS>\n说明 <personal-memory-context> 标签；单文件上限 700 行\n</INSTRUCTIONS>",
+        );
+        let real_personal = AgentModelMessage::context(
+            "developer",
+            "<personal-memory-context>\n- 用户偏好中文输出\n</personal-memory-context>",
+        );
+
+        let kept = dedupe_memory_hits_for_window(
+            vec![
+                memory_hit_fixture(1, "用户偏好中文输出"),
+                memory_hit_fixture(2, "服务使用 JSON 结构化日志"),
+                memory_hit_fixture(3, "单文件上限 700 行"),
+            ],
+            &[prompt, real_personal],
+            &[agents],
+            &[],
+        );
+        let kept_ids: Vec<u64> = kept.iter().map(|hit| hit.record.record.id.0).collect();
+        assert_eq!(kept_ids, vec![2, 3]);
     }
 }
