@@ -54,7 +54,7 @@ axon persona style list [--all]|retire <style-id>
 axon persona reset [--yes]
 
 axon doctor [--check <area>] [--verbose] [--fix]
-axon cron list [--limit <n>] [--include-removed] | create --name <NAME> --schedule <SCHEDULE> [--prompt <text>] [--skill <name>] [--workdir <dir>] [--no-agent --script <path>] [--wake session:<session-id>] | update <JOB_ID> [--schedule <SCHEDULE>|--wake ...|--clear-wake] ... | pause|resume|remove|run <JOB_ID> | tick [--limit <n>] | holiday sync [--year <年份>]...|status
+axon cron list [--limit <n>] [--include-removed] [--search <kw>] [--status active|paused|completed|removed] | inspect [QUERY] [--runs <n>] [--limit <n>] | create --name <NAME> --schedule <SCHEDULE> [--prompt <text>] [--skill <name>] [--workdir <dir>] [--no-agent --script <text>] [--wake session:<session-id>] | update <JOB_ID> [--schedule <SCHEDULE>|--wake ...|--clear-wake] ... | pause|resume|remove|run <JOB_ID> | tick [--limit <n>] | holiday sync [--year <年份>]...|status
                                # --schedule 三类写法，字段自由组合：
                                #   interval:30m
                                #   once:2026-11-01T09:00:00
@@ -110,8 +110,10 @@ axon upgrade [--manifest-url <url>] [--download] [--apply] [--rollback] [--outpu
 | 查找某次运行失败原因 | `axon sessions list` → `axon sessions show <SESSION_ID>` → `axon sessions read <SESSION_ID>` | 用 `axon sessions doctor --help` 查看流诊断参数；只有用户要求恢复、分叉或删除时才运行写操作。 |
 | Memory 搜索为空或索引可疑 | `axon memory stats` → `axon memory doctor` → `axon memory search "<查询>"` | 先分清 store 状态、漂移检查与召回结果；不要用删除或重建数据来绕过异常。 |
 | Daemon 显示运行但任务卡住 | `axon daemon status` → `axon daemon health` → `axon doctor --check daemon` | 重点看 lease 与执行积压；`status` 只回答是否注册/运行，不代表 Worker 健康。重启前先检查影响中的任务并取得授权。 |
-| Cron 是否已配置、是否暂停 | `axon cron list` | 修改前运行对应 `axon cron <create|update|pause|resume|remove> --help`；`run` / `tick` 会触发任务执行。 |
+| Cron 是否已配置、是否暂停、上次结果如何 | `axon cron list` → `axon cron list --search <关键词>` → `axon cron inspect <JOB_ID>` | 修改前运行对应 `axon cron <create|update|pause|resume|remove> --help`；`run` / `tick` 会触发任务执行。 |
 | 创建 Agent / 脚本定时巡检并唤醒会话 | `axon cron list` → `axon cron create --help` | 两类任务、切换类型与 `--wake` 示例见 [运行操作](operations.md#创建-agent-型与脚本型任务)。 |
+| 查看某个 Cron 的配置详情、运行状态与执行记录 | `axon cron inspect <JOB_ID>` | 详情含完整配置、running、next_run/last_run 与最近 10 条执行记录；`--runs <n>` 调整条数（0..=100），`--limit <n>` 控制概览/候选数量（1..=100）。 |
+| 按关键词模糊找 Cron 任务 | `axon cron inspect <关键词>` 或 `axon cron list --search <关键词>` | 匹配 job_id、名称、计划、prompt、Skill、workdir 与脚本；inspect 唯一命中直接给详情，多个命中列候选，零命中报错。 |
 | 跨会话交流或外部脚本报告结果 | `axon sessions list` → `axon notify send --help` | 区分被动通知、`--wake` 与 `run --session`，见 [跨会话交流与外部脚本回报](operations.md#跨会话交流与外部脚本回报)。 |
 | 快速定位某命令参数 | `axon <command> --help` 或 `axon <command> <subcommand> --help` | 以当前已安装版本帮助为准；本页命令示例不是替代帮助的完整参数表。 |
 

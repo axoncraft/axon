@@ -222,6 +222,11 @@ axon cron pause <JOB_ID>
 axon cron resume <JOB_ID>
 axon cron run <JOB_ID>
 axon cron list
+axon cron list --search 巡检
+axon cron list --status paused
+axon cron inspect <JOB_ID>
+axon cron inspect <JOB_ID> --runs 20
+axon cron inspect 巡检
 axon cron remove <JOB_ID>
 
 axon cron holiday status
@@ -229,6 +234,17 @@ axon cron holiday sync --year <YEAR>
 ```
 
 `run` 会立即执行任务，`tick` 会推进到期扫描；`pause` / `resume` / `update` / `remove` 都改变任务状态，不要把示例整段当只读检查执行。定时巡检创建后用 `list` 核对类型、计划与 `wake`，到期后再查任务运行记录和目标会话；任务已创建不代表已执行。
+
+### 查看配置详情、执行状态与模糊查找
+
+`axon cron inspect` 是只读命令，用于查看单个任务的配置详情、运行状态与最近执行记录：
+
+- `axon cron inspect <JOB_ID>`：按完整 job_id 精确匹配（已移除任务也能查到），输出 prompt、skills、workdir、script、wake、session_id、running、revision、created_at/updated_at、下次与上次执行时间，以及最近 10 条执行记录（`--runs <n>` 调整，0..=100，0 表示不列执行记录）。
+- `axon cron inspect <关键词>`：未精确命中 job_id 时按不区分大小写的子串模糊匹配 job_id、名称、计划、prompt、Skill、workdir 与脚本；唯一命中直接给详情，多个命中列出候选（`--limit <n>` 控制数量，1..=100，默认 20），可用完整 job_id 再查；零命中返回错误。
+- `axon cron inspect`：不带参数时列出任务概览（与候选列表同一形态）。
+- `axon cron list --search <关键词>` 与 inspect 共用同一模糊匹配口径（关键词按空白拆词，每个词都要命中）；`axon cron list --status active|paused|completed|removed` 只看指定状态（`removed` 自动包含已移除任务）。
+
+JSON 输出用全局 `--format json`，也可写在 `cron` 或子命令之后（例如 `axon cron inspect <JOB_ID> --format json`）；详情 JSON 含 `job` 与 `runs`/`runTotal`，概览或候选 JSON 含 `total` 与 `jobs`。
 
 ### Cron 触发规则
 

@@ -106,7 +106,7 @@ axon memory write --kind experience --summary "构建需隔离环境" --evidence
 axon memory search "PowerShell" --limit 5    # 混合检索记忆卡片
 axon memory doctor --repair            # 校验加速索引完整性并自动重建异常代际
 axon memory bench --cards 1000 --dim 128 --queries 200  # 在临时目录测算混合检索延迟分位数
-axon cron --help                       # 管理定时任务（list / create / update / pause / resume / run / remove / tick / holiday）
+axon cron --help                       # 管理定时任务（list / inspect / create / update / pause / resume / run / remove / tick / holiday）
 axon cron create --name 巡检 --schedule "0 9 * * *" --prompt "巡检仓库" --wake session:session-01ARZ3NDEKTSV4RRFFQ69G5FAV
                                        # --wake 决定执行完唤醒哪条会话：向它注入一轮主 turn 继续跟进；
                                        # 形态为 session:<session-id>，给的是已登记会话的标识，
@@ -116,6 +116,10 @@ axon cron create --name 工时提醒 --schedule "workday:0 8-20 * * *" --prompt 
                                        # 日历前缀 workday、holiday、weekend 按中国年历筛选，
                                        # weekday 只按周一到周五，不看节假日
 axon cron create --name 节假问候 --schedule "holiday:0 10 * * *" --prompt "发送节日问候"
+axon cron list --search 巡检            # 按关键词模糊过滤：匹配 job_id、名称、计划、prompt、Skill、workdir 与脚本
+axon cron list --status active          # 只看指定状态：active / paused / completed / removed
+axon cron inspect <JOB_ID>              # 查看配置详情、运行状态与最近 10 条执行记录（--runs 调整）
+axon cron inspect 巡检                   # 模糊查任务：唯一命中给详情，多个命中列候选，零命中报错
 axon cron tick --limit 20              # 手动推进一轮到期扫描；停机期间错过的触发点只顺延不执行
 axon cron holiday sync                 # 拉取当前年与次年的法定节假日与调休安排
 axon cron holiday sync --year 2026 --year 2027   # 指定年份，可重复

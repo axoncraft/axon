@@ -1,10 +1,7 @@
 use std::path::Path;
 
 use axon_crypto::sha256_hex_prefix;
-use axon_domain::{
-    CronJob, CronJobInput, CronJobStatus, CronJobUpdate, CronRunRecord, CronWakeTarget,
-};
-use serde::Serialize;
+use axon_domain::{CronJob, CronJobInput, CronJobStatus, CronJobUpdate};
 
 use crate::{
     CliRunResult, OutputFormat,
@@ -19,19 +16,18 @@ use super::{
     MEMORY_CONSOLIDATION_CRON_JOB_ID, SESSION_CLEANUP_CRON_JOB_ID, SESSION_CLEANUP_CRON_NAME,
     SESSION_CLEANUP_CRON_SCRIPT, SESSION_CLEANUP_INTERVAL_MS,
     args::{
-        CronAction, CronCommand, CronCreateCommand, CronListCommand, CronRunCommand,
+        CronAction, CronCommand, CronCreateCommand, CronListCommand, CronRunCommand, CronStatusArg,
         CronTickCommand, CronUpdateCommand,
     },
     execution::CronExecutionAdapter,
-    holiday_commands, now_ms,
+    holiday_commands, inspect, now_ms,
     render::render_cron,
+    report::{CronReport, bounded_limit, report},
     repository::CronRepository,
     schedule::{next_run_after, parse_schedule, require_next_run},
     tick::{CronRunAttempt, execute_and_persist, execute_due_jobs},
 };
 
-const CRON_DEFAULT_LIMIT: usize = 20;
-const CRON_MAX_LIMIT: usize = 100;
 const CRON_STATUS_CREATED: &str = "cron_created";
 const CRON_STATUS_UPDATED: &str = "cron_updated";
 const CRON_STATUS_READY: &str = "cron_ready";
@@ -48,46 +44,12 @@ struct SystemCronSpec {
     error_label: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CronReport {
-    pub(super) status: &'static str,
-    pub(super) store_path: String,
-    pub(super) total_jobs: usize,
-    pub(super) listed_jobs: usize,
-    pub(super) executed_jobs: usize,
-    /// 到期但已错过触发点、只顺延未执行的任务数。
-    /// 到期但已错过触发点、只顺延未执行的任务数。
-    pub(super) skipped_jobs: usize,
-    /// 已提交、Daemon 仍在执行、尚未落运行记录的任务数。
-    pub(super) deferred_runs: usize,
-    pub(super) success_runs: usize,
-    pub(super) failed_runs: usize,
-    pub(super) delivery_executed: bool,
-    pub(super) jobs: Vec<CronJobView>,
-    pub(super) runs: Vec<CronRunRecord>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CronJobView {
-    pub(super) job_id: String,
-    pub(super) name: String,
-    pub(super) schedule: String,
-    pub(super) status: String,
-    pub(super) no_agent: bool,
-    pub(super) next_run_at_ms: Option<u64>,
-    pub(super) last_run_at_ms: Option<u64>,
-    pub(super) revision: u64,
-    /// 唤醒目标展示文本；未声明目标时为 `None`。
-    pub(super) wake: Option<String>,
-}
-
 pub(crate) fn run_cron(
     command: &CronCommand,
     format: OutputFormat,
     config_path: Option<&Path>,
 ) -> CliRunResult {
+    let format = command.format.unwrap_or(format);
     if let CronAction::Holiday(command) = &command.action {
         return holiday_commands::run_holiday(command, format);
     }
@@ -95,6 +57,9 @@ pub(crate) fn run_cron(
         Ok(adapter) => adapter,
         Err(error) => return cli_error(error),
     };
+    if let CronAction::Inspect(command) = &command.action {
+        return inspect::run_inspect(&adapter, command, format);
+    }
     let report = match &command.action {
         CronAction::Create(command) => create_job(&adapter, command),
         CronAction::Update(command) => update_job(&adapter, command),
@@ -106,8 +71,9 @@ pub(crate) fn run_cron(
         }
         CronAction::Run(command) => run_job(&adapter, command),
         CronAction::Tick(command) => tick_jobs(&adapter, command),
-        // 节假日命令已在函数入口提前返回，这里只为满足穷尽匹配。
+        // 节假日与 inspect 命令已在函数入口提前返回，这里只为满足穷尽匹配。
         CronAction::Holiday(_) => unreachable!("节假日命令已在入口处理"),
+        CronAction::Inspect(_) => unreachable!("inspect 命令已在入口处理"),
     };
     match report {
         Ok(report) => render_cron(format, &report),
@@ -377,9 +343,23 @@ fn list_jobs(
 ) -> Result<CronReport, String> {
     let limit = bounded_limit(command.limit)?;
     let repository = CronRepository::open(adapter.axon_root())?;
-    let mut visible = repository.jobs(command.include_removed)?;
+    let include_removed =
+        command.include_removed || matches!(command.status, Some(CronStatusArg::Removed));
+    let mut visible = repository.jobs(include_removed)?;
+    if let Some(status) = command.status {
+        visible.retain(|job| job.status.as_str() == status.as_str());
+    }
+    if let Some(search) = command
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        visible.retain(|job| super::search::matches_job(job, search));
+    }
+    let total_jobs = visible.len();
     visible.truncate(limit);
-    report(
+    let mut report = report(
         adapter,
         CRON_STATUS_READY,
         &visible,
@@ -387,7 +367,9 @@ fn list_jobs(
         0,
         0,
         false,
-    )
+    )?;
+    report.total_jobs = total_jobs;
+    Ok(report)
 }
 
 fn set_status(
@@ -502,56 +484,6 @@ fn update_input(command: &CronUpdateCommand) -> Result<CronJobUpdate, String> {
         replace_script: command.clear_script || command.script.is_some(),
     })
 }
-
-fn report(
-    adapter: &dyn CronExecutionAdapter,
-    status: &'static str,
-    jobs: &[CronJob],
-    runs: Vec<CronRunRecord>,
-    skipped_jobs: usize,
-    deferred_runs: usize,
-    delivery_executed: bool,
-) -> Result<CronReport, String> {
-    let repository = CronRepository::open(adapter.axon_root())?;
-    let success_runs = runs.iter().filter(|run| run.success).count();
-    let failed_runs = runs.iter().filter(|run| !run.success).count();
-    Ok(CronReport {
-        status,
-        store_path: axon_display::display_path(repository.path()),
-        total_jobs: repository.jobs(false)?.len(),
-        listed_jobs: jobs.len(),
-        executed_jobs: runs.len(),
-        skipped_jobs,
-        deferred_runs,
-        success_runs,
-        failed_runs,
-        delivery_executed,
-        jobs: jobs.iter().map(job_view).collect(),
-        runs,
-    })
-}
-
-fn job_view(job: &CronJob) -> CronJobView {
-    CronJobView {
-        job_id: job.job_id.clone(),
-        name: job.name.clone(),
-        schedule: job.schedule.clone(),
-        status: job.status.as_str().to_owned(),
-        no_agent: job.no_agent,
-        next_run_at_ms: job.next_run_at_ms,
-        last_run_at_ms: job.last_run_at_ms,
-        revision: job.revision,
-        wake: job.wake.as_ref().map(wake_text),
-    }
-}
-
-/// 唤醒目标的命令行展示文本；与 `--wake` 的输入格式一致。
-pub(crate) fn wake_text(wake: &CronWakeTarget) -> String {
-    match wake {
-        CronWakeTarget::Session { session_id } => format!("session:{session_id}"),
-    }
-}
-
 fn path_text(path: Option<&Path>) -> Result<Option<String>, String> {
     path.map(|path| {
         path.to_str()
@@ -559,14 +491,6 @@ fn path_text(path: Option<&Path>) -> Result<Option<String>, String> {
             .ok_or_else(|| "cron workdir 必须是有效 UTF-8 路径".to_owned())
     })
     .transpose()
-}
-
-fn bounded_limit(limit: Option<usize>) -> Result<usize, String> {
-    let limit = limit.unwrap_or(CRON_DEFAULT_LIMIT);
-    if limit == 0 || limit > CRON_MAX_LIMIT {
-        return Err(format!("cron limit 必须在 1..={CRON_MAX_LIMIT} 范围内"));
-    }
-    Ok(limit)
 }
 
 fn stable_job_id(name: &str, now_ms: u64) -> String {

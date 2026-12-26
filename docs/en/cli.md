@@ -94,7 +94,7 @@ The daemon receives input, executes in workspace order, hosts scheduled jobs, ma
 ## 5. Automation, usage, and metrics
 
 ```bash
-axon cron --help                       # Scheduled jobs (list / create / update / pause / resume / run / remove / tick / holiday)
+axon cron --help                       # Scheduled jobs (list / inspect / create / update / pause / resume / run / remove / tick / holiday)
 axon cron create --name "Daily review" --schedule "0 9 * * *" --prompt "Review the repository" --wake session:<session-id>
                                        # --wake selects the session to wake after execution (session:<id>);
                                        # omit it to record the run without delivery
@@ -102,6 +102,10 @@ axon cron create --name "Work log" --schedule "workday:0 8-20 * * *" --prompt "R
                                        # Schedule fields support ranges 1-9, steps */5, range steps 9-18/2;
                                        # prefixes workday / holiday / weekend follow the Chinese calendar,
                                        # while weekday means Monday-Friday regardless of holidays
+axon cron list --search review          # Fuzzy filter across job_id, name, schedule, prompt, skills, workdir, and script
+axon cron list --status active          # Filter by status: active / paused / completed / removed
+axon cron inspect <JOB_ID>              # Config detail, status, and the 10 most recent runs (adjust with --runs)
+axon cron inspect review                # Fuzzy search: a unique match shows detail; multiple matches list candidates
 axon cron tick --limit 20              # Manually advance a due scan; missed triggers during downtime are deferred, not backfilled
 axon cron holiday sync                 # Fetch statutory holidays and adjusted workdays for current and next year
 axon usage --period 7d                 # Token consumption and cost board for the last 7 days

@@ -6,9 +6,16 @@ use rusqlite::{Row, params};
 use super::{CronRepository, db_error, decode_job_row};
 
 const JOB_FILTER: &str = "j.status <> ?1 AND (?2 = '' OR j.status = ?2)
-    AND (?3 = '' OR instr(lower(json_extract(j.payload_json, '$.name') || ' ' ||
-        json_extract(j.payload_json, '$.schedule') || ' ' ||
-        json_extract(j.payload_json, '$.prompt')), lower(?3)) > 0)";
+    AND (?3 = '' OR instr(lower(
+        COALESCE(json_extract(j.payload_json, '$.name'), '') || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.schedule'), '') || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.prompt'), '') || ' ' ||
+        j.job_id || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.skills'), '') || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.workdir'), '') || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.script'), '') || ' ' ||
+        COALESCE(json_extract(j.payload_json, '$.wake'), '')
+    ), lower(?3)) > 0)";
 
 pub(crate) struct CronJobRead {
     pub(crate) job: CronJob,

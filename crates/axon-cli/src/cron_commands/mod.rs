@@ -11,7 +11,9 @@ mod holiday_calendar;
 mod holiday_commands;
 pub(crate) mod holiday_sync;
 mod inflight;
+mod inspect;
 mod render;
+mod report;
 pub(crate) mod repository;
 mod runtime_cleanup;
 mod runtime_cleanup_counts;
@@ -19,6 +21,7 @@ mod runtime_cleanup_families;
 mod runtime_event_archive;
 pub(crate) mod schedule;
 mod script;
+mod search;
 mod session_binding;
 mod session_cleanup;
 pub(crate) use session_binding::{
@@ -29,7 +32,6 @@ mod wake;
 
 pub use args::CronCommand;
 
-pub(crate) use application::wake_text;
 pub(crate) use application::{
     PricingSyncCronState, ensure_session_cleanup_cron, ensure_usage_rollup_cron,
     pricing_sync_cron_state, remove_legacy_memory_consolidation_cron, run_cron,
@@ -40,6 +42,7 @@ pub(crate) use execution::{
     CronExecutionAdapter, execute_local_cron_agent, local_cron_session_key,
 };
 pub(crate) use execution_pool::CronExecutionPool;
+pub(crate) use report::wake_text;
 pub(crate) use tick::{dispatch_due_jobs, execute_and_persist};
 pub(crate) use wake::{CRON_WAKE_SOURCE_PREFIX, parse_wake};
 
