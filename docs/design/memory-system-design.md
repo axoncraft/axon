@@ -244,6 +244,6 @@ media/YYYY-MM/                     内容寻址多模态媒体存储（<sha256_1
 - **跨层与同窗口命中去重**：在 `<runtime-constraints>` 与 `<agent-context-snapshot>` 生成前过滤已出现在 `<personal-memory-context>` / `<workspace-memory-context>` 或历史 `<agent-context-snapshot>` 中的命中摘要（绝不因 `AGENTS.md` 或技能目录误伤普通记忆命中）。换窗后旧快照退出历史，非 L0 记忆自动恢复召回。
 - **换窗骨架记忆定位符**：`collect_recent_tool_locators` 从 `builtin.memory_search` / `builtin.memory_read` / `builtin.memory_write` 工具结果中提取 `uri` / `uris`，新窗口可直接回读对应卡片而不失忆。
 - **多层级工具契约**：
-  - `builtin.memory_search`（schema v4）支持可选 `modality` 与 `memory_kinds` 过滤，命中 JSON 返回 `upstreamDisputed` 与 `graphEdgeCount`。
-  - `builtin.memory_read` 返回 1 跳 `relatedNeighbors`（`edgeType` / `targetUri` / `summary`，子代理自动隔离 `mem://p/`）、`upstreamDisputed`、`graphEdgeCount`，并异步记录 `Cited` 与同次共读的 Hebbian 共激活。
-  - `builtin.memory_write`（schema v11）支持可选 `palace_loci`、`modality`、`context_uris`。
+  - `builtin.memory_search`（schema v5）支持可选 `modality` 与 `memory_kinds`（类型枚举去重数组）过滤，命中 JSON 返回 `upstreamDisputed` 与 `graphEdgeCount`。
+  - `builtin.memory_read`（schema v2）支持单次合计最多 10 张卡片，返回 1 跳 `relatedNeighbors`（`edgeType` / `targetUri` / `summary`，子代理自动隔离 `mem://p/`）、`upstreamDisputed`、`graphEdgeCount`，并异步记录 `Cited` 与同次共读的 Hebbian 共激活。
+  - `builtin.memory_write`（schema v12）支持可选 `palace_loci`、`modality`（枚举校验）、`context_uris` 与 `SecretRejected` 凭据拦截。

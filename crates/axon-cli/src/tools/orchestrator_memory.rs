@@ -45,7 +45,11 @@ pub(super) fn execute_memory_read(
         Ok(uris) => uris,
         Err(msg) => return failed_tool_input_receipt(tool_call, msg),
     };
-    let memory_ids = match memory_id_array_field(value, MEMORY_READ_MEMORY_IDS_FIELD) {
+    let memory_ids = match memory_id_array_field_for_tool(
+        value,
+        "builtin.memory_read",
+        MEMORY_READ_MEMORY_IDS_FIELD,
+    ) {
         Ok(ids) => ids,
         Err(msg) => return failed_tool_input_receipt(tool_call, msg),
     };
@@ -218,7 +222,7 @@ pub(super) fn execute_memory_search(
         );
     };
     let limit = match value.get("limit") {
-        None => MEMORY_SEARCH_DEFAULT_LIMIT,
+        None | Some(serde_json::Value::Null) => MEMORY_SEARCH_DEFAULT_LIMIT,
         Some(value) => {
             let Some(limit) = value
                 .as_u64()
@@ -391,7 +395,16 @@ pub(super) fn execute_memory_write(
             Err(message) => return failed_tool_input_receipt(tool_call, message),
         };
 
-    let tags = string_list_field(value, MEMORY_WRITE_TOOL_TAGS_FIELD).unwrap_or_default();
+    let tags = match string_list_field(value, MEMORY_WRITE_TOOL_TAGS_FIELD) {
+        Ok(items) if items.len() <= 10 => items,
+        Ok(_) => {
+            return failed_tool_input_receipt(
+                tool_call,
+                "builtin.memory_write tags 最多包含 10 个标签",
+            );
+        }
+        Err(msg) => return failed_tool_input_receipt(tool_call, msg),
+    };
     let title = optional_trimmed_str(value, MEMORY_WRITE_TOOL_TITLE_FIELD);
     let trigger_cue = optional_trimmed_str(value, MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD);
     let anti_pattern = optional_trimmed_str(value, MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD);
@@ -409,16 +422,37 @@ pub(super) fn execute_memory_write(
         .or_else(|| value.get("palaceAnchor"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let palace_loci =
-        string_list_field(value, MEMORY_WRITE_TOOL_PALACE_LOCI_FIELD).unwrap_or_default();
-    let modality = optional_trimmed_str(value, MEMORY_WRITE_TOOL_MODALITY_FIELD);
-    let depends_on =
-        string_list_field(value, MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD).unwrap_or_default();
-    let caused_by = string_list_field(value, MEMORY_WRITE_TOOL_CAUSED_BY_FIELD).unwrap_or_default();
-    let derived_from =
-        string_list_field(value, MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD).unwrap_or_default();
-    let context_uris =
-        string_list_field(value, MEMORY_WRITE_TOOL_CONTEXT_URIS_FIELD).unwrap_or_default();
+    let palace_loci = match string_list_field(value, MEMORY_WRITE_TOOL_PALACE_LOCI_FIELD) {
+        Ok(items) => items,
+        Err(msg) => return failed_tool_input_receipt(tool_call, msg),
+    };
+    let modality = match value.get(MEMORY_WRITE_TOOL_MODALITY_FIELD) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(raw) => match raw
+            .as_str()
+            .map(str::trim)
+            .filter(|m| MEMORY_SEARCH_MODALITIES.contains(m))
+        {
+            Some(m) => Some(m.to_owned()),
+            None => {
+                return failed_tool_input_receipt(
+                    tool_call,
+                    "builtin.memory_write modality 必须是 text、image、audio、video 或 document",
+                );
+            }
+        },
+    };
+    let (depends_on, caused_by, derived_from, context_uris) = match (
+        string_list_field(value, MEMORY_WRITE_TOOL_DEPENDS_ON_FIELD),
+        string_list_field(value, MEMORY_WRITE_TOOL_CAUSED_BY_FIELD),
+        string_list_field(value, MEMORY_WRITE_TOOL_DERIVED_FROM_FIELD),
+        string_list_field(value, MEMORY_WRITE_TOOL_CONTEXT_URIS_FIELD),
+    ) {
+        (Ok(d), Ok(c), Ok(r), Ok(ctx)) => (d, c, r, ctx),
+        (Err(m), _, _, _) | (_, Err(m), _, _) | (_, _, Err(m), _) | (_, _, _, Err(m)) => {
+            return failed_tool_input_receipt(tool_call, m);
+        }
+    };
     let write_observation = MemoryWriteObservation::new(
         config_path,
         write_started,
@@ -569,6 +603,14 @@ pub(super) fn memory_id_array_field(
     value: &serde_json::Value,
     field: &'static str,
 ) -> Result<Vec<u64>, String> {
+    memory_id_array_field_for_tool(value, "builtin.memory_write", field)
+}
+
+fn memory_id_array_field_for_tool(
+    value: &serde_json::Value,
+    tool_name: &'static str,
+    field: &'static str,
+) -> Result<Vec<u64>, String> {
     let Some(raw) = value.get(field) else {
         return Ok(Vec::new());
     };
@@ -578,12 +620,11 @@ pub(super) fn memory_id_array_field(
     let mut memory_ids = Vec::with_capacity(values.len());
     let mut seen = std::collections::BTreeSet::new();
     for value in values {
-        let memory_id = parse_memory_id_value(value).ok_or_else(|| {
-            format!("builtin.memory_write arguments 的 {field} 包含无效 Memory ID")
-        })?;
+        let memory_id = parse_memory_id_value(value)
+            .ok_or_else(|| format!("{tool_name} arguments 的 {field} 包含无效 Memory ID"))?;
         if !seen.insert(memory_id) {
             return Err(format!(
-                "builtin.memory_write arguments 的 {field} 不能包含重复 Memory ID"
+                "{tool_name} arguments 的 {field} 不能包含重复 Memory ID"
             ));
         }
         memory_ids.push(memory_id);

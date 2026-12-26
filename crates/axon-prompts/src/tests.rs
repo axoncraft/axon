@@ -232,6 +232,14 @@ fn stable_prompt_defines_tool_and_workplace_boundaries() {
         tool_policy.contains("主目录不得降级为个人记忆"),
         "Home 里的经验、知识与流程必须写入主目录桶，模型不得改写成 profile 或 preference"
     );
+    assert!(tool_policy.contains("L0 -> L1 -> L2 联动检索"));
+    assert!(tool_policy.contains("builtin.memory_read"));
+    assert!(tool_policy.contains("relatedNeighbors"));
+    assert!(tool_policy.contains("upstreamDisputed"));
+    assert!(tool_policy.contains("depends_on"));
+    assert!(tool_policy.contains("caused_by"));
+    assert!(tool_policy.contains("context_uris"));
+    assert!(tool_policy.contains("SecretRejected"));
 
     assert!(tool_usage_guidance.contains("仅适用于已读取且持有有效 `[path#TAG]` 快照的文件"));
     assert!(tool_usage_guidance.contains("新建文件与整文件重写；目标文件已存在时按整文件重写处理"));
@@ -328,6 +336,10 @@ fn stable_prompt_defines_tool_and_workplace_boundaries() {
     );
     assert!(tool_usage_guidance.contains("`builtin.read_file` 的 `files` 数组"));
     assert!(tool_usage_guidance.contains("`builtin.spawn_agent(..., read_only: true)`"));
+    assert!(tool_usage_guidance.contains("多层级记忆检索与图谱联动推理"));
+    assert!(tool_usage_guidance.contains("builtin.memory_read"));
+    assert!(tool_usage_guidance.contains("relatedNeighbors"));
+    assert!(tool_usage_guidance.contains("upstreamDisputed"));
     assert!(
             tool_usage_guidance.contains(
                 "`grep`、`rg`、`diff`、`test`、`cmp`、`git diff --quiet` 等命令返回非零通常代表“无匹配”或“判断为假”"

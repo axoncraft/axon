@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_search tool 名称。
 pub const MEMORY_SEARCH_TOOL_NAME: &str = "memory_search";
-/// memory_search tool schema version；新增 `modality` 与 `memory_kinds` 后升到 4。
-pub const MEMORY_SEARCH_TOOL_SCHEMA_VERSION: u32 = 4;
+/// memory_search tool schema version；收敛 `memory_kinds` 枚举并强化多层级检索描述后升到 5。
+pub const MEMORY_SEARCH_TOOL_SCHEMA_VERSION: u32 = 5;
 /// memory_search tool ID。
 pub const MEMORY_SEARCH_TOOL_ID: ToolId = ToolId(17);
 /// memory_search tool 必填 query 字段。
@@ -51,12 +51,12 @@ pub(crate) fn memory_search_tool_definition() -> ToolDefinition {
             ToolSchemaField::new(
                 MEMORY_SEARCH_SINCE_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选时间窗起点，单位毫秒 Unix 时间戳；与 until_ms 成对出现，只返回该区间内更新过的记忆。",
+                "可选时间窗起点，单位毫秒 Unix 时间戳；与 until_ms 成对出现。未显式传时间窗时，会尝试从 query 里的相对时间词（如昨天、上周）自动推断。",
             ),
             ToolSchemaField::new(
                 MEMORY_SEARCH_UNTIL_FIELD,
                 ToolSchemaFieldKind::Integer,
-                "可选时间窗终点，单位毫秒 Unix 时间戳；与 since_ms 成对出现。",
+                "可选时间窗终点，单位毫秒 Unix 时间戳；与 since_ms 成对出现，起点不得晚于终点。",
             ),
             ToolSchemaField::new(
                 MEMORY_SEARCH_MAX_TOKENS_FIELD,
@@ -79,6 +79,16 @@ pub(crate) fn memory_search_tool_definition() -> ToolDefinition {
         serde_json::json!(1);
     schema.input_schema["properties"][MEMORY_SEARCH_MAX_TOKENS_FIELD]["minimum"] =
         serde_json::json!(64);
+    schema.input_schema["properties"][MEMORY_SEARCH_KINDS_FIELD] = serde_json::json!({
+        "type": "array",
+        "items": {
+            "type": "string",
+            "enum": crate::MEMORY_WRITE_TOOL_KINDS
+        },
+        "minItems": 1,
+        "uniqueItems": true,
+        "description": "可选记忆类型过滤列表（至少 1 项且去重）：profile、preference、experience、knowledge 或 procedure。",
+    });
     // 单条完整调用示例：intent 与 query 同批出现，模型不靠猜字段顺序。
     schema.input_schema["examples"] = serde_json::json!([{
         "intent": "回忆既有决策",
@@ -90,7 +100,7 @@ pub(crate) fn memory_search_tool_definition() -> ToolDefinition {
         namespace: crate::AGENT_TOOL_NAMESPACE.to_owned(),
         name: MEMORY_SEARCH_TOOL_NAME.to_owned(),
         description:
-            "当过去的用户偏好、项目决策或经验可能影响当前任务时，描述具体问题并检索相关长期记忆。检索范围是个人记忆加当前工作地点：当前工作区（同一 Git 仓库的各分支与 worktree 共享同一桶）或在 ~/.axon 里工作时的 Axon 主目录桶。intent 是每次检索必填的一句话目的，写法见该字段描述；漏填会让整条调用被判为参数非法。"
+            "按需执行 L1 摘要混合检索（含 1~2 跳图谱扩散）并召回相关长期记忆；L0 核心锚点（<personal-memory-context> / <workspace-memory-context>）已在稳定前缀冻结，无需重复搜索。命中返回 uri、memoryId、title、summary、triggerCue、antiPattern、graphEdgeCount、disputed、upstreamDisputed 等字段。支持 memory_kinds、modality、since_ms/until_ms 与 max_tokens 精筛，复杂问题可从多个互补视角并行调用。若命中摘要不足、graphEdgeCount > 0 或带 disputed/upstreamDisputed 标记，请用 uri 跟进调用 builtin.memory_read 读取 L2 全文与 1 跳 relatedNeighbors。检索范围是个人记忆加当前工作地点（当前工作区，同一 Git 仓库的各分支与 worktree 共享同一桶，或在 ~/.axon 里工作时的 Axon 主目录桶）。intent 是每次检索必填的一句话目的，写法见该字段描述；漏填会让整条调用被判为参数非法。"
                 .to_owned(),
         schema,
         enabled: true,

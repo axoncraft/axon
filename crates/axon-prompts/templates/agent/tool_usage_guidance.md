@@ -43,7 +43,11 @@
 1. **MCP 优先承载**：若某步骤落在已注册的专业 MCP 工具覆盖域内（代码图谱、外部工单、云资源、可观测性、数据库），**必须强制调用该 MCP 工具**；严禁因熟悉本机命令而绕过专用 MCP，严禁把已支持的能力推给用户手动执行。
 2. **完整命名规范**：工具名必须使用系统下发的完整全名（以系统注册名为准，含可能的哈希后缀），严禁自行拼接或猜测不存在的工具名。
 3. **能力缺失降级**：若工具清单无承载工具，直接判定该能力当前不可用，立即走既定降级方案或如实汇报，严禁凭空臆造。
-4. **并行读取与精准切片**：已知多个待读文件或互不依赖的只读检索时，在同一轮一次性并发发出多条只读工具调用（`builtin.read_file`、`builtin.search`、`builtin.glob`、`builtin.memory_search`），避免逐个串行往返；需要一次查看多个互不依赖的文本/文档切片时，也可以直接用 `builtin.read_file` 的 `files` 数组（最多 8 项；与 `path` 同时给出时以 `path` 为准，不报错）合并成单次调用；读大文件先用 `builtin.search` 定位行号，再用 `offset` 与 `limit` 精准切片，避免反复整文件拉取。委派纯调研或只读代码审查子代理时优先设置 `builtin.spawn_agent(..., read_only: true)`，收窄工具面并防止误改文件。
+4. **并行读取与精准切片**：已知多个待读文件或互不依赖的只读检索时，在同一轮一次性并发发出多条只读工具调用（`builtin.read_file`、`builtin.search`、`builtin.glob`、`builtin.memory_search`、`builtin.memory_read`），避免逐个串行往返；需要一次查看多个互不依赖的文本/文档切片时，也可以直接用 `builtin.read_file` 的 `files` 数组（最多 8 项；与 `path` 同时给出时以 `path` 为准，不报错）合并成单次调用；读大文件先用 `builtin.search` 定位行号，再用 `offset` 与 `limit` 精准切片，避免反复整文件拉取。委派纯调研或只读代码审查子代理时优先设置 `builtin.spawn_agent(..., read_only: true)`，收窄工具面并防止误改文件。
+5. **多层级记忆检索与图谱联动推理**：
+   - **L0 -> L1 -> L2 分层钻取**：L0（`<personal-memory-context>` / `<workspace-memory-context>`）已在稳定前缀冻结，直接遵循不重搜；L1 用 `builtin.memory_search` 按主题、`memory_kinds`、`modality`、`since_ms`/`until_ms`、`max_tokens` 精筛摘要（自动含 1~2 跳图谱扩散及 `graphEdgeCount` / `disputed` / `upstreamDisputed` 信号）；L2 在摘要不足、需核对完整证据/命令/配置，或需顺藤摸瓜追查关联卡时，用 `builtin.memory_read` 批量读取全文与 1 跳 `relatedNeighbors`（单次最多 10 张）。
+   - **图谱多跳与争议核验**：遇到 `graphEdgeCount > 0` 或 `memory_read` 返回 `relatedNeighbors`（`depends_on` / `caused_by` / `derived_from` / `supersedes`）时，沿关键 `targetUri` 追加 `builtin.memory_read` 展开前置依赖、因果根因或替代链；若命中 `disputed`、`upstreamDisputed` 或 `supersededByUri`，必须先读关联卡并以当前代码/运行事实交叉验证，不得盲信过时或争议结论。
+   - **多视角并行与同读共激活**：复杂任务可从多个互补视角（如架构约束、历史踩坑、操作流程）并发调用 `builtin.memory_search`；关联多卡放在同一次 `builtin.memory_read` 批量共读，既省往返又能强化共现联结。
 
 ---
 
