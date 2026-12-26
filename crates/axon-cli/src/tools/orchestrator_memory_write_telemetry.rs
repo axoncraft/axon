@@ -13,6 +13,7 @@ pub(super) struct MemoryWriteObservation<'a> {
     pub(super) summary_tokens: u32,
     title_chars: u32,
     trigger_cue_chars: u32,
+    anti_pattern_chars: u32,
     tag_count: u32,
 }
 
@@ -24,6 +25,7 @@ impl<'a> MemoryWriteObservation<'a> {
         summary: &str,
         title: Option<&str>,
         trigger_cue: Option<&str>,
+        anti_pattern: Option<&str>,
         tags: &[String],
     ) -> Self {
         Self {
@@ -33,6 +35,7 @@ impl<'a> MemoryWriteObservation<'a> {
             summary_tokens: axon_memory::estimate_l1_tokens(summary),
             title_chars: char_count(title),
             trigger_cue_chars: char_count(trigger_cue),
+            anti_pattern_chars: char_count(anti_pattern),
             tag_count: u32::try_from(tags.len()).unwrap_or(u32::MAX),
         }
     }
@@ -61,6 +64,7 @@ pub(super) fn record_write_observation(
             summary_tokens: observation.summary_tokens,
             title_chars: observation.title_chars,
             trigger_cue_chars: observation.trigger_cue_chars,
+            anti_pattern_chars: observation.anti_pattern_chars,
             tag_count: observation.tag_count,
             merged_existing,
             superseded_count,
@@ -74,7 +78,9 @@ pub(super) fn record_write_observation(
 
 /// 把写入运行时错误归类为遥测状态。
 pub(super) fn classify_write_error(message: &str) -> &'static str {
-    if message.contains("近似重复记忆") || message.contains("similarityBp=") {
+    if message.contains("命中已有反模式约束") || message.contains("antiPatternBp=") {
+        "anti_pattern_blocked"
+    } else if message.contains("近似重复记忆") || message.contains("similarityBp=") {
         "similar_blocked"
     } else if message.contains("ToolInvalidArguments")
         || message.contains("InvalidInput")

@@ -79,6 +79,7 @@ pub(crate) fn run_bench_in_dir(
             evidence: format!("bench evidence {i}"),
             title: Some(format!("bench-{i}")),
             trigger_cue: Some(format!("trigger {i}")),
+            anti_pattern: None,
             tags: vec![format!("tag{}", i % 16)],
             body: None,
             supersedes_ids: Vec::new(),

@@ -97,7 +97,9 @@ impl MemoryHttpAdapter {
 
     fn consolidate(&self) -> Result<Value, MemoryHttpError> {
         let hub = self.hub()?;
-        let (trash_cleaned, auto_archived) = hub.run_background_maintenance(now_ms());
+        let maintenance = hub
+            .run_background_maintenance_report(now_ms())
+            .map_err(|error| MemoryHttpError::internal(error.to_string()))?;
         let sidecars_compacted = hub.compact_all_libraries_force();
         let embeddings_queued = hub.backfill_pending_embeddings(&self.config_path);
         let index_generation = hub
@@ -106,8 +108,10 @@ impl MemoryHttpAdapter {
             .and_then(|lib| lib.current_generation_id());
         Ok(json!({
             "status": "memory_consolidated",
-            "trashCleaned": trash_cleaned,
-            "autoArchived": auto_archived,
+            "trashCleaned": maintenance.trash_cleaned,
+            "autoArchived": maintenance.auto_archived,
+            "autoMergedClusters": maintenance.auto_merged_clusters,
+            "autoMergedCards": maintenance.auto_merged_cards,
             "sidecarsCompacted": sidecars_compacted,
             "embeddingsQueued": embeddings_queued,
             "indexGeneration": index_generation,
@@ -154,6 +158,7 @@ impl MemoryHttpAdapter {
             let extras = CanonicalWriteExtras {
                 title: item.title.clone(),
                 trigger_cue: item.trigger_cue.clone(),
+                anti_pattern: item.anti_pattern.clone(),
                 tags: &item.tags,
                 body: item.body.clone(),
                 revise_in_place: item.revise_in_place,

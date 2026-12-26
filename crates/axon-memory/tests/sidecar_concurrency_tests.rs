@@ -208,6 +208,7 @@ fn sample_draft(summary: &str) -> CardWriteDraft {
         evidence: format!("evidence {summary}"),
         title: None,
         trigger_cue: Some("并发压测触发".to_owned()),
+        anti_pattern: None,
         tags: vec!["conc".to_owned()],
         body: None,
         supersedes_ids: Vec::new(),

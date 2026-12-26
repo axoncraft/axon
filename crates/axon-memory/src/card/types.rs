@@ -34,6 +34,9 @@ pub struct CardFrontmatter {
     /// 触发场景线索。
     #[serde(default)]
     pub trigger_cue: String,
+    /// 反模式/禁用做法（执行本卡结论时应避免的误区或错误做法）。
+    #[serde(default)]
+    pub anti_pattern: String,
     /// 记忆类型。
     pub kind: String,
     /// 分类标签。
@@ -198,6 +201,8 @@ pub struct MemoryCard {
     pub summary: String,
     /// 触发场景线索。
     pub trigger_cue: String,
+    /// 反模式/禁用做法（执行本卡结论时应避免的误区或错误做法）。
+    pub anti_pattern: String,
     /// 记忆类型。
     pub kind: MemoryKind,
     /// 标签列表。
@@ -290,6 +295,8 @@ pub struct CardWriteDraft {
     pub title: Option<String>,
     /// 可选触发线索。
     pub trigger_cue: Option<String>,
+    /// 可选反模式/禁用做法。
+    pub anti_pattern: Option<String>,
     /// 标签。
     pub tags: Vec<String>,
     /// 补充正文。
@@ -325,10 +332,27 @@ pub struct SimilarExistingCard {
     pub similarity_bp: u16,
 }
 
+/// 写入命中的既有反模式约束。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntiPatternConflict {
+    /// 持有该反模式的卡片 ID。
+    pub card_id: u64,
+    /// 持有该反模式的卡片 URI。
+    pub uri: String,
+    /// 既有反模式原文。
+    pub anti_pattern: String,
+    /// 候选摘要对反模式的 token 覆盖度（basis points）。
+    pub similarity_bp: u16,
+}
+
 /// 写入近似重复闸门：Token 集合 Jaccard 达到该值直接拒写（basis points）。
 pub const MEMORY_SIMILAR_BLOCK_BASIS_POINTS: u16 = 8_500;
 /// 写入近似重复提示阈值：达到该值仅在回执里提示相似卡（basis points）。
 pub const MEMORY_SIMILAR_HINT_BASIS_POINTS: u16 = 6_000;
+/// 写入反模式拦截阈值：候选标题+摘要覆盖既有反模式 token 的比例（basis points）。
+pub const MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS: u16 = 6_000;
+/// 写入反模式拦截所需的最少共享 token 数，避免短句偶发重合。
+pub const MEMORY_ANTI_PATTERN_MIN_SHARED_TOKENS: usize = 4;
 
 /// 卡片 L1 短摘要 token 估算（CJK 单字约 1 token，其余按约 4 字节 1 token 估算，至少为 1）。
 #[must_use]
@@ -347,6 +371,18 @@ pub fn estimate_l1_tokens(text: &str) -> u32 {
 
 /// 摘要 Token 上限（口径同 [`estimate_l1_tokens`]）：写入闸门与召回压缩共用同一个值。
 pub const MEMORY_SUMMARY_MAX_TOKENS: u32 = 160;
+/// 反模式描述字符上限。
+pub const MEMORY_ANTI_PATTERN_MAX_CHARS: usize = 120;
+
+/// 规范化反模式文本：去除首尾空白并截断到上限。
+#[must_use]
+pub fn normalize_anti_pattern(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .take(MEMORY_ANTI_PATTERN_MAX_CHARS)
+        .collect()
+}
 
 /// 卡片内容哈希（`kind | namespace | title | summary | trigger_cue | tags | evidence | body` 的 xxh3_64），
 /// 用于 overlay 与代际 compaction 内容指纹匹配及 `stats` 内容变更继承判定。
@@ -363,6 +399,8 @@ pub fn card_content_hash(card: &MemoryCard) -> u64 {
     h.update(card.summary.trim().as_bytes());
     h.update(sep);
     h.update(card.trigger_cue.trim().as_bytes());
+    h.update(sep);
+    h.update(card.anti_pattern.trim().as_bytes());
     h.update(sep);
     for (i, tag) in card.tags.iter().enumerate() {
         if i > 0 {

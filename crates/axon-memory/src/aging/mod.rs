@@ -4,7 +4,8 @@ mod decay;
 mod lesson;
 
 pub use decay::{
-    CardAgingView, MAX_BASIS_POINTS, MEMORY_DEFAULT_HALF_LIFE_DAYS, decayed_score_basis_points_view,
+    CardAgingView, MAX_BASIS_POINTS, MEMORY_DEFAULT_HALF_LIFE_DAYS, MEMORY_STRENGTH_MAX_DAYS,
+    MEMORY_STRENGTH_MIN_DAYS, decayed_score_basis_points_view, effective_strength_days,
 };
 pub use lesson::{LessonFreshness, is_lesson_kind, lesson_freshness};
 
@@ -48,7 +49,7 @@ pub fn should_auto_archive_view(view: &CardAgingView, activity_count: u32, now_m
     const MS_PER_DAY: u64 = 86_400_000;
     let last_active = view.last_active_at_ms.max(view.updated_at_ms);
     let age_days = now_ms.saturating_sub(last_active) / MS_PER_DAY;
-    let min_age_days = crate::card::types::half_life_days_for_kind(view.kind)
+    let min_age_days = effective_strength_days(view.kind, view.success_count, view.fail_count)
         .saturating_mul(4)
         .max(180);
     age_days > min_age_days && activity_count == 0 && view.confidence_bp < 7_000
@@ -68,6 +69,8 @@ pub fn should_archive(record: &MemoryCardRecord, now_ms: u64) -> bool {
         importance_bp: record.importance_basis_points,
         archived: record.archived_at_ms.is_some(),
         palace_anchor: record.palace_anchor,
+        success_count: record.success_count,
+        fail_count: record.fail_count,
     };
     let activity = record.success_count.saturating_add(record.fail_count);
     should_auto_archive_view(&view, activity, now_ms)

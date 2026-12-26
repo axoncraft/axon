@@ -26,6 +26,9 @@ pub(crate) struct MemoryWriteItem {
     /// 可选触发场景线索。
     #[serde(default)]
     pub trigger_cue: Option<String>,
+    /// 可选反模式/禁用做法。
+    #[serde(default)]
+    pub anti_pattern: Option<String>,
     /// 可选标签列表。
     #[serde(default)]
     pub tags: Vec<String>,
@@ -112,6 +115,7 @@ pub(crate) fn memory_view(record: &MemoryCardRecord, include_full: bool) -> Valu
         "uri": record.uri,
         "title": record.title,
         "triggerCue": record.trigger_cue,
+        "antiPattern": record.anti_pattern,
         "tags": record.tags,
         "evidence": evidence,
         "createdAtMs": record.created_at_ms,

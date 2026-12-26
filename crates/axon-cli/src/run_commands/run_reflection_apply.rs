@@ -247,6 +247,7 @@ pub(super) fn apply_reflection_report(
             },
             draft.title.clone(),
             draft.trigger_cue.clone(),
+            None,
             draft.tags.clone(),
             None,
             false,

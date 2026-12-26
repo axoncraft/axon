@@ -28,6 +28,9 @@ pub struct MemoryWriteCommand {
     /// 可选触发场景线索。
     #[arg(long)]
     pub trigger_cue: Option<String>,
+    /// 可选反模式/禁用做法（执行本卡结论时应避免的误区，≤120 字）。
+    #[arg(long)]
+    pub anti_pattern: Option<String>,
     /// 标签（逗号分隔）。
     #[arg(long)]
     pub tags: Option<String>,
@@ -115,12 +118,14 @@ pub(super) fn run_memory_write(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let allow_anti_pattern_override = !supersedes_ids.is_empty();
     let draft = axon_memory::CardWriteDraft {
         kind,
         summary: command.summary.trim().to_owned(),
         evidence: command.evidence.trim().to_owned(),
         title: command.title.clone(),
         trigger_cue: command.trigger_cue.clone(),
+        anti_pattern: command.anti_pattern.clone(),
         tags,
         body: command.body.clone(),
         supersedes_ids,
@@ -133,17 +138,36 @@ pub(super) fn run_memory_write(
         caused_by: Vec::new(),
     };
     let cwd = command.workspace_path.as_deref();
-    match context.orchestrator.write_card_for_scope(
-        kind,
-        &MemoryHybridScope {
-            user_ref,
-            namespace_ref,
-        },
-        draft,
-        now_ms(),
-        cwd,
-        cwd,
-    ) {
+    let scope = MemoryHybridScope {
+        user_ref,
+        namespace_ref,
+    };
+    if !allow_anti_pattern_override {
+        match context.orchestrator.find_anti_pattern_conflict(
+            kind,
+            &scope,
+            command.title.as_deref().unwrap_or(""),
+            command.summary.trim(),
+            cwd,
+            cwd,
+        ) {
+            Ok(Some(conflict)) => {
+                return cli_error(format!(
+                    "命中已有反模式约束（antiPatternBp={}，memoryId={}，uri={}，anti_pattern：{}）：请避免重复记录该反模式；若确需改判，请使用 --supersedes 或原地修订。",
+                    conflict.similarity_bp,
+                    conflict.card_id,
+                    conflict.uri,
+                    conflict.anti_pattern.chars().take(80).collect::<String>()
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return cli_error(error.to_string()),
+        }
+    }
+    match context
+        .orchestrator
+        .write_card_for_scope(kind, &scope, draft, now_ms(), cwd, cwd)
+    {
         Ok(outcome) => render_value(
             format,
             &json!({
@@ -153,6 +177,7 @@ pub(super) fn run_memory_write(
                 "cardPath": outcome.card.relative_path,
                 "libraryRoot": outcome.card.library_root,
                 "mergedExisting": outcome.merged_existing,
+                "antiPattern": outcome.card.anti_pattern,
                 "supersededIds": outcome.superseded_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
                 "embeddingStatus": outcome.embedding_status.as_str(),
             }),

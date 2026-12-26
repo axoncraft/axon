@@ -17,6 +17,9 @@ pub(crate) fn apply_optional_fields(card: &mut MemoryCard, draft: &CardWriteDraf
     if let Some(cue) = draft.trigger_cue.as_deref() {
         card.trigger_cue = cue.trim().to_owned();
     }
+    if let Some(anti_pattern) = draft.anti_pattern.as_deref() {
+        card.anti_pattern = crate::card::types::normalize_anti_pattern(anti_pattern);
+    }
     if !draft.tags.is_empty() {
         card.tags = normalize_tags(draft.tags.clone());
     }

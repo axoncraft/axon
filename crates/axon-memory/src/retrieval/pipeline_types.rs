@@ -111,6 +111,8 @@ pub(crate) fn fused_score(
         importance_bp: card.importance_bp,
         archived: false,
         palace_anchor: card.palace_anchor,
+        success_count: stats.success_count,
+        fail_count: stats.fail_count,
     };
     let text_norm = if text_part > 0.0 {
         text_part / (text_part + 4.0)
@@ -150,6 +152,8 @@ pub(crate) fn build_hit(
             importance_bp: r.card.importance_bp,
             archived: false,
             palace_anchor: r.card.palace_anchor,
+            success_count: r.stat.success_count,
+            fail_count: r.stat.fail_count,
         },
         now_ms,
     );

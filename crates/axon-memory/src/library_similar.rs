@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use axon_domain::MemoryKind;
 
-use crate::card::types::{MemoryCard, SimilarExistingCard};
+use crate::card::types::{
+    AntiPatternConflict, MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS,
+    MEMORY_ANTI_PATTERN_MIN_SHARED_TOKENS, MemoryCard, SimilarExistingCard,
+};
 use crate::index::tokenize::tokenize_text;
 use crate::library::LibraryRuntime;
 
@@ -71,6 +74,60 @@ impl LibraryRuntime {
             similarity_bp,
         })
     }
+
+    /// 按候选标题+摘要 token 覆盖度查找同命名空间、同 kind 已有卡片的反模式约束。
+    #[must_use]
+    pub fn find_anti_pattern_conflict(
+        &self,
+        namespace_ref: &str,
+        kind: MemoryKind,
+        title: &str,
+        summary: &str,
+    ) -> Option<AntiPatternConflict> {
+        let candidate = similarity_tokens(title, &[], summary);
+        if candidate.is_empty() {
+            return None;
+        }
+        let table = self.read_snapshot();
+        let mut best: Option<(u16, usize, &MemoryCard)> = None;
+        for entry in table.cards_by_path.values() {
+            let card = &entry.0;
+            if card.namespace_ref != namespace_ref
+                || card.kind != kind
+                || card.archived
+                || table.is_superseded(card)
+                || card.anti_pattern.trim().is_empty()
+            {
+                continue;
+            }
+            let anti_tokens = similarity_tokens("", &[], &card.anti_pattern);
+            if anti_tokens.is_empty() {
+                continue;
+            }
+            let shared = anti_tokens
+                .iter()
+                .filter(|token| candidate.contains(*token))
+                .count();
+            if shared < MEMORY_ANTI_PATTERN_MIN_SHARED_TOKENS {
+                continue;
+            }
+            let similarity_bp =
+                ((shared as f64 / anti_tokens.len() as f64) * 10_000.0).round() as u16;
+            if similarity_bp >= MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS
+                && best.is_none_or(|(current_bp, current_shared, _)| {
+                    (similarity_bp, shared) > (current_bp, current_shared)
+                })
+            {
+                best = Some((similarity_bp, shared, card));
+            }
+        }
+        best.map(|(similarity_bp, _, card)| AntiPatternConflict {
+            card_id: card.card_id,
+            uri: card.uri.clone(),
+            anti_pattern: card.anti_pattern.clone(),
+            similarity_bp,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -114,5 +171,79 @@ mod tests {
         let base = tokens("", &[], "记忆写入必须原子落盘并校验摘要");
         let same = tokens("", &[], "记忆写入必须原子落盘并校验摘要。");
         assert!(token_jaccard_basis_points(&base, &same) >= MEMORY_SIMILAR_BLOCK_BASIS_POINTS);
+    }
+
+    fn anti_pattern_card(lib: &std::sync::Arc<LibraryRuntime>) -> MemoryCard {
+        let draft = crate::card::types::CardWriteDraft {
+            kind: MemoryKind::Experience,
+            summary: "日志治理规范卡片".to_owned(),
+            evidence: "约束来自生产事故复盘".to_owned(),
+            title: Some("日志治理".to_owned()),
+            trigger_cue: Some("处理日志问题时触发".to_owned()),
+            anti_pattern: Some(
+                "print plaintext password access token to browser console".to_owned(),
+            ),
+            tags: vec!["logging".to_owned()],
+            body: None,
+            supersedes_ids: Vec::new(),
+            confidence_bp: 9_000,
+            importance_bp: 8_500,
+            source_session: None,
+            palace_anchor: false,
+            depends_on: Vec::new(),
+            derived_from: Vec::new(),
+            caused_by: Vec::new(),
+        };
+        lib.write_card(
+            draft,
+            1_700_000_000_000,
+            None,
+            "workspace:test",
+            None,
+            false,
+        )
+        .unwrap()
+        .card
+    }
+
+    #[test]
+    fn anti_pattern_conflict_requires_shared_tokens_and_coverage() {
+        let temp = axon_test_support::test_temp_dir();
+        let lib = LibraryRuntime::open(temp.path().join("lib"), false).unwrap();
+        let card = anti_pattern_card(&lib);
+        let full = "print plaintext password access token to browser console again";
+        let conflict = lib
+            .find_anti_pattern_conflict("workspace:test", MemoryKind::Experience, "", full)
+            .expect("覆盖度达标时必须命中反模式约束");
+        assert_eq!(conflict.card_id, card.card_id);
+        assert!(conflict.similarity_bp >= MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS);
+
+        for below in [
+            "print plaintext password only",
+            "print plaintext password access",
+        ] {
+            assert!(
+                lib.find_anti_pattern_conflict("workspace:test", MemoryKind::Experience, "", below)
+                    .is_none(),
+                "未达到覆盖度/共享词元门槛不得拦截: {below}"
+            );
+        }
+        assert!(
+            lib.find_anti_pattern_conflict("workspace:other", MemoryKind::Experience, "", full)
+                .is_none(),
+            "不同 namespace 不得互相拦截"
+        );
+        assert!(
+            lib.find_anti_pattern_conflict("workspace:test", MemoryKind::Knowledge, "", full)
+                .is_none(),
+            "不同 kind 不得互相拦截"
+        );
+        lib.set_archived(card.card_id, true, 1_700_000_001_000)
+            .unwrap();
+        assert!(
+            lib.find_anti_pattern_conflict("workspace:test", MemoryKind::Experience, "", full)
+                .is_none(),
+            "归档卡不得继续拦截写入"
+        );
     }
 }

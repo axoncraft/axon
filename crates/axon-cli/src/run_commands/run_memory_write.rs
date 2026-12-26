@@ -112,7 +112,7 @@ impl AgentMemoryWriteRuntime {
         &self,
         input: AgentMemoryWriteInput<'_>,
     ) -> Result<CanonicalWriteReport, String> {
-        self.trigger_with_options(input, None, None, Vec::new(), None, false)
+        self.trigger_with_options(input, None, None, None, Vec::new(), None, false)
     }
 
     pub(crate) fn trigger_with_options(
@@ -120,6 +120,7 @@ impl AgentMemoryWriteRuntime {
         input: AgentMemoryWriteInput<'_>,
         title: Option<String>,
         trigger_cue: Option<String>,
+        anti_pattern: Option<String>,
         tags: Vec<String>,
         body: Option<String>,
         revise_in_place: bool,
@@ -141,6 +142,7 @@ impl AgentMemoryWriteRuntime {
         let extras = CanonicalWriteExtras {
             title,
             trigger_cue,
+            anti_pattern,
             tags: &tags,
             body,
             revise_in_place,

@@ -10,8 +10,10 @@ pub use record_view::{
     origin_for_kind,
 };
 pub use types::{
-    CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
-    CardEmbeddingStatus, CardWriteDraft, CardWriteOutcome, MEMORY_SIMILAR_BLOCK_BASIS_POINTS,
+    AntiPatternConflict, CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES,
+    CardDiagnostic, CardEmbeddingStatus, CardWriteDraft, CardWriteOutcome,
+    MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS, MEMORY_ANTI_PATTERN_MAX_CHARS,
+    MEMORY_ANTI_PATTERN_MIN_SHARED_TOKENS, MEMORY_SIMILAR_BLOCK_BASIS_POINTS,
     MEMORY_SIMILAR_HINT_BASIS_POINTS, MEMORY_SUMMARY_MAX_TOKENS, MemoryCard, SimilarExistingCard,
-    card_content_hash, estimate_l1_tokens,
+    card_content_hash, estimate_l1_tokens, normalize_anti_pattern,
 };

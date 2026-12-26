@@ -91,6 +91,7 @@ pub fn parse_card_markdown(
         title: fm.title.trim().to_owned(),
         summary: fm.summary.trim().to_owned(),
         trigger_cue: fm.trigger_cue.trim().to_owned(),
+        anti_pattern: fm.anti_pattern.trim().to_owned(),
         kind,
         tags: fm
             .tags
@@ -236,6 +237,8 @@ fn extract_supplement_body(body: &str) -> String {
                 continue;
             }
             if heading == "## 触发场景"
+                || heading == "## 反模式"
+                || heading.eq_ignore_ascii_case("## Anti-Pattern")
                 || heading == "## 证据"
                 || heading.eq_ignore_ascii_case("## Evidence")
             {
@@ -280,6 +283,7 @@ pub fn serialize_card_markdown(
     push_field(&mut out, "title", &card.title);
     push_field(&mut out, "summary", &card.summary);
     push_field(&mut out, "trigger_cue", &card.trigger_cue);
+    push_field(&mut out, "anti_pattern", &card.anti_pattern);
     push_field(&mut out, "kind", card.kind.as_str());
     push_list(&mut out, "tags", &card.tags);
     push_bool(&mut out, "archived", card.archived);
@@ -330,6 +334,9 @@ pub fn serialize_card_markdown(
     out.push_str(&format!("{}\n", card.summary.trim()));
     if !card.trigger_cue.trim().is_empty() {
         out.push_str(&format!("\n## 触发场景\n\n{}\n", card.trigger_cue.trim()));
+    }
+    if !card.anti_pattern.trim().is_empty() {
+        out.push_str(&format!("\n## 反模式\n\n{}\n", card.anti_pattern.trim()));
     }
     if !card.evidence.trim().is_empty() {
         out.push_str(&format!("\n## 证据\n\n{}\n", card.evidence.trim()));
@@ -407,6 +414,7 @@ mod tests {
             title: "测试标题".to_owned(),
             summary: "一句话结论，包含 --- 分隔符测试".to_owned(),
             trigger_cue: "触发场景描述".to_owned(),
+            anti_pattern: "禁止用纯文本打印日志".to_owned(),
             kind: MemoryKind::Knowledge,
             tags: vec!["rust".to_owned(), "memory".to_owned()],
             archived: false,
@@ -441,6 +449,7 @@ mod tests {
         assert_eq!(parsed.card_id, card.card_id);
         assert_eq!(parsed.summary, card.summary);
         assert_eq!(parsed.evidence, card.evidence);
+        assert_eq!(parsed.anti_pattern, card.anti_pattern);
         assert_eq!(parsed.tags, card.tags);
         assert_eq!(parsed.supersedes, card.supersedes);
         assert_eq!(parsed.derived_from, card.derived_from);

@@ -57,6 +57,8 @@ impl LibraryRuntime {
                     importance_bp: card.importance_bp,
                     archived: card.archived,
                     palace_anchor: card.palace_anchor,
+                    success_count: stats.success_count,
+                    fail_count: stats.fail_count,
                 };
                 let activity = stats
                     .recall_count

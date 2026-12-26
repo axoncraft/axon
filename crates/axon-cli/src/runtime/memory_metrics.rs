@@ -142,6 +142,9 @@ pub(crate) struct MemoryWriteSample {
     pub title_chars: u32,
     /// 触发线索字符数。
     pub trigger_cue_chars: u32,
+    /// 反模式字符数。
+    #[serde(default)]
+    pub anti_pattern_chars: u32,
     /// 标签个数。
     pub tag_count: u32,
     /// 是否合并了既有同内容卡。
@@ -342,6 +345,7 @@ mod tests {
             summary_tokens: 88,
             title_chars: 12,
             trigger_cue_chars: 20,
+            anti_pattern_chars: 18,
             tag_count: 2,
             merged_existing: false,
             superseded_count: 0,

@@ -53,6 +53,8 @@ pub(super) fn run_memory_consolidate(
                 "ttlCleaned": report.ttl_cleaned,
                 "sidecarsCompacted": sidecars_compacted,
                 "lowActivityArchived": report.low_activity_archived,
+                "autoMergedClusters": report.auto_merged_clusters,
+                "autoMergedCards": report.auto_merged_cards,
                 "activeRecords": report.active_records,
                 "refOnly": report.ref_only,
                 "remoteWriteAllowed": report.remote_write_allowed,

@@ -24,6 +24,7 @@ pub(super) fn record_json(record: &MemoryCardRecord) -> Value {
         "contentRef": record.record.content_ref,
         "title": record.title,
         "triggerCue": record.trigger_cue,
+        "antiPattern": record.anti_pattern,
         "tags": record.tags,
         "memorySummary": summary,
         "evidence": record.evidence.chars().take(500).collect::<String>(),

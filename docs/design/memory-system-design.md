@@ -44,8 +44,8 @@
 卡片是带 YAML frontmatter 的 Markdown（UTF-8 无 BOM，LF 换行）。`card/codec.rs` 的 `parse_card_markdown` / `serialize_card_markdown` 是唯一编解码入口：
 
 - 首行必须顶格 `---`，首个顶格 `---` 闭合 frontmatter；frontmatter 上限 **64 KiB**，整文件上限 **512 KiB**，写入正文上限 **64,000 字符**。
-- frontmatter 字段：`card_id`（u64 十进制串）、`uri`、`title`、`summary`、`trigger_cue`、`kind`、`tags`、`archived`、`palace_anchor`、`depends_on`、`derived_from`、`caused_by`、`confidence_bp`、`importance_bp`、`supersedes`、`superseded_by`、`namespace_ref`、`workspace_root`、`user_ref`、`source_origin`、`source_session`、`created_at_ms`、`updated_at_ms`。
-- 正文：可选 `# 标题`、`summary`、`## 触发场景`、`## 证据`（兼容 `## Evidence`）、`## 补充正文`（兼容 `## 正文` / `## Body` 且保留自定义 `## ` 段落）；嵌入向量状态写入 HTML 注释 `<!-- embedding-status: ... -->`（运行期更新仅保留内存状态，不重写 `.md`）。
+- frontmatter 字段：`card_id`（u64 十进制串）、`uri`、`title`、`summary`、`trigger_cue`、`anti_pattern`、`kind`、`tags`、`archived`、`palace_anchor`、`depends_on`、`derived_from`、`caused_by`、`confidence_bp`、`importance_bp`、`supersedes`、`superseded_by`、`namespace_ref`、`workspace_root`、`user_ref`、`source_origin`、`source_session`、`created_at_ms`、`updated_at_ms`。
+- 正文：可选 `# 标题`、`summary`、`## 触发场景`、`## 反模式`、`## 证据`（兼容 `## Evidence`）、`## 补充正文`（兼容 `## 正文` / `## Body` 且保留自定义 `## ` 段落）；嵌入向量状态写入 HTML 注释 `<!-- embedding-status: ... -->`（运行期更新仅保留内存状态，不重写 `.md`）。`anti_pattern` 规范化后最长 120 字，同时进入 `card_content_hash`。
 - 类型与作用域：`profile` / `preference` 属 Personal；`experience` / `knowledge` / `procedure` 属 Workspace。
 - URI：个人卡 `mem://p/note-<后缀>`；工作区卡 `mem://w/<ns前8位>/note-<后缀>`。
 - **损坏容错**：外部编辑留下半截 frontmatter 时不覆盖上一版有效内存表，文件解析诊断进入 `CardDiagnostic`，`axon memory doctor` 可见。
@@ -95,7 +95,7 @@
 
 ### 5.1 写入路径
 
-1. 校验草稿（`summary` / `evidence` 非空、kind 与 scope 匹配、标签上限）。Agent 工具入口 `builtin.memory_write` 另有三道写入闸门：`summary` 超过 160 token 直接拒写（`MEMORY_SUMMARY_MAX_TOKENS`，与召回摘要压缩同源）；`title`、`trigger_cue` 必填，缺失时由 `memory_tool_write.rs::make_draft` 按 summary 首句与 title+tags 回填；写前对同 namespace、同 kind 活跃卡做标题+标签+摘要 token 集合 Jaccard 查重（`library_similar.rs`），`>= 0.85` 拒写并提示改用 `supersedes_memory_ids` 或 `revise_in_place`，`0.60–0.85` 正常写入并在回执 `similarExisting` 返回最相似卡（摘要完全相同时走既有合并，不拦）。
+1. 校验草稿（`summary` / `evidence` 非空、kind 与 scope 匹配、标签上限、`anti_pattern` 截断到 120 字）。Agent 工具入口 `builtin.memory_write` 另有多道写入闸门：`summary` 超过 160 token 直接拒写（`MEMORY_SUMMARY_MAX_TOKENS`，与召回摘要压缩同源）；`title`、`trigger_cue` 必填，缺失时由 `memory_tool_write.rs::make_draft` 按 summary 首句与 title+tags 回填；写前对同 namespace、同 kind 活跃卡做标题+标签+摘要 token 集合 Jaccard 查重（`library_similar.rs`），`>= 0.85` 拒写并提示改用 `supersedes_memory_ids` 或 `revise_in_place`，`0.60–0.85` 正常写入并在回执 `similarExisting` 返回最相似卡（摘要完全相同时走既有合并，不拦）；另检查同 namespace、同 kind 活跃卡的 `anti_pattern` 词元覆盖（`find_anti_pattern_conflict`：新卡标题+摘要与反模式共享词元 `>= 4` 且覆盖度 `>= 0.60` 拒写，错误含 `antiPatternBp`、`memoryId`、`uri`；带 `supersedes_memory_ids` 或 `revise_in_place` 时跳过该预检）。
 2. 分配 `card_id`（u64）与 URI，生成 `relative_path = cards/<kind>/<slug>-<hash>.md`。
 3. **原子写**（`storage/fs_atomic.rs`）：同目录写 `.<name>.tmp-<pid>-<seq>` → `sync_all()` → `rename` 覆盖目标。
 4. 更新内存 `CardTableSnapshot` 并 bump revision；`reconcile_overlay_locked` 按内容哈希对齐 Overlay。
@@ -121,7 +121,7 @@
 | 步骤 | 内容 |
 | --- | --- |
 | 1 | 位字预过滤 + Overlay 差集扣除（u64 位运算屏蔽已删/已归档/被替代行，避免 RoaringBitmap 分配） |
-| 2 | 关键词路：倒排 BM25（`k1=1.2`, `b=0.75`）+ trigger 加分；base 与 overlay 按 `(score desc, id asc)` 归并 |
+| 2 | 关键词路：倒排 BM25（`k1=1.2`, `b=0.75`）+ trigger 加分；`anti_pattern` 以权重 1.5 编入 `card_token_maps` 词元表与 `card_doc_text` 文档文本；base 与 overlay 按 `(score desc, id asc)` 归并 |
 | 3 | 向量路：SQ8 / f16 向量点积 TopK（`axon-memory-simd` 自动分派） |
 | 4 | 融合打分（`pipeline_types.rs::fused_score`）：`fused = 0.45 * lex + 0.45 * vec + 0.10 * gov`（无向量时 `0.85 * lex + 0.15 * gov`）；`lex = min(text/(text+4) + 0.15[trigger 命中], 1)`；`gov = decayed_score_bp * feedback_mult`，`feedback_mult = clamp(1 + 0.06*min(success,10) + 0.04*min(cited,10) - 0.14*min(fail,6), 0.45, 1.35)` |
 | 5 | CSR 图谱扩散：取 Top5 非 Overlay 命中作种子，沿 `depends_on` 等边扩 1~2 跳、最多补 8 个未入池目标（`edge_type=1` 的 Supersedes 边不扩散；`bonus = seed_score * 0.15 * weight_q8/255`；二跳种子衰减 0.75） |
@@ -143,11 +143,12 @@
 
 ## 7. 治理、反思与淘汰
 
-- **时间衰减**（`aging/decay.rs`）：`profile`/`preference` 半衰期约 365 天，`knowledge`/`procedure` 约 180 天，`experience` 约 60 天；普通卡温和下限 0.50，`palace_anchor` 锚点卡下限 0.85 且永不自动归档。
+- **时间衰减**（`aging/decay.rs`）：`profile`/`preference` 基线半衰期约 365 天，`knowledge`/`procedure` 约 180 天，`experience` 约 60 天；动态 `strength_days = clamp(base × 1.8^min(success,8) × 0.65^min(fail,6), 14, 365)` 在 `decayed_score`、`should_auto_archive`、`fused_score`、`to_record` 与侧车构建时按 `stats-wal` 实时计算，不写回 `.md`；普通卡温和下限 0.50，`palace_anchor` 锚点卡下限 0.85 且永不自动归档。
 - **活跃度 WAL**（`storage/stats_wal.rs`）：命中/引用/成功/失败事件只追加到 `.index/stats-wal.jsonl`，不反复改写卡文件；读路径经 `ArcSwap` 无锁读取，写路径持有跨进程 `stats-wal` 文件锁并同步真实 EOF；压实提交顺序固定为先原子切换 `CURRENT` 指向 `gen-<id> <consumed_wal>`，再裁剪已合并前缀并把 `CURRENT` 水位归零。
-- **整理与清理**（`axon memory consolidate` / `POST /api/v1/memory/consolidate`）：清理超过 30 天的 `.trash/` 文件，并对极低活性卡执行 `should_archive` 自动归档（可恢复），同时强制压实侧车并回补待生成向量；`--propose` 额外输出语义相似（cosine > 0.88）的合并建议簇，只给建议不改写卡片。Daemon 启动时同步注册已知工作区并回补待生成向量，之后每 6 小时自动执行一次非阻塞维护（独立线程 + 防重入原子锁）。
+- **整理与清理**（`axon memory consolidate` / `POST /api/v1/memory/consolidate`）：清理超过 30 天的 `.trash/` 文件，对极低活性卡执行 `should_archive` 自动归档（可恢复），并自动合并同主题碎片卡，同时强制压实侧车并回补待生成向量；`--propose` 额外输出语义相似（cosine > 0.88）的合并建议簇，只给建议不改写卡片。`--dry-run` 仅输出计划（含本次可自动合并的簇数与卡片数）不落盘。Daemon 启动时同步注册已知工作区并回补待生成向量，之后每 6 小时自动执行一次非阻塞维护（独立线程 + 防重入原子锁），每轮运行 `run_background_maintenance_report`（清理、自然归档、自动合并）。
+- **同主题自动合并**（`library_auto_merge.rs` + `hub_background.rs`）：仅处理 `experience` / `knowledge` / `procedure` 的非锚点活跃卡，排除 `archived`、被替代与个人类型；同 namespace、同 kind 共享小写标签分组，组内按 `(confidence_bp + importance_bp, updated_at_ms, u64::MAX - card_id)` 取质量最高者为规范卡，与其余卡的主题 token Jaccard `>= 0.55` 且簇成员 `>= 3` 时成簇。合并把碎片摘要（每个最多 600 字）与证据（最多 1,200 字）以 `[自动合并来源] <uri> (memoryId=<id>)` 标记追加到规范卡 `evidence`（总上限 19,500 字，超限碎片跳过且保持活跃），补 `derived_from`、合并 tags、继承空 `anti_pattern`，规范卡 `updated_at_ms` 刷新为本次时间，碎片置 `archived`。每库每轮最多 8 簇、每组截 96 卡、每簇最多 12 卡；`auto_merge_similar_cards(now, dry_run=true)` 只返回计划；幂等由标记与归档态保证。`consolidate` 输出 `autoMergedClusters` 与 `autoMergedCards`。
 - **访问强化与反馈调权**：`Recalled` / `Injected` / `Cited` usage 事件刷新卡的 `last_active_ms`，衰减时钟随访问回拨；`success` / `cited` / `fail` 计数进入 `feedback_mult` 动态调权（范围 0.45 到 1.35）。
-- **写入遥测**（`memory_metrics.rs::MemoryWriteSample`）：每次 `builtin.memory_write` 调用追加一条 `kind=write` 样本到 `data/memory-metrics/samples-*.jsonl`，字段为 `status`（`accepted` / `merged` / `revised` / `rejected_validation` / `similar_blocked` / `admission_rejected` / `error`）、`memoryKind`、`summaryTokens`、`titleChars`、`triggerCueChars`、`tagCount`、`mergedExisting`、`supersededCount`、`similarityBp`、`namespace`、`elapsedMs`；只记形状与计数，不落正文。
+- **写入遥测**（`memory_metrics.rs::MemoryWriteSample`）：每次 `builtin.memory_write` 调用追加一条 `kind=write` 样本到 `data/memory-metrics/samples-*.jsonl`，字段为 `status`（`accepted` / `merged` / `revised` / `rejected_validation` / `similar_blocked` / `anti_pattern_blocked` / `admission_rejected` / `error`）、`memoryKind`、`summaryTokens`、`titleChars`、`triggerCueChars`、`antiPatternChars`、`tagCount`、`mergedExisting`、`supersededCount`、`similarityBp`、`namespace`、`elapsedMs`；只记形状与计数，不落正文。
 - **资源采样**（`runtime/resource_metrics.rs`）：`data/resource-metrics/` 每 30 秒一条，`ResourceSample` 含 `activeTurns`、`lastTurnToolRounds`、`lastTurnTotalMs`、`lastTurnToolResultBytes` 四个回合活性字段（`turn_activity.rs`，每轮工具 1 次 Relaxed 原子累加，回合结束写回）。
 - **反思写入链路**：`run_post_run_reflection` → `run_reflection_apply.rs` → `AgentMemoryWriteRuntime` → `memory_tool_write.rs` 的 `MemoryHub::shared_for_config(...)` → `MemoryHub.write_card_for_scope(...)`；候选带证据验证与配额准入，`MemoryAction::Archive` 走 `archive_card`。`memory_autonomy.rs` 的自主治理同样经 `axon_memory` 新库完成。
 - **质量观测**：每轮追加 `data/memory-quality/observations.jsonl`（`storage/quality_log.rs`，字段含 `cacheReadInputTokens`、`reflectionAttempts`、`reflectionYields` 等），`axon memory quality` 聚合评估。
@@ -198,9 +199,10 @@
 | `crates/axon-memory/src/scope.rs` | 目录归桶、worktree 归并、namespace 计算 |
 | `crates/axon-memory/src/library*.rs` | `LibraryRuntime`：读写、快照、外部同步、锁与压实 |
 | `crates/axon-memory/src/retrieval/` | 侧车构建/发布/加载、七步 pipeline、Token 背包 |
-| `crates/axon-memory/src/library_similar.rs` | 近似重复闸门的 token Jaccard 检索 |
+| `crates/axon-memory/src/library_similar.rs` | 近似重复闸门与反模式约束的 token Jaccard 检索 |
+| `crates/axon-memory/src/library_auto_merge.rs` | 同主题 ≥3 条卡片的确定性自动合并（规划、证据融合、归档与幂等） |
 | `crates/axon-memory/src/storage/` | 原子写与跨进程锁、watcher、stats WAL、质量日志 |
-| `crates/axon-memory/src/{hub,hub_search,read,library_query}.rs` | `MemoryHub` / 编排器、多作用域、快照行与时间轴 |
+| `crates/axon-memory/src/{hub,hub_search,hub_write_precheck,hub_background,read,library_query}.rs` | `MemoryHub` / 编排器、多作用域、写入预检、后台维护汇总、快照行与时间轴 |
 | `crates/axon-memory/src/{aging,index,embedding}/` | 衰减、分词与倒排辅助、向量 provider 与存储 |
 | `crates/axon-memory-mmap/src/layout.rs` | 侧车二进制布局契约与安全切片 |
 | `crates/axon-memory-simd/src/` | AVX2 / NEON / 标量向量距离与 SQ8 TopK |
@@ -217,6 +219,6 @@
 | 秩序与成本 | 图书馆学：编目、分层、省 Token | L0 `palace/*.md` 常驻注入（单文件 ≤ 4 KiB、最多 16 份）→ L1 摘要（`summary` ≤ 160 token）→ L2 全文按需 `memory_read`；URI 命名空间 `mem://p/`、`mem://w/<ns>/`；BM25 + 向量 + 治理混合检索；1024 预算装箱与摘要压缩 | `library_card_ops.rs::read_palace_documents`、`knapsack.rs`、`run_memory_recall_budget.rs` |
 | 主动与防呆 | 记忆宫殿：固定巡检路线、高显著性锚点 | `palace` 文档经 `personal_snapshot_lines` / `load_personal_memory_snapshot` 在启动快照注入（同内容同字节，保 Prompt Cache）；`palace_anchor` 卡永不自动归档、衰减下限 0.85、预算装箱先保底 | `library_query.rs`、`aging/mod.rs`、`aging/decay.rs` |
 | 关联与推理 | 知识图谱 + 多模态统一 | 卡片 frontmatter 的 `depends_on` / `derived_from` / `caused_by` 编入 CSR 边表，检索 Top5 种子沿边扩 1~2 跳（最多补 8 个未入池行，二跳权重 0.75，Supersedes 不扩散）；查询可带图片引用做多模态 embedding | `sidecar_build.rs`、`pipeline.rs`、`embedding/mod.rs` |
-| 时间与代谢 | 艾宾浩斯遗忘曲线：访问强化、动态衰减、冷热沉降 | 按 kind 半衰期（365 / 180 / 60 天）指数衰减，Recalled/Injected/Cited 事件刷新 `last_active_ms`，`feedback_mult` 按 success/cited/fail 调权；`should_auto_archive` 归档极低活性卡，6 小时后台维护自动沉降 | `aging/decay.rs`、`storage/stats_wal.rs`、`daemon_memory_maintenance.rs` |
-| 演化与提纯 | 睡眠巩固 + 预测编码：只重记惊奇与纠偏 | 写入闸门：同 kind 活跃卡 token Jaccard ≥ 0.85 拒写（纠偏走 `supersedes_memory_ids` / `revise_in_place`）；6 小时后台维护清理回收站、自动归档、回补向量与侧车压实；`consolidate --propose` 输出语义相似簇建议 | `library_similar.rs`、`memory_tool_write.rs`、`memory_consolidation.rs` |
+| 时间与代谢 | 艾宾浩斯遗忘曲线：访问强化、动态衰减、冷热沉降 | 按 kind 基线（365 / 180 / 60 天）× success/fail 反馈计算动态半衰期（14 到 365 天）指数衰减，Recalled/Injected/Cited 事件刷新 `last_active_ms`，`feedback_mult` 按 success/cited/fail 调权；`should_auto_archive` 归档极低活性卡，6 小时后台维护自动沉降 | `aging/decay.rs`、`storage/stats_wal.rs`、`daemon_memory_maintenance.rs` |
+| 演化与提纯 | 睡眠巩固 + 预测编码：只重记惊奇与纠偏 | 写入闸门：同 kind 活跃卡 token Jaccard ≥ 0.85 拒写、`anti_pattern` 覆盖度 ≥ 60% 拒写（纠偏走 `supersedes_memory_ids` / `revise_in_place`）；同主题 ≥3 条碎片卡自动合并并归档；6 小时后台维护清理回收站、自动归档、回补向量与侧车压实；`consolidate --propose` 输出语义相似簇建议 | `library_similar.rs`、`library_auto_merge.rs`、`memory_tool_write.rs`、`memory_consolidation.rs` |
 | 效率与自愈 | 快慢系统 + 条件反射：热区直觉、按需深挖、动态调权 | 快：自动召回预算装箱（1024 token，摘要压缩到 160）；慢：`builtin.memory_search` / `memory_read` 按需全文；成败反馈注入 `feedback_mult`；删 `.index/` 或损坏时先用内存索引正常召回并在数秒内后台重建 | `run_memory_recall.rs`、`pipeline_types.rs`、`sidecar_snapshot_loader.rs` |

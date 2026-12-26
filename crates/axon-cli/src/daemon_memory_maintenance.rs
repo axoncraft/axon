@@ -63,13 +63,28 @@ pub(crate) fn maintain_memory_if_due(config_path: &Path, last_run: &mut Instant)
                 return;
             };
             register_known_workspaces(&hub);
-            let (cleaned, archived) = hub.run_background_maintenance(axon_time::unix_now_ms());
-            let backfilled = hub.backfill_pending_embeddings(&cfg_path);
-            let compacted = hub.compact_all_libraries();
-            if cleaned > 0 || archived > 0 || backfilled > 0 || compacted > 0 {
-                axon_logger::debug(&format!(
-                    "记忆后台维护完成: trash_cleaned={cleaned}, auto_archived={archived}, backfilled={backfilled}, compacted={compacted}"
-                ));
+            match hub.run_background_maintenance_report(axon_time::unix_now_ms()) {
+                Ok(maintenance) => {
+                    let backfilled = hub.backfill_pending_embeddings(&cfg_path);
+                    let compacted = hub.compact_all_libraries();
+                    if maintenance.trash_cleaned > 0
+                        || maintenance.auto_archived > 0
+                        || maintenance.auto_merged_clusters > 0
+                        || backfilled > 0
+                        || compacted > 0
+                    {
+                        axon_logger::debug(&format!(
+                            "记忆后台维护完成: trash_cleaned={}, auto_archived={}, auto_merged_clusters={}, auto_merged_cards={}, backfilled={backfilled}, compacted={compacted}",
+                            maintenance.trash_cleaned,
+                            maintenance.auto_archived,
+                            maintenance.auto_merged_clusters,
+                            maintenance.auto_merged_cards
+                        ));
+                    }
+                }
+                Err(error) => {
+                    axon_logger::debug(&format!("记忆后台维护失败: {error}"));
+                }
             }
         });
     if spawned.is_err() {

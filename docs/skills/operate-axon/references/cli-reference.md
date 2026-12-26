@@ -32,9 +32,9 @@ axon memory [stats]                                     # 缺省即 stats；显�
 axon memory doctor [--repair]                           # 检查解析诊断与侧车索引完整性，--repair 自动重建索引
 axon memory list [--kind active|archived|all] [--memory-kind profile|preference|experience|knowledge|procedure] [--namespace <ns>] [--limit <n>]
 axon memory search <QUERY> [--memory-kind <逗号分隔类型>] [--namespace <ns>] [--limit <n>] [--image <URL_OR_PATH>]...
-axon memory write --kind <类型> --summary <一句话结论> --evidence <证据> [--title <短标题>] [--trigger-cue <触发线索>] [--tags <逗号分隔>] [--body <补充正文>] [--namespace <ns>] [--workspace-path <目录>] [--supersedes <旧ID逗号分隔>] [--palace-anchor]
+axon memory write --kind <类型> --summary <一句话结论> --evidence <证据> [--title <短标题>] [--trigger-cue <触发线索>] [--anti-pattern <反模式>] [--tags <逗号分隔>] [--body <补充正文>] [--namespace <ns>] [--workspace-path <目录>] [--supersedes <旧ID逗号分隔>] [--palace-anchor]
 axon memory inspect <MEMORY_ID>                         # 查看单卡详情与 supersedes / supersededBy 演化链
-axon memory consolidate [--dry-run] [--propose]         # 非 dry-run 触发治理维护并压实侧车；--propose 输出相似簇合并建议
+axon memory consolidate [--dry-run] [--propose]         # 非 dry-run 触发治理维护、自动合并同主题碎片并压实侧车；--propose 输出相似簇合并建议
 axon memory quality [--golden-set <path>] [--task-observations <path>]
 axon memory export --output <path.zip>                # 导出个人库 Markdown 卡片为 zip 归档（无 --limit）
 axon memory forget <MEMORY_ID>                          # 移入 .trash/ 回收目录（30 天内可人工恢复）

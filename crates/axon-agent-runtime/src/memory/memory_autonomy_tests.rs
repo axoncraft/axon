@@ -48,6 +48,7 @@ fn record(
         uri: content_ref.to_owned(),
         title: None,
         trigger_cue: None,
+        anti_pattern: None,
         tags: Vec::new(),
         evidence: format!("evidence-{memory_id}"),
         body: String::new(),

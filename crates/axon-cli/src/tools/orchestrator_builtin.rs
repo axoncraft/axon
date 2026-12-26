@@ -7,8 +7,9 @@ use std::sync::{Mutex, OnceLock};
 use super::orchestrator_memory::string_list_field;
 use axon_agent_runtime::{
     AgentModelMessage, AgentRuntimeNoteKind, MEMORY_SEARCH_DEFAULT_LIMIT,
-    MEMORY_SEARCH_MAX_TOKENS_FIELD, MEMORY_WRITE_TOOL_BODY_FIELD, MEMORY_WRITE_TOOL_EVIDENCE_FIELD,
-    MEMORY_WRITE_TOOL_KIND_FIELD, MEMORY_WRITE_TOOL_KINDS, MEMORY_WRITE_TOOL_SUMMARY_FIELD,
+    MEMORY_SEARCH_MAX_TOKENS_FIELD, MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD,
+    MEMORY_WRITE_TOOL_BODY_FIELD, MEMORY_WRITE_TOOL_EVIDENCE_FIELD, MEMORY_WRITE_TOOL_KIND_FIELD,
+    MEMORY_WRITE_TOOL_KINDS, MEMORY_WRITE_TOOL_SUMMARY_FIELD,
     MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD, MEMORY_WRITE_TOOL_TAGS_FIELD,
     MEMORY_WRITE_TOOL_TITLE_FIELD, MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD, ProviderToolCall,
     SearchToolRuntime, SessionNotesRuntime, StepPace, UpdatePlanToolRuntime,
@@ -420,6 +421,12 @@ pub(super) fn execute_memory_write(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let anti_pattern = value
+        .get(MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let body = value
         .get(MEMORY_WRITE_TOOL_BODY_FIELD)
         .and_then(serde_json::Value::as_str)
@@ -436,6 +443,7 @@ pub(super) fn execute_memory_write(
         summary,
         title.as_deref(),
         trigger_cue.as_deref(),
+        anti_pattern.as_deref(),
         &tags,
     );
     if write_observation.summary_tokens > axon_memory::MEMORY_SUMMARY_MAX_TOKENS {
@@ -473,6 +481,7 @@ pub(super) fn execute_memory_write(
         },
         title,
         trigger_cue,
+        anti_pattern,
         tags,
         body,
         revise_in_place,

@@ -572,7 +572,7 @@ relay_urls = "wss://relay.example.com/relay/v1/ws"
 
 Memory 以 Markdown 文件为唯一权威来源：个人记忆位于 `$HOME/.axon/memory/cards/` 下；普通仓库的工作区记忆位于仓库主工作区根的 `.axon/memory/cards/` 下（同仓库不同分支/子目录共享）；在 `$HOME/.axon` 内写入的工作区记忆归入 `$HOME/.axon/workspace-memory/cards/`。加速索引位于各记忆目录的 `.index/` 下。检索参数与内部批次由运行时管理，不暴露线程扫描数、固定候选数、治理扫描容量或作业总 timeout 等伪配置。自动召回范围是「个人记忆 + 当前工作区记忆」（子代理与群聊等非私密场景不会带出个人记忆），召回数量由当前模型的 `context_window` 与统一 Context Budget 决定；CLI 的 `--limit` 只表示用户显式请求的展示或操作范围。
 
-长期记忆默认不按 TTL 自动过期。时间衰减按类型区分半衰期：画像与偏好约 365 天、知识与流程约 180 天、经验约 60 天；`consolidate` 维护会把极低活性卡片归档（可从「已归档」列表恢复），而 `forget` 会把指定卡片移入 `.trash/` 回收目录（30 天内可人工恢复）。旧版 `data/memory/memory.db`、`tantivy/` 与 `hnsw.idx` 不再被读取，也不会被自动删除，确认迁移完成后请手工清理。
+长期记忆默认不按 TTL 自动过期。时间衰减按类型区分基准半衰期：画像与偏好约 365 天、知识与流程约 180 天、经验约 60 天；半衰期会根据成功/失败反馈在 14 到 365 天内动态伸缩。`consolidate` 维护会把极低活性卡片归档、自动合并同主题碎片卡（归档结果可从「已归档」列表恢复），而 `forget` 会把指定卡片移入 `.trash/` 回收目录（30 天内可人工恢复）。旧版 `data/memory/memory.db`、`tantivy/` 与 `hnsw.idx` 不再被读取，也不会被自动删除，确认迁移完成后请手工清理。
 
 ## 配置验证
 

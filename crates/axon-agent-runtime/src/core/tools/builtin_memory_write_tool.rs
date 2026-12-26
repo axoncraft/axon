@@ -5,8 +5,8 @@ use axon_domain::{
 
 /// 内置 memory_write tool 名称。
 pub const MEMORY_WRITE_TOOL_NAME: &str = "memory_write";
-/// memory_write tool schema version；`title` / `trigger_cue` 列为必填后升到 8。
-pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 8;
+/// memory_write tool schema version；新增 `anti_pattern` 字段后升到 9。
+pub const MEMORY_WRITE_TOOL_SCHEMA_VERSION: u32 = 9;
 /// memory_write tool ID。
 pub const MEMORY_WRITE_TOOL_ID: ToolId = ToolId(19);
 /// memory_write 记忆类型字段。
@@ -21,6 +21,8 @@ pub const MEMORY_WRITE_TOOL_SUPERSEDES_IDS_FIELD: &str = "supersedes_memory_ids"
 pub const MEMORY_WRITE_TOOL_TITLE_FIELD: &str = "title";
 /// 触发场景线索（必填，≤60 字）。
 pub const MEMORY_WRITE_TOOL_TRIGGER_CUE_FIELD: &str = "trigger_cue";
+/// 反模式/禁用做法（可选，≤120 字）。
+pub const MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD: &str = "anti_pattern";
 /// 可选分类标签列表。
 pub const MEMORY_WRITE_TOOL_TAGS_FIELD: &str = "tags";
 /// 可选补充正文（L2 全文细节）。
@@ -82,6 +84,11 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
                 "必填触发场景线索（≤60 字）：在什么任务、报错或语境下应该想到这条记忆。",
             ),
             ToolSchemaField::new(
+                MEMORY_WRITE_TOOL_ANTI_PATTERN_FIELD,
+                ToolSchemaFieldKind::String,
+                "可选反模式/禁用做法（≤120 字）：执行本卡结论时必须避免的错误做法或误区；写入时会与该作用域已有反模式比对拦截，并参与关键词召回。",
+            ),
+            ToolSchemaField::new(
                 MEMORY_WRITE_TOOL_TAGS_FIELD,
                 ToolSchemaFieldKind::StringArray,
                 "可选分类标签数组（最多 10 个，每个不超过 32 字符）。",
@@ -125,6 +132,7 @@ pub(crate) fn memory_write_tool_definition() -> ToolDefinition {
         "evidence": "用户 2026-11-12 明确要求",
         "title": "并行改动隔离工作树",
         "trigger_cue": "多会话并行改同一仓库、准备合并或提交前",
+        "anti_pattern": "多个 cargo test 并行直连真实 ~/.axon 抢租约与写锁",
     }]);
     ToolDefinition {
         id: MEMORY_WRITE_TOOL_ID,

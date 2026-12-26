@@ -119,6 +119,8 @@ pub struct MemoryCardRecord {
     pub title: Option<String>,
     /// 触发线索。
     pub trigger_cue: Option<String>,
+    /// 反模式/禁用做法。
+    pub anti_pattern: Option<String>,
     /// 标签。
     pub tags: Vec<String>,
     /// 证据原文。
@@ -221,6 +223,7 @@ impl MemoryCardRecord {
             uri,
             title: None,
             trigger_cue: None,
+            anti_pattern: None,
             tags: Vec::new(),
             evidence: String::new(),
             body: String::new(),
@@ -248,6 +251,8 @@ impl MemoryCardRecord {
             importance_bp: self.importance_basis_points,
             archived: self.archived_at_ms.is_some(),
             palace_anchor: self.palace_anchor,
+            success_count: self.success_count,
+            fail_count: self.fail_count,
         };
         crate::aging::decayed_score_basis_points_view(&view, now_ms)
     }
@@ -262,7 +267,8 @@ impl MemoryCard {
         stats: CardLiveStats,
     ) -> MemoryCardRecord {
         let effective_last_active = self.updated_at_ms.max(stats.last_active_ms);
-        let half_life_days = half_life_days_for_kind(self.kind);
+        let half_life_days =
+            crate::aging::effective_strength_days(self.kind, stats.success_count, stats.fail_count);
         let aging = crate::aging::CardAgingView {
             kind: self.kind,
             updated_at_ms: self.updated_at_ms,
@@ -271,6 +277,8 @@ impl MemoryCard {
             importance_bp: self.importance_bp,
             archived: self.archived,
             palace_anchor: self.palace_anchor,
+            success_count: stats.success_count,
+            fail_count: stats.fail_count,
         };
         let decayed_bp = crate::aging::decayed_score_basis_points_view(&aging, now_ms);
         let is_superseded = superseded_by.is_some();
@@ -329,6 +337,7 @@ impl MemoryCard {
             uri: self.uri.clone(),
             title: non_empty_or_none(&self.title),
             trigger_cue: non_empty_or_none(&self.trigger_cue),
+            anti_pattern: non_empty_or_none(&self.anti_pattern),
             tags: self.tags.clone(),
             evidence: self.evidence.clone(),
             body: self.body.clone(),

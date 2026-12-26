@@ -353,6 +353,9 @@ impl LibraryRuntime {
                 title: draft.title.as_deref().unwrap_or("").trim().to_owned(),
                 summary: canonical_summary.to_owned(),
                 trigger_cue: draft.trigger_cue.as_deref().unwrap_or("").trim().to_owned(),
+                anti_pattern: crate::card::types::normalize_anti_pattern(
+                    draft.anti_pattern.as_deref().unwrap_or(""),
+                ),
                 kind: draft.kind,
                 tags: normalize_tags(draft.tags.clone()),
                 archived: false,

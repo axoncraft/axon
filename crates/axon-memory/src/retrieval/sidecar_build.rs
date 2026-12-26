@@ -19,9 +19,7 @@ use axon_memory_simd::quantize_sym_i8;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 
-use crate::card::types::{
-    CardLiveStats, MemoryCard, card_content_hash, estimate_l1_tokens, half_life_days_for_kind,
-};
+use crate::card::types::{CardLiveStats, MemoryCard, card_content_hash, estimate_l1_tokens};
 use crate::index::tokenize::tokenize_text;
 use crate::library::CardTableSnapshot;
 use crate::retrieval::knapsack::render_card_l1_text;
@@ -125,6 +123,7 @@ pub(crate) fn card_token_maps(
         add_weighted(&mut token_tf, &card.tags.join(" "), 2.5);
     }
     add_weighted(&mut token_tf, &card.trigger_cue, 2.0);
+    add_weighted(&mut token_tf, &card.anti_pattern, 1.5);
     add_weighted(&mut token_tf, &card.summary, 1.5);
     add_weighted(&mut token_tf, &card.evidence, 1.0);
     add_weighted(&mut token_tf, &card.body, 1.0);
@@ -142,10 +141,11 @@ pub(crate) fn align_up(value: usize, align: usize) -> usize {
 
 pub(crate) fn card_doc_text(card: &MemoryCard) -> String {
     format!(
-        "{} {} {} {} {} {}",
+        "{} {} {} {} {} {} {}",
         card.title,
         card.tags.join(" "),
         card.trigger_cue,
+        card.anti_pattern,
         card.summary,
         card.evidence,
         card.body
@@ -320,7 +320,11 @@ pub(crate) fn build_blobs(
 
         hot_metas.push(CardHotMeta {
             l1_tokens,
-            strength_days: half_life_days_for_kind(card.kind) as u16,
+            strength_days: crate::aging::effective_strength_days(
+                card.kind,
+                combined.success_count,
+                combined.fail_count,
+            ) as u16,
             confidence_q8: ((u32::from(card.confidence_bp) * 255) / 10_000) as u8,
             flags,
             kind: kc,

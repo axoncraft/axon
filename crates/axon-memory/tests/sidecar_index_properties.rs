@@ -30,6 +30,7 @@ fn draft(kind: MemoryKind, summary: String, tags: Vec<String>, anchor: bool) -> 
         evidence: format!("证据引用 {summary}"),
         title: Some(summary.chars().take(24).collect()),
         trigger_cue: Some("处理相关问题时触发".to_owned()),
+        anti_pattern: None,
         tags,
         body: Some(format!("补充细节说明：{summary} 的实现边界与约束条件。")),
         summary,

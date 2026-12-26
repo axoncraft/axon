@@ -49,6 +49,8 @@ pub struct CanonicalWriteExtras<'a> {
     pub title: Option<String>,
     /// 可选触发线索。
     pub trigger_cue: Option<String>,
+    /// 可选反模式/禁用做法。
+    pub anti_pattern: Option<String>,
     /// 标签列表。
     pub tags: &'a [String],
     /// 可选补充正文。
@@ -139,6 +141,7 @@ pub(crate) fn execute_write_in_cwd_on_hub(
                 extra.tags.to_vec(),
                 extra.body.clone(),
             ),
+            extra.anti_pattern.clone(),
             Vec::new(),
             input.conversation_id,
             extra.confidence_bp,
@@ -184,11 +187,19 @@ pub(crate) fn execute_write_in_cwd_on_hub(
             extra.tags.to_vec(),
             extra.body.clone(),
         ),
+        extra.anti_pattern.clone(),
         input.supersedes_memory_ids.iter().map(|id| id.0).collect(),
         input.conversation_id,
         extra.confidence_bp,
     );
     let similar_hint = precheck_similar_existing(
+        hub,
+        &scope,
+        &draft,
+        input.supersedes_memory_ids.is_empty(),
+        cwd,
+    )?;
+    precheck_anti_pattern_conflict(
         hub,
         &scope,
         &draft,
@@ -269,6 +280,39 @@ fn precheck_similar_existing(
     Ok(Some(similar))
 }
 
+fn precheck_anti_pattern_conflict(
+    hub: &std::sync::Arc<axon_memory::MemoryHub>,
+    scope: &axon_memory::MemoryHybridScope,
+    draft: &CardWriteDraft,
+    enabled: bool,
+    cwd: Option<&Path>,
+) -> AxonResult<()> {
+    if !enabled {
+        return Ok(());
+    }
+    let Some(conflict) = hub.find_anti_pattern_conflict(
+        draft.kind,
+        scope,
+        draft.title.as_deref().unwrap_or(""),
+        &draft.summary,
+        cwd,
+        cwd,
+    )?
+    else {
+        return Ok(());
+    };
+    let preview = conflict
+        .anti_pattern
+        .trim()
+        .chars()
+        .take(80)
+        .collect::<String>();
+    Err(AxonError::tool_invalid_arguments(format!(
+        "命中已有反模式约束（antiPatternBp={}，memoryId={}，uri={}，anti_pattern：{}）：本次写入与既有规则的反模式冲突，请勿重复记录该反模式；若确需改判，请用 supersedes_memory_ids 替代旧卡或 revise_in_place 原地修订。",
+        conflict.similarity_bp, conflict.card_id, conflict.uri, preview
+    )))
+}
+
 fn build_write_report(
     record: Option<MemoryCardRecord>,
     admission: MemoryAdmissionDecision,
@@ -299,6 +343,7 @@ fn make_draft(
     summary: &str,
     evidence: &str,
     extra_fields: (Option<String>, Option<String>, Vec<String>, Option<String>),
+    anti_pattern: Option<String>,
     supersedes_ids: Vec<u64>,
     conversation_id: &str,
     confidence_bp: Option<u16>,
@@ -306,12 +351,16 @@ fn make_draft(
     let (title, trigger_cue, tags, body) = extra_fields;
     let title = backfill_title(title, summary);
     let trigger_cue = backfill_trigger_cue(trigger_cue, &title, &tags);
+    let anti_pattern = anti_pattern
+        .map(|value| axon_memory::normalize_anti_pattern(&value))
+        .filter(|value| !value.is_empty());
     CardWriteDraft {
         kind,
         summary: summary.to_owned(),
         evidence: evidence.to_owned(),
         title: Some(title),
         trigger_cue: Some(trigger_cue),
+        anti_pattern,
         tags,
         body,
         supersedes_ids,
@@ -492,6 +541,7 @@ mod tests {
             "跨会话复用结论。第二句补充说明。",
             "验证证据",
             (None, None, vec!["记忆".to_owned(), "门禁".to_owned()], None),
+            None,
             Vec::new(),
             "conv-1",
             None,
@@ -512,6 +562,7 @@ mod tests {
             "摘要",
             "证据",
             (Some(long_title), Some(long_cue), Vec::new(), None),
+            None,
             Vec::new(),
             "conv-2",
             Some(7_000),

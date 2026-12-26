@@ -54,9 +54,9 @@ Axon 的记忆系统负责「越用越懂你」：把确认过的偏好、经验
 - **`summary`**：一句话结论，要求高信噪比；对话工具写入的摘要上限 160 tokens，超出会被拒绝并提示把细节移到 `body`。
 - **`evidence`**：支撑这条结论的证据，或可复现的步骤。
 
-对话工具（`builtin.memory_write`）还要求提供 `title`（短标题）与 `triggerCue` / `trigger_cue`（什么场景下该想起它），缺失时由写入入口自动按摘要与标签回填。其他补充字段让记忆更容易被命中与回溯：`tags`（分类标签）、`body`（补充正文，供按 ID 或 URI 读取全文时查看，不直接挤占检索摘要预算），以及 `palace_anchor`（强锚点标记：在有限的 token 预算内优先保底保留）。
+对话工具（`builtin.memory_write`）还要求提供 `title`（短标题）与 `triggerCue` / `trigger_cue`（什么场景下该想起它），缺失时由写入入口自动按摘要与标签回填。其他补充字段让记忆更容易被命中与回溯：`tags`（分类标签）、`anti_pattern`（反模式与禁用做法，说明执行这条结论时应避免的错误动作，最多 120 字）、`body`（补充正文，供按 ID 或 URI 读取全文时查看，不直接挤占检索摘要预算），以及 `palace_anchor`（强锚点标记：在有限的 token 预算内优先保底保留）。
 
-没有证据的中间推断不建议写入，这是记忆质量的第一道闸门。写入前系统会按同作用域、同类型的活跃卡做近似查重：相似度达到 85% 且结论不同的新卡会被拒写，并提示改用「替代更新」或「修订本条」；60% 到 85% 会正常写入并在回执里提示最相似的旧卡。
+没有证据的中间推断不建议写入，这是记忆质量的第一道闸门。写入前系统会按同作用域、同类型的活跃卡做近似查重：相似度达到 85% 且结论不同的新卡会被拒写，并提示改用「替代更新」或「修订本条」；60% 到 85% 会正常写入并在回执里提示最相似的旧卡。系统还会检查活跃卡的 `anti_pattern`：若新卡的标题或摘要与该反模式词元重合覆盖度达到 60% 且至少共享 4 个词元，会拒写并返回旧卡的 `memoryId`、`uri` 与反模式提示；确需改判时通过替代更新或原地修订绕过该检查。
 
 **批量导入是整批生效的**：管理接口支持单条对象、对象数组与 `{"records": [...]}` 三种形态；写入前做一次整体预检，任一条目字段非法、类型未知或作用域不匹配，**整批回滚**，不会写一半。移动端界面只提供表单录入，不提供 JSON 批量录入。
 
@@ -96,8 +96,12 @@ Axon 的记忆系统负责「越用越懂你」：把确认过的偏好、经验
 - 画像（`profile`）与偏好（`preference`）半衰期约 **365 天**。
 - 知识（`knowledge`）与流程（`procedure`）半衰期约 **180 天**。
 - 经验（`experience`）半衰期约 **60 天**。
+- 半衰期会随反馈动态调整：每次正向成功反馈约延长到 1.8 倍，每次失败反馈约缩短到 0.65 倍，最终限制在 14 到 365 天；没有奖惩记录时仍按上述类型基线衰减。
 - 被标记为强锚点（`palace_anchor`）的关键记忆衰减更温和，并在按 token 预算装箱时优先保底。
+- 卡片的 `anti_pattern` 同样进入关键词检索索引，查询命中反模式词元时排序权重高于普通正文。
 - 一条记忆被再次命中或引用时会刷新活跃时间。高频访问计数存放在独立的增量日志里，不会因为统计刷新而频繁改写你的 Markdown 文件。
+
+**同主题碎片自动合并**：后台整理会把同作用域、同类型（仅 `experience`、`knowledge`、`procedure`）、共享标签且主题词元相似度达到 55% 的活跃卡，在达到 3 条及以上时自动合并为一簇：保留质量最高（置信度与重要度之和更高）的一张规范卡，把其余卡片的摘要与证据追加到规范卡证据中并登记派生来源，碎片卡片转入「已归档」。个人类型、强锚点、已归档与被替代卡不参与；合并后规范卡证据总长不超过 19,500 字，超限的碎片会跳过并保持活跃；每库每轮最多合并 8 簇。`axon memory consolidate --dry-run` 只预览簇数与卡片数，不修改任何文件。
 
 ---
 
@@ -116,7 +120,7 @@ axon memory list --kind active --namespace <NAMESPACE> --limit 20
 axon memory search "发布流程" --limit 10
 
 # 写入一条 Markdown 记忆卡片（写完立即可搜）
-axon memory write --kind knowledge --summary "一句话结论" --evidence "实测证据" --workspace-path <仓库目录>
+axon memory write --kind knowledge --summary "一句话结论" --evidence "实测证据" --anti-pattern "应避免的做法" --workspace-path <仓库目录>
 
 # 查看单条详情与演化追溯链
 axon memory inspect <MEMORY_ID>
@@ -124,7 +128,7 @@ axon memory inspect <MEMORY_ID>
 # 治理与维护
 axon memory archive <MEMORY_ID> [--unarchive]
 axon memory forget <MEMORY_ID>
-axon memory consolidate [--dry-run] [--propose]  # 非 dry-run 压实索引并清理/自然归档；--propose 输出相似合并建议
+axon memory consolidate [--dry-run] [--propose]  # 非 dry-run 压实索引、清理回收站、自然归档并自动合并同主题碎片；--propose 输出相似合并建议
 axon memory doctor [--repair]           # 检查索引完整性，--repair 自动重建损坏索引
 axon memory bench [--cards <n>] [--dim <d>] [--queries <q>]  # 在临时目录测算混合检索延迟分位数
 

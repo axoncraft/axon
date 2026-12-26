@@ -11,6 +11,7 @@ pub mod index {
     pub mod tokenize;
 }
 pub mod library;
+pub(crate) mod library_auto_merge;
 pub(crate) mod library_card_ops;
 pub(crate) mod library_maintain;
 pub mod library_query;
@@ -34,7 +35,8 @@ mod aging;
 
 pub use aging::{
     CardAgingView, LessonFreshness, MAX_BASIS_POINTS, MEMORY_ARCHIVE_SCORE_THRESHOLD_BASIS_POINTS,
-    MEMORY_DEFAULT_HALF_LIFE_DAYS, aging_score_basis_points, is_active_card, is_active_recallable,
+    MEMORY_DEFAULT_HALF_LIFE_DAYS, MEMORY_STRENGTH_MAX_DAYS, MEMORY_STRENGTH_MIN_DAYS,
+    aging_score_basis_points, effective_strength_days, is_active_card, is_active_recallable,
     is_lesson_kind, lesson_freshness, should_archive,
 };
 pub use axon_domain::{
@@ -42,11 +44,13 @@ pub use axon_domain::{
     MemoryCitationParseReport, MemoryCitationParser, project_memory_citation_text,
 };
 pub use card::{
-    CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES, CardDiagnostic,
-    CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome,
-    MEMORY_SIMILAR_BLOCK_BASIS_POINTS, MEMORY_SIMILAR_HINT_BASIS_POINTS, MEMORY_SUMMARY_MAX_TOKENS,
-    MemoryCard, MemoryCardRecord, SimilarExistingCard, card_content_hash, estimate_l1_tokens,
-    half_life_days_for_kind, is_personal_kind, memory_origin_code, origin_for_kind,
+    AntiPatternConflict, CARD_BODY_MAX_CHARS, CARD_FILE_MAX_BYTES, CARD_FRONTMATTER_MAX_BYTES,
+    CardDiagnostic, CardEmbeddingStatus, CardLiveStats, CardWriteDraft, CardWriteOutcome,
+    MEMORY_ANTI_PATTERN_BLOCK_BASIS_POINTS, MEMORY_ANTI_PATTERN_MAX_CHARS,
+    MEMORY_ANTI_PATTERN_MIN_SHARED_TOKENS, MEMORY_SIMILAR_BLOCK_BASIS_POINTS,
+    MEMORY_SIMILAR_HINT_BASIS_POINTS, MEMORY_SUMMARY_MAX_TOKENS, MemoryCard, MemoryCardRecord,
+    SimilarExistingCard, card_content_hash, estimate_l1_tokens, half_life_days_for_kind,
+    is_personal_kind, memory_origin_code, normalize_anti_pattern, origin_for_kind,
 };
 pub use embedding::{
     MEMORY_EMBEDDING_ARK_MULTIMODAL_PATH, MEMORY_EMBEDDING_DASHSCOPE_PATH,
@@ -59,6 +63,7 @@ pub use embedding::{
     MemoryEmbeddingMultimodalRequestInput, MemoryEmbeddingProviderRuntime,
     MemoryEmbeddingRequestInput, MemoryEmbeddingRequestPlan, MemoryEmbeddingResponseVectors,
 };
+pub use hub::hub_background::BackgroundMaintenanceReport;
 pub(crate) use hub::hub_search;
 pub use hub::{
     MEMORY_CONFIG_DEFAULT_EMBEDDING_DIMENSION, MemoryArchiveStatus, MemoryHub, MemoryKindCount,
@@ -67,6 +72,7 @@ pub use hub::{
 };
 pub use hub_search::TimelineQuery;
 pub use library::{CardLineage, LibraryRuntime};
+pub use library_auto_merge::{AutoMergeCluster, AutoMergeReport};
 pub use library_card_ops::read_palace_documents;
 pub use library_query::{LibrarySummary, TimelineFilter};
 pub use query::{TimeRange, parse_temporal_hint};

@@ -37,6 +37,10 @@ pub struct MemoryConsolidationReport {
     pub ttl_cleaned: usize,
     /// 低活性归档数。
     pub low_activity_archived: usize,
+    /// 自动合并的同主题簇数。
+    pub auto_merged_clusters: usize,
+    /// 被并入并归档的碎片卡数。
+    pub auto_merged_cards: usize,
     /// 维护后活跃卡片数。
     pub active_records: usize,
     /// 是否不持久化 prompt 原文。
@@ -100,11 +104,20 @@ fn run_maintenance_pass(
             low_activity_archived = low_activity_archived.saturating_add(1);
         }
     }
-    let trash_cleaned = if dry_run {
-        0
+    let maintenance = if dry_run {
+        let preview = hub.auto_merge_similar_cards(now_ms, true)?;
+        axon_memory::BackgroundMaintenanceReport {
+            auto_merged_clusters: preview.merged_clusters(),
+            auto_merged_cards: preview.merged_cards(),
+            ..Default::default()
+        }
     } else {
-        hub.run_background_maintenance(now_ms).0
+        hub.run_background_maintenance_report(now_ms)?
     };
+    let trash_cleaned = maintenance.trash_cleaned;
+    let low_activity_archived = low_activity_archived.saturating_add(maintenance.auto_archived);
+    let auto_merged_clusters = maintenance.auto_merged_clusters;
+    let auto_merged_cards = maintenance.auto_merged_cards;
     let summary = hub.aggregate_summary(MemoryArchiveStatus::Active, None, MemoryVisibility::All);
     let mut explanations = Vec::new();
     if low_activity_archived > 0 {
@@ -121,13 +134,98 @@ fn run_maintenance_pass(
             summary: "清理超过 30 天的遗忘卡片备份",
         });
     }
+    if auto_merged_clusters > 0 {
+        explanations.push(MemoryConsolidationExplanation {
+            action: "auto_merge_similar",
+            affected_records: auto_merged_cards,
+            summary: "同主题碎片卡已自动合并到规范卡并归档",
+        });
+    }
     Ok(MemoryConsolidationReport {
         ttl_cleaned: trash_cleaned,
         low_activity_archived,
+        auto_merged_clusters,
+        auto_merged_cards,
         active_records: summary.active,
         ref_only: true,
         remote_write_allowed: false,
         reason: "memory background maintenance completed",
         explanations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axon_domain::MemoryKind;
+    use axon_memory::{CardWriteDraft, LibraryRuntime, MemoryHub};
+
+    use super::*;
+
+    fn draft(summary: &str, confidence_bp: u16) -> CardWriteDraft {
+        CardWriteDraft {
+            kind: MemoryKind::Experience,
+            summary: summary.to_owned(),
+            evidence: format!("实测证据：{summary}"),
+            title: Some(summary.chars().take(18).collect()),
+            trigger_cue: Some("处理部署与日志相关问题时触发".to_owned()),
+            anti_pattern: None,
+            tags: vec!["consolidate-topic".to_owned()],
+            body: None,
+            supersedes_ids: Vec::new(),
+            confidence_bp,
+            importance_bp: 8_500,
+            source_session: Some("consolidation-test".to_owned()),
+            palace_anchor: false,
+            depends_on: Vec::new(),
+            derived_from: Vec::new(),
+            caused_by: Vec::new(),
+        }
+    }
+
+    fn write_three_similar(lib: &Arc<LibraryRuntime>, now_ms: u64) {
+        for (suffix, confidence) in [("甲", 9_600u16), ("乙", 9_200), ("丙", 8_900)] {
+            let item = draft(
+                &format!("部署失败时先检查 SSH 443 端口与代理配置{suffix}"),
+                confidence,
+            );
+            lib.write_card(item, now_ms, None, "workspace:test", None, false)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn preview_reports_auto_merge_plan_and_consolidate_applies_it_idempotently() {
+        let temp = axon_test_support::test_temp_dir();
+        let hub = MemoryHub::for_axon_root(temp.path().join("axon-home"), false, 256);
+        let lib = hub.personal_library().unwrap();
+        let now = 1_800_000_000_000u64;
+        write_three_similar(&lib, now);
+
+        let runtime = MemoryConsolidationRuntime;
+        let input = MemoryConsolidationInput {
+            orchestrator: &hub,
+            now_ms: now + 1_000,
+        };
+        let preview = runtime.preview(&input).unwrap();
+        assert_eq!(preview.auto_merged_clusters, 1);
+        assert_eq!(preview.auto_merged_cards, 2);
+        assert_eq!(preview.active_records, 3, "预览不得归档碎片卡");
+
+        let applied = runtime.consolidate(&input).unwrap();
+        assert_eq!(applied.auto_merged_clusters, 1);
+        assert_eq!(applied.auto_merged_cards, 2);
+        assert_eq!(applied.active_records, 1, "规范卡活跃，碎片卡归档");
+        assert!(
+            applied
+                .explanations
+                .iter()
+                .any(|item| item.action == "auto_merge_similar" && item.affected_records == 2)
+        );
+
+        let again = runtime.consolidate(&input).unwrap();
+        assert_eq!(again.auto_merged_clusters, 0, "重复巩固必须幂等");
+        assert_eq!(again.auto_merged_cards, 0);
+    }
 }
