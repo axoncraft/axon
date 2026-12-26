@@ -181,6 +181,8 @@ mod tests {
         let pid = child.id();
         reap_governance_worker(child).unwrap();
 
+        // reaper 线程 wait() 生效前子进程会短暂处于僵尸态（Z），轮询直到进程消失；
+        // 只有超过期限仍未回收（僵尸或存活）才判定回收线程失效。
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let output = Command::new("ps")
@@ -188,14 +190,13 @@ mod tests {
                 .output()
                 .unwrap();
             let state = String::from_utf8_lossy(&output.stdout);
-            assert!(!state.split_whitespace().any(|value| value.starts_with('Z')));
-            if state.trim().is_empty() || std::time::Instant::now() >= deadline {
-                assert!(
-                    state.trim().is_empty(),
-                    "governance worker remained: {state}"
-                );
+            if state.trim().is_empty() {
                 break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "governance worker remained: {state}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
