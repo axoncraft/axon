@@ -375,6 +375,14 @@ fn concurrent_process_writes_do_not_lose_cards_and_live_daemon_sees_all_immediat
         limit: 10_000,
         query_text: Some(&run_tag),
     });
+    // 管理面读取的增量同步有 200ms 节流（REFRESH_MIN_INTERVAL_MS）：机器快、worker 全部在
+    // 节流窗口内写完时首次 list 会复用旧快照；与 ws_a 一致对已打开句柄显式 force 同步，
+    // 消除对进程调度快慢的时序依赖（不重新打开库）。
+    let personal_sync = daemon_hub
+        .personal_library()
+        .expect("personal lib")
+        .refresh_from_disk(true);
+    assert!(personal_sync.is_ok());
     let personal_ns = personal_memory_namespace(OWNER);
     let personal_records = daemon_hub.list_timeline_filtered(TimelineQuery {
         kind: None,
